@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -607,23 +608,32 @@ func TestRefreshInterruptedLaunchKeepsExpectedWorkers(t *testing.T) {
 }
 
 func TestRefreshRetriesTransientLaunchFromOriginalSource(t *testing.T) {
-	r, f, req := refreshRig(t)
-	old := f.names[contract.ProviderAnthropic]
-	seedRefreshWorkers(t, r, old)
-	f.failStart = true
-	if _, problem := r.actions.AccountsRefresh(r.ctx, owner, req); problem == nil || !strings.Contains(problem.Message, "automatically") {
-		t.Fatal(problem)
-	}
-	snapshot, err := r.st.ProviderActivations(r.ctx)
-	row := snapshot.Providers[old.Provider]
-	if err != nil || !row.Recovering() || row.Live.Account != "" || !slices.Equal(f.aborted, []private.Activation{row.Attempt}) || len(f.finished) != 0 {
-		t.Fatal(err, row, f.aborted, f.finished)
-	}
-	// The test rig has no link host, so run the scheduled recovery directly.
-	f.failStart = false
-	if r.actions.recoverLostRuntime(r.ctx, old) || len(f.restored) != 2 || !slices.Equal(f.finished, []private.Activation{old}) || f.names[old.Provider].Generation <= row.Attempt.Generation {
-		t.Fatal(f.calls, f.finished, f.restored)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r, f, req := refreshRig(t)
+		old := f.names[contract.ProviderAnthropic]
+		seedRefreshWorkers(t, r, old)
+		attempts := 0
+		f.probe = func(call string) {
+			if call == "start a" {
+				attempts++
+				f.failStart = attempts == 1
+				if len(f.finished) != 0 {
+					t.Error("discarded refresh source before retry")
+				}
+			}
+		}
+		if _, problem := r.actions.AccountsRefresh(r.ctx, owner, req); problem == nil || !strings.Contains(problem.Message, "automatically") {
+			t.Fatal(problem)
+		}
+		// Wait for the actual recovery worker. It can win the switch lock
+		// immediately or wait for the ordinary retry cooldown.
+		r.actions.healWG.Wait()
+		snapshot, err := r.st.ProviderActivations(r.ctx)
+		row := snapshot.Providers[old.Provider]
+		if err != nil || !row.Serving() || attempts != 2 || len(f.aborted) != 1 || row.Generation <= f.aborted[0].Generation || len(f.restored) != 2 || !slices.Equal(f.finished, []private.Activation{old}) {
+			t.Fatal(err, row, f.calls, f.aborted, f.finished, f.restored)
+		}
+	})
 }
 
 func TestRefreshAbandonmentRequiresExplicitChoice(t *testing.T) {
