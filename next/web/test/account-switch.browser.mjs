@@ -34,6 +34,7 @@ try {
     page.on("pageerror", e => errors.push(String(e)));
     await page.addInitScript(() => { window.EventSource = class extends EventTarget { close() {} }; });
     const resumes = [];
+    const pending = Promise.withResolvers();
     let historical, stale = false;
     let accounts = roster, activations = active, sessions = [session], fail = false;
     await page.route("**/*", async route => {
@@ -54,6 +55,7 @@ try {
         const preview = { provider: "openai", sessions, ambiguous: [] };
         if (!request.confirm) { previews.push(request); return route.fulfill({ json: preview }); }
         confirms.push(request);
+        await pending.promise;
         if (fail) {
           activations = [{ ...held, target: request.account, detail: "The new runtime did not start." }];
           return route.fulfill({ status: 503, json: { code: "unavailable", message: "Switch interrupted." } });
@@ -79,11 +81,12 @@ try {
     const search = page.getByRole("searchbox", { name: "Search accounts" });
     const personal = page.getByRole("option", { name: /Personal/ }).first();
     await page.goto("http://localhost/settings/accounts");
-    await page.getByText("42%").first().waitFor();
+    await list.getByText("42%").first().waitFor();
     await shot("list");
     assert.equal(await page.getByText(/Using Personal/).count(), 0);
     assert.equal(await list.getByRole("button", { name: "Switch ChatGPT account" }).count(), 1);
-    assert.equal(await list.evaluate(el => el.scrollWidth), await list.evaluate(el => el.clientWidth));
+    assert.ok(await list.evaluate(el => el.scrollWidth === el.clientWidth));
+    assert.ok(await personal.getByText("Active").evaluate(el => el.scrollWidth === el.clientWidth));
     // With a group selected, a key on its action should neither fold the group nor open any row.
     await list.press("Home");
     await page.keyboard.press("Tab");
@@ -145,7 +148,8 @@ try {
     // A new target or a changed impact invalidates the review, not just a change of account in the picker.
     await recover.click();
     await dialog.getByText("1 session affected").waitFor();
-    activations = [{ ...held, target: "b" }];
+    accounts = [...baseline, account("e", "Second", "anthropic")];
+    activations = [{ ...held, target: "b" }, { provider: "anthropic", state: "active", account: "d" }];
     await retry.click();
     await page.getByText(/Review the switch again/).waitFor();
     await recover.click();
@@ -159,6 +163,11 @@ try {
     await recover.click();
     await dialog.getByText(/does not serve the room/).waitFor();
     await retry.evaluate(button => { button.click(); button.click(); });
+    await search.fill("Claude");
+    await page.getByText(/Switching to Personal/).waitFor();
+    assert.ok(await button("Switch Claude account").isDisabled());
+    await search.clear();
+    pending.resolve();
     await change.waitFor();
     assert.deepEqual(confirms, [{ account: "b", confirm: true }]);
     await personal.getByText("Active").waitFor();
@@ -182,7 +191,7 @@ try {
     await page.getByText("On hold").waitFor();
     assert.equal(await recover.count(), 0);
     assert.equal(await button("Switch Claude account").count(), 0);
-    // Studio ran out of quota and Personal is now serving. Clearing an indefinite hold never switches back.
+    // The provider can be active on an account that is itself limited.
     const previous = [...confirms, ...previews];
     accounts = baseline.map(a => a.id === "b" ? { ...a, pauseReason: "quota_reached" } : a);
     activations = [{ provider: "openai", state: "active", account: "b" }];
@@ -190,6 +199,7 @@ try {
     await personal.getByText("Active").waitFor();
     await personal.getByTitle("Limited").waitFor();
     await shot("active-limited");
+    // Studio ran out of quota and Personal is now serving. Clearing an indefinite hold never switches back.
     accounts = baseline.map(a => a.id === "a" ? { ...a, pauseReason: "quota_reached" } : a);
     await page.reload();
     await personal.getByText("Active").waitFor();

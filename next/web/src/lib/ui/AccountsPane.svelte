@@ -307,7 +307,7 @@
 {#snippet row(each: AccountItem, compact: boolean)}{@const pill = accountPill(each.account, each.usage, loadedAt)}{@const hint = usageHint(each, loadedAt)}{@const paused = accountPaused(each, loadedAt)}
   <Avatar kind="room" name={each.providerName} label={initial(each.providerName)} size={24} />
   <span class="lines"><span class="title"><span class="name" title={each.name}>{each.name}</span>{#if pill}<StatusPill dot={compact && paused && quotaHeld(each.account)} tone={pill.tone} label={pill.label} />{/if}</span>
-    <span class="line">{#if each.account.active && pill?.tone !== "working"}<StatusPill tone="working" label="Active" word /> · {/if}{accountLine(each, loadedAt)}</span></span>
+    <span class="line">{#if each.account.active && pill?.tone !== "working"}<StatusPill tone="working" label="Active" word />{" · "}{/if}{accountLine(each, loadedAt)}</span></span>
   {#if paused}{@render resume(each.account, true)}{/if}
   {#if hint && !(paused && (compact || quotaHeld(each.account)))}<span class="hint" class:compact title={hint.bars.map(bar => `${bar.label} ${bar.percent}%`).join(" · ")}>
     {#each hint.bars as bar}<span class="usebar" class:busy={bar.busy}><i style:width="{bar.percent}%"></i></span>{/each}<span class="peak">{hint.peak}%</span></span>{/if}
@@ -535,6 +535,8 @@
   .try-again { flex: none; min-height: 28px; padding: 0 10px; font-size: 12.5px; white-space: nowrap; }
   .usebar { display: block; width: 44px; height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
   .compact .usebar { width: 26px; }
+  /* Keep the account name and Active legible. The peak percentage still fits beside them. */
+  @container settings-list (max-width: 330px) { .usebar { display: none; } }
   .usebar i { display: block; height: 100%; border-radius: inherit; background: var(--muted); }
   .usebar.busy i { background: var(--attention-fill); }
   .peak { min-width: 34px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; }

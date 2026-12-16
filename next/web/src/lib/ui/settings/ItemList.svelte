@@ -174,7 +174,7 @@
   .heads button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .heads button:hover { color: var(--text); }
   .list { flex: 1; min-height: 0; overflow-y: auto; position: relative; outline: none; }
-  .space { position: relative; }
+  .space { position: relative; container: settings-list / inline-size; }
   .region { position: absolute; left: 0; right: 0; pointer-events: none; }
   .heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; padding-right: 14px; background: var(--raised); pointer-events: auto; }
   .row { position: absolute; left: 6px; right: 6px; display: flex; align-items: center; gap: 12px; padding: 0 8px; border-radius: 6px; cursor: pointer; }
