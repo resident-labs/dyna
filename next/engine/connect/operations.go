@@ -110,6 +110,13 @@ func (o *Operations) Resume(ctx context.Context) error {
 		o.mu.Unlock()
 		return nil
 	}
+	// The supervisor repairs missing tokens. A completed link only needs
+	// the poll file removed if the engine stopped during final cleanup.
+	if linked && a.State == contract.ConnectAttemptLinked {
+		if err := os.Remove(filepath.Join(o.files.dir, "pending.json")); err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
 	if linked || a.State == contract.ConnectAttemptStarting || a.State == contract.ConnectAttemptPending {
 		o.mu.Lock()
 		defer o.mu.Unlock()
@@ -291,6 +298,8 @@ func (o *Operations) unlink(ctx context.Context) error {
 	if err := o.state.UnlinkConnect(ctx); err != nil {
 		return err
 	}
+	o.files.mu.Lock()
+	defer o.files.mu.Unlock()
 	for _, name := range []string{"pending.json", "link.json", "machine.key", "tunnel-token", "jwks.json"} {
 		if err := os.Remove(filepath.Join(o.files.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

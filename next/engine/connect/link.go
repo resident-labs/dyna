@@ -38,8 +38,6 @@ type pendingLink struct {
 
 // LinkMachine resumes a pending attempt with its original key and poll secret.
 func LinkMachine(ctx context.Context, relay *Relay, files *Files, state LinkState, o LinkOptions) (_ Link, resultErr error) {
-	files.mu.Lock()
-	defer files.mu.Unlock()
 	lock, err := os.OpenFile(filepath.Join(files.dir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return Link{}, err
@@ -67,28 +65,39 @@ func LinkMachine(ctx context.Context, relay *Relay, files *Files, state LinkStat
 		}
 		return nil
 	}
+	complete := func(link Link) (Link, error) {
+		keys, err := relay.FetchKeys(ctx)
+		if err != nil {
+			return link, fmt.Errorf("linked; relay keys unavailable: %w", err)
+		}
+		if err := files.SaveKeys(keys); err != nil {
+			return link, err
+		}
+		return link, finish(contract.ConnectAttemptLinked)
+	}
 	if linked {
 		link, err := files.Link()
 		if err != nil {
 			return Link{}, err
 		}
+		if attempt.State == contract.ConnectAttemptLinked {
+			return link, finish(contract.ConnectAttemptLinked)
+		}
+		// Older versions could leave a token of unknown ownership when
+		// interrupted between approval and completion.
+		if err := files.clearTunnelToken(); err != nil {
+			return link, err
+		}
 		base, err := CheckRelayURL(link.Relay)
 		if err != nil {
 			return Link{}, err
 		}
-		if _, err := os.Stat(filepath.Join(files.dir, "machine.key")); err != nil {
-			return Link{}, err
-		}
-		key, err := files.Key()
+		key, err := files.existingKey()
 		if err != nil {
 			return Link{}, err
 		}
 		relay.Base, relay.Key = base, key
-		link, err = completeLink(ctx, relay, files, link)
-		if err != nil {
-			return link, err
-		}
-		return link, finish(contract.ConnectAttemptLinked)
+		return complete(link)
 	}
 	now := o.Now
 	if now == nil {
@@ -224,29 +233,7 @@ func LinkMachine(ctx context.Context, relay *Relay, files *Files, state LinkStat
 			if err := state.InitializeConnectLink(ctx, m.Epoch); err != nil {
 				return Link{}, err
 			}
-			l, err = completeLink(ctx, relay, files, l)
-			if err != nil {
-				return l, err
-			}
-			return l, finish(contract.ConnectAttemptLinked)
+			return complete(l)
 		}
 	}
-}
-
-func completeLink(ctx context.Context, relay *Relay, files *Files, link Link) (Link, error) {
-	token, err := relay.TunnelToken(ctx, link.Machine)
-	if err != nil {
-		return link, fmt.Errorf("linked; tunnel token unavailable: %w", err)
-	}
-	if err := files.SaveTunnelToken(token); err != nil {
-		return link, err
-	}
-	keys, err := relay.FetchKeys(ctx)
-	if err != nil {
-		return link, fmt.Errorf("linked; relay keys unavailable: %w", err)
-	}
-	if err := files.SaveKeys(keys); err != nil {
-		return link, err
-	}
-	return link, nil
 }

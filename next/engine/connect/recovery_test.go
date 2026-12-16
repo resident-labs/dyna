@@ -98,15 +98,24 @@ func TestFailedAndInterruptedStartCanRetry(t *testing.T) {
 	}
 }
 
+type observedTunnelState struct {
+	*store.Store
+	checked chan bool
+}
+
+func (s observedTunnelState) SetConnectConnector(_ context.Context, missing bool, _ time.Time) error {
+	s.checked <- missing
+	return nil
+}
+
 func TestCancelPreservesLinkedRecovery(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		body := `{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"test","x":"invented"}]}`
-		if r.URL.Path == "/v1/machine/tunnel-token" {
+		if r.URL.Path == "/.well-known/jwks.json" {
 			close(entered)
 			select {
 			case <-release:
-				body = `{"token":"invented"}`
 			case <-r.Context().Done():
 				return nil, r.Context().Err()
 			}
@@ -139,11 +148,30 @@ func TestCancelPreservesLinkedRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-entered
+	// The engine starts the supervisor alongside Resume. Lookup must wait for
+	// the approved link to finish recovering its relay keys.
+	ctx, stop := context.WithCancel(t.Context())
+	checked := make(chan bool, 2)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		superviseTunnel(ctx, observedTunnelState{st, checked}, true, ops.Wake(), tunnelHooks{
+			now: time.Now, after: func(time.Duration) <-chan time.Time { return nil },
+			find: func() (string, error) { return "", os.ErrNotExist },
+		})
+	}()
+	defer func() { stop(); <-stopped }()
+	if <-checked {
+		t.Fatal("looked up connector before keys were ready")
+	}
 	if err := ops.Cancel(context.Background()); err == nil {
 		t.Fatal("cancel accepted a linked machine")
 	}
 	close(release)
 	<-ops.done
+	if !<-checked {
+		t.Fatal("supervisor did not try to start after recovery")
+	}
 	if _, err := os.Stat(filepath.Join(dir, "connect", "jwks.json")); err != nil {
 		t.Fatal("linked recovery did not finish")
 	}
@@ -292,8 +320,6 @@ func TestPendingLinkResumesAfterRestart(t *testing.T) {
 				t.Error("pending attempt changed")
 			}
 			json.NewEncoder(w).Encode(LinkPoll{Status: "linked", Machine: MachineInfo{ID: "invented-machine", Owner: Owner{ID: "invented-owner"}, Epoch: 1, App: "https://machine.example"}})
-		case "/v1/machine/tunnel-token":
-			w.Write([]byte(`{"token":"invented-token"}`))
 		case "/.well-known/jwks.json":
 			w.Write([]byte(`{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"test","x":"invented"}]}`))
 		}
