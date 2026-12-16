@@ -101,3 +101,12 @@ export async function fingerprint(key: string): Promise<string> {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   return Array.from(hash.slice(0, 16), byte => alphabet[byte % 32]).join("").match(/.{4}/g)?.join("-") ?? "";
 }
+
+// Settings knows the linked machine’s fingerprint, without needing a pin or
+// starting a sign-in. A responding address alone is not proof of identity.
+export async function checkTunnel(origin: string, expectedKey: string, relay: string) {
+  const greeting = await hello(origin).catch(() => null);
+  if (!greeting) return "unreachable";
+  if (greeting.relay !== relay || !await verifyHello(greeting, greeting.key) || await fingerprint(greeting.key) !== expectedKey) return "unverified";
+  return "ready";
+}

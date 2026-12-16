@@ -3,6 +3,7 @@
   import { call } from "../client.ts";
   import { clock, pairAddresses, pairLink, secondsLeft, showCode, startingScopes } from "../devices.ts";
   import { qrPath } from "../qr.ts";
+  import CopyLink from "./CopyLink.svelte";
   import Icon from "./Icon.svelte";
   import ScopeBoxes from "./ScopeBoxes.svelte";
   import type { Device, DevicePairResponse, Scope } from "../contract.gen.ts";
@@ -76,15 +77,6 @@
   let qr = $derived(link ? qrPath(link) : undefined);
   // The tile keeps its place while a new code is on its way, so the card does not jump.
   let blank = $derived(changing && addresses.length > 0);
-
-  // Copy answers in place for 2 seconds, as a post's Copy does. A plain http page has no navigator.clipboard, so its throw becomes a rejection.
-  let copied = $state("");
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  function copy() {
-    clearTimeout(timer);
-    Promise.resolve().then(() => navigator.clipboard.writeText(link)).then(() => { copied = "Copied"; }, () => { copied = "Could not copy"; })
-      .finally(() => { timer = setTimeout(() => { copied = ""; }, 2000); });
-  }
 </script>
 <!-- The flow fills the detail: what to do, the code to scan or type in a card, the address, the access, Copy link. -->
 <div class="pair">
@@ -105,7 +97,7 @@
     <div class="field"><span>Access for the new device</span>
       <ScopeBoxes value={chosen} onchange={next => { chosen = next; changing = true; void make(); }} />
       <span class="note">Changing the access makes a new code.</span></div>
-    <div><button type="button" class="btn" disabled={left === 0 || changing} onclick={copy} aria-live="polite">{copied || "Copy link"}</button></div>
+    <div><CopyLink {link} disabled={left === 0 || changing} /></div>
   {/if}
 </div>
 

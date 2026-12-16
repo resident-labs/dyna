@@ -92,14 +92,16 @@ test("Connect's line and mark follow its state, turning first, then linked, then
   assert.equal(connectLine(undefined), "Status did not load");
   assert.equal(connectLine(status()), "Off");
   assert.equal(connectLine(status({ attempt: { state: "failed", expires: 0 } })), "Off");
-  assert.equal(connectLine(status({ attempt: { state: "pending", expires: 0 } })), "Waiting for your approval");
+  const pending = status({ attempt: { state: "pending", expires: now + 1000 } });
+  assert.equal(connectLine(pending, now), "Waiting for your approval");
+  assert.equal(connectLine(pending, now + 1000), "Approval link expired");
   assert.equal(connectLine(status({ attempt: { state: "starting", expires: 0 } })), "Turning on…");
   assert.equal(connectLine(status({ attempt: { state: "unlinking", expires: 0 }, linked: true, tunnel: "https://t.connect.dev" })), "Turning off…");
   assert.equal(connectLine(status({ attempt: { state: "linked", expires: 0 }, linked: true, tunnel: "https://t.connect.dev" })), "https://t.connect.dev");
   assert.equal(connectLine(status({ linked: true })), "No address yet");
   assert.equal(connectPill(status()), undefined);
   assert.equal(connectPill(undefined), undefined);
-  assert.deepEqual(connectPill(status({ linked: true })), { label: "On" });
+  assert.deepEqual(connectPill(status({ linked: true })), { label: "Linked" });
   assert.deepEqual(connectPill(status({ linked: true, connectorMissing: true })), { label: "Connector stopped", tone: "warning" });
   // A stopped connector matters only while Connect is on.
   assert.equal(connectPill(status({ connectorMissing: true })), undefined);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allowedOrigin, encode, fingerprint, hello, verifyHello } from "./connect.ts";
+import { allowedOrigin, checkTunnel, encode, fingerprint, hello, verifyHello } from "./connect.ts";
 import { checkPin, finishConnect } from "./connect-flow.ts";
 import { parseRoutes } from "./connect-watch.ts";
 
@@ -20,6 +20,12 @@ test("a hello binds the fresh nonce, origin and machine to the pinned key", asyn
     assert.ok(result);
     assert.equal(await verifyHello(result, key), true);
     assert.equal(await verifyHello({ ...result, machine: "other" }, key), false);
+    const expected = await fingerprint(key);
+    assert.equal(await checkTunnel(result.origin, expected, result.relay), "ready");
+    assert.equal(await checkTunnel(result.origin, "another-machine", result.relay), "unverified");
+    assert.equal(await checkTunnel(result.origin, expected, "https://other.example"), "unverified");
+    globalThis.fetch = async () => new Response(null, { status: 503 });
+    assert.equal(await checkTunnel(result.origin, expected, result.relay), "unreachable");
     const pin = { machine: result.machine, key, relay: result.relay, at: 1 };
     assert.equal(await checkPin(result, pin), undefined);
     const changed = { ...result, machine: "other" };
