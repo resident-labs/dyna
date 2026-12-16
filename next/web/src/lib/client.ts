@@ -38,9 +38,18 @@ export async function redeemPair(code: string, name: string): Promise<PairResult
 const sharedReads = new Set<string>(["room.list", "session.list", "profile.list", "host.list", "session.account", "session.responsibilities", "box.stats", "device.scopes", "op.list", "pr.list", "goal.list", "question.list", "subscription.list", "service.list", "conversation.read", "events.list", "transcript.read"]);
 const inFlight = new Map<string, Promise<unknown>>();
 
+// Send clears the draft and Retry clears the failed row. Hold automatic navigation
+// until the post settles, including any Connect renewal and replay.
+let pendingPosts = 0;
+export const hasPendingPosts = () => pendingPosts > 0;
+
 export async function call<M extends keyof MethodMap>(
   method: M, request: MethodMap[M]["request"],
 ): Promise<MethodMap[M]["response"]> {
+  if (method === "post") {
+    pendingPosts++;
+    return send(method, request).finally(() => { pendingPosts--; });
+  }
   if (!sharedReads.has(method)) return send(method, request);
   const key = `${method} ${JSON.stringify(request)}`;
   let shared = inFlight.get(key);

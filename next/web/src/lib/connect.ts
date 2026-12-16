@@ -78,10 +78,11 @@ function isHello(value: unknown): value is Hello {
     "nonce" in value && typeof value.nonce === "string" && "sig" in value && typeof value.sig === "string" &&
     "relay" in value && typeof value.relay === "string" && "key" in value && typeof value.key === "string";
 }
-export async function hello(origin: string): Promise<Hello | null> {
+export async function hello(origin: string, signal?: AbortSignal): Promise<Hello | null> {
   if (!allowedOrigin(origin)) throw new Error("invalid origin");
   const nonce = random();
-  const response = await fetch(origin + "/connect/v1/hello?nonce=" + nonce, { credentials: "omit", signal: AbortSignal.timeout(3000) });
+  const timeout = AbortSignal.timeout(3000);
+  const response = await fetch(origin + "/connect/v1/hello?nonce=" + nonce, { credentials: "omit", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error("hello failed");
   const data: unknown = await response.json();

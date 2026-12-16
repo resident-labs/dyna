@@ -13,8 +13,8 @@ export class FormDrafts {
     if (formValue(control) === this.initial.get(control)) this.changed.delete(control);
     else this.changed.add(control);
   }
-  // Only a new build needs this check. Walk the live controls then, rather than
-  // holding every edited control (and its view) until the next build arrives.
+  // Walk the live controls before automatic navigation rather than holding
+  // every edited control (and its view) after it leaves the page.
   pending(controls: Iterable<FormControl>): boolean {
     for (const control of controls) {
       if (this.changed.has(control) && formValue(control) !== this.initial.get(control)) return true;
