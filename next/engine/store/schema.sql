@@ -194,6 +194,7 @@ CREATE INDEX agents_run ON agents(run) WHERE run!='';
 CREATE TABLE wf_inbox_subscriptions (sub TEXT PRIMARY KEY REFERENCES subscriptions(id) ON DELETE CASCADE, name TEXT NOT NULL, key TEXT NOT NULL, latest INTEGER NOT NULL, include_own INTEGER NOT NULL);
 CREATE TABLE wf_node_steers (id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL REFERENCES wf_runs(id), node TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX wf_node_steers_node ON wf_node_steers(run, node);
+CREATE TABLE provider_refreshes (generation INTEGER PRIMARY KEY, provider TEXT NOT NULL, account TEXT NOT NULL, workers BLOB);
 CREATE TABLE provider_activations (provider TEXT PRIMARY KEY, account TEXT NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL, target TEXT NOT NULL, attempt INTEGER NOT NULL, live_account TEXT NOT NULL, live_generation INTEGER NOT NULL, detail TEXT NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE provider_activation_seq (one INTEGER PRIMARY KEY CHECK (one=1), generation INTEGER NOT NULL, revision INTEGER NOT NULL);
 CREATE TABLE agy_cutover (one INTEGER PRIMARY KEY CHECK (one=1), id TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, verified_at INTEGER NOT NULL, begin_ledger INTEGER);

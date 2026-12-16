@@ -31,6 +31,7 @@ func (a *AccountActions) RecoverProviderSwitches(ctx context.Context) ([]private
 			}
 		}
 	}
+	a.cleanRefreshes(ctx)
 	return replacements, nil
 }
 

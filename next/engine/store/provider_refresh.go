@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -16,11 +17,19 @@ var (
 	ErrRefreshStale = errors.New("the account and generation must match the active published runtime; preview again")
 )
 
+// RefreshPlan records the last dispatch of every claim as well as its owner.
+// A turn could start and settle on the same worker during the host preflight.
+type RefreshPlan struct {
+	Workers []private.RefreshWorker
+	turns   []string
+	Present []private.RefreshWorker
+}
+
 // BeginProviderRefresh closes the route without a drain. A zero generation
 // previews the same checks but reserves nothing. The caller fences model
 // requests while the writer fences dispatch, including turns not yet admitted
 // by a worker. The revision change invalidates every pre-refresh admission.
-func (s *Store) BeginProviderRefresh(ctx context.Context, target private.AccountBinding, generation int64, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
+func (s *Store) BeginProviderRefresh(ctx context.Context, target private.AccountBinding, generation int64, plan *RefreshPlan, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
 	if !s.dispatchMu.TryRLock() {
 		return before, attempt, ErrRefreshBusy
 	}
@@ -44,8 +53,22 @@ func (s *Store) BeginProviderRefresh(ctx context.Context, target private.Account
 		if err != nil {
 			return err
 		}
-		if row.State != contract.ProviderActive || row.Generation <= 0 || row.Activation != row.Live || row.Attempt != (private.Activation{}) || generation != 0 && row.Generation != generation {
+		if row.Generation <= 0 || generation != 0 && row.Generation != generation {
 			return ErrRefreshStale
+		}
+		// Only explicit recreation can abandon a failed refresh. Other holds
+		// and interrupted replacements still have their own recovery paths.
+		if !row.Serving() {
+			if plan != nil || row.State != contract.ProviderHeld || row.Attempt.Account != row.Account {
+				return ErrRefreshStale
+			}
+			pending, err := refreshPending(ctx, tx, row.Activation)
+			if err != nil {
+				return err
+			}
+			if !pending {
+				return ErrRefreshStale
+			}
 		}
 		// Look at the work's actual binding, never a profile that may have
 		// changed since dispatch. Unknown or missing bindings block refresh.
@@ -98,6 +121,30 @@ func (s *Store) BeginProviderRefresh(ctx context.Context, target private.Account
 			return err
 		}
 		before = row
+		if plan != nil {
+			current, err := refreshClaims(ctx, tx, row.Activation)
+			if err != nil {
+				return err
+			}
+			if generation == 0 {
+				*plan = current
+				return nil
+			}
+			if !slices.Equal(plan.Workers, current.Workers) || !slices.Equal(plan.turns, current.turns) {
+				return ErrRefreshStale
+			}
+			workers, err := json.Marshal(plan.Present)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO provider_refreshes(generation,provider,account,workers) VALUES(?,?,?,?)`, row.Generation, row.Provider, row.Account, workers); err != nil {
+				return err
+			}
+		} else if generation != 0 && row.State == contract.ProviderHeld {
+			if err := finishRefresh(ctx, tx, row.Generation); err != nil {
+				return err
+			}
+		}
 		if generation == 0 {
 			return nil
 		}
@@ -113,4 +160,142 @@ func (s *Store) BeginProviderRefresh(ctx context.Context, target private.Account
 		return err
 	})
 	return before, attempt, err
+}
+
+// Never discover a worker by scanning host files. Only a claim that still
+// owns its exact session or persistent workflow binding can cross a refresh.
+func refreshClaims(ctx context.Context, q sqlQuery, source private.Activation) (RefreshPlan, error) {
+	var plan RefreshPlan
+	rows, err := q.QueryContext(ctx, `SELECT r.session,r.agent,r.generation,coalesce(c.turn,a.agent),coalesce(c.binding,a.binding)
+ FROM runtime_workers r JOIN sessions s ON s.id=r.session AND s.state='open' AND s.closed_at IS NULL
+ LEFT JOIN session_conversations c ON r.agent='' AND c.session=r.session AND c.generation=r.generation AND s.cleared_at=0
+ LEFT JOIN agent_conversations a ON r.agent GLOB 'wf-*' AND a.session=r.session AND a.name=r.agent AND a.generation=r.generation AND a.provider=r.provider
+ WHERE r.provider=? AND r.account=? AND r.activation=? AND r.generation<>'' AND (c.session IS NOT NULL OR a.session IS NOT NULL)
+ ORDER BY r.session,r.agent`, source.Provider, source.Account, source.Generation)
+	if err != nil {
+		return plan, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var worker private.RefreshWorker
+		var turn string
+		var raw []byte
+		if err := rows.Scan(&worker.Session, &worker.Agent, &worker.Generation, &turn, &raw); err != nil {
+			return plan, err
+		}
+		var binding ConversationBinding
+		if err := json.Unmarshal(raw, &binding); err != nil {
+			return plan, err
+		}
+		if binding.Activation != source {
+			return plan, ErrRefreshStale
+		}
+		worker.Harness, worker.Provider, worker.Model = binding.Harness, binding.Model.Provider, binding.Model.ID
+		plan.Workers = append(plan.Workers, worker)
+		plan.turns = append(plan.turns, turn)
+	}
+	return plan, rows.Err()
+}
+
+func (s *Store) RefreshPending(ctx context.Context, source private.Activation) (bool, error) {
+	return refreshPending(ctx, s.Read(), source)
+}
+
+func refreshPending(ctx context.Context, q sqlQuery, source private.Activation) (bool, error) {
+	var pending bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM provider_refreshes WHERE generation=? AND provider=? AND account=? AND workers IS NOT NULL)`, source.Generation, source.Provider, source.Account).Scan(&pending)
+	return pending, err
+}
+
+// RefreshTransfer is non-nil even when no workers survived. Recovery must
+// still distinguish this switch from a lost runtime or a recreation.
+type RefreshTransfer struct {
+	Source  private.Activation
+	Workers []private.RefreshWorker
+}
+
+// RefreshTransfer can shrink after a clear, close, or workflow deletion, but
+// cannot add a worker the host didn't verify before admission closed.
+func (s *Store) RefreshTransfer(ctx context.Context, source private.Activation) (*RefreshTransfer, error) {
+	var raw []byte
+	err := s.Read().QueryRowContext(ctx, `SELECT workers FROM provider_refreshes WHERE generation=? AND provider=? AND account=? AND workers IS NOT NULL`, source.Generation, source.Provider, source.Account).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	transfer := &RefreshTransfer{Source: source}
+	if err := json.Unmarshal(raw, &transfer.Workers); err != nil {
+		return nil, err
+	}
+	current, err := refreshClaims(ctx, s.Read(), source)
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[private.RefreshWorker]bool, len(current.Workers))
+	for _, worker := range current.Workers {
+		live[worker] = true
+	}
+	transfer.Workers = slices.DeleteFunc(transfer.Workers, func(w private.RefreshWorker) bool { return !live[w] })
+	return transfer, nil
+}
+
+// Rebind only workers actually installed by the successor. If an owner went
+// away during launch, move its claim too, so retirement finds the new HOME.
+// Never insert a conversation. Its generation, workspace and native delivery
+// ledger remain the same, only the authority to use them changes.
+func (r *RefreshTransfer) publish(ctx context.Context, tx *sql.Tx, attempt private.Activation) error {
+	current, err := refreshClaims(ctx, tx, r.Source)
+	if err != nil {
+		return err
+	}
+	live := make(map[private.RefreshWorker]bool, len(current.Workers))
+	for _, worker := range current.Workers {
+		live[worker] = true
+	}
+	for _, w := range r.Workers {
+		if live[w] {
+			const set = ` SET binding=CAST(json_set(CAST(binding AS TEXT),'$.Activation.Generation',?1) AS BLOB) WHERE session=?2 AND generation=?3`
+			var result sql.Result
+			if w.Agent == "" {
+				result, err = tx.ExecContext(ctx, `UPDATE session_conversations`+set, attempt.Generation, w.Session, w.Generation)
+			} else {
+				result, err = tx.ExecContext(ctx, `UPDATE agent_conversations`+set+` AND name=?4`, attempt.Generation, w.Session, w.Generation, w.Agent)
+			}
+			if err := noRows(result, err, ErrRefreshStale); err != nil {
+				return err
+			}
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE runtime_workers SET activation=? WHERE session=? AND agent=? AND generation=? AND activation=?`, attempt.Generation, w.Session, w.Agent, w.Generation, r.Source.Generation)
+		if err := noRows(result, err, ErrRefreshStale); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE runtime_checkpoints SET target=? WHERE target=?`, attempt.Generation, r.Source.Generation); err != nil {
+		return err
+	}
+	return finishRefresh(ctx, tx, r.Source.Generation)
+}
+
+// A NULL manifest is a cleanup receipt, never permission to import state.
+func finishRefresh(ctx context.Context, tx *sql.Tx, generation int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE provider_refreshes SET workers=NULL WHERE generation=?`, generation)
+	return err
+}
+
+// A destructive replacement can be interrupted before stopping the source.
+// Even an abandoned source must not be cleaned while it might still be live.
+func (s *Store) FinishedRefreshes(ctx context.Context) ([]private.Activation, error) {
+	return queryAll(ctx, s.Read(), func(row scanner) (a private.Activation, err error) {
+		err = row.Scan(&a.Provider, &a.Account, &a.Generation)
+		return
+	}, `SELECT provider,account,generation FROM provider_refreshes r WHERE workers IS NULL AND NOT EXISTS(SELECT 1 FROM provider_activations p WHERE p.live_generation=r.generation)`)
+}
+
+func (s *Store) ForgetRefresh(ctx context.Context, source private.Activation) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM provider_refreshes WHERE generation=? AND workers IS NULL`, source.Generation)
+		return err
+	})
 }

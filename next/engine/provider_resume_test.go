@@ -92,18 +92,16 @@ func TestLostRuntimeRestartPreservesPublishedReceiptRequirement(t *testing.T) {
 	f.crashAt = ""
 	f.calls = nil
 	f.missingReceipt = true
-	for range 2 {
-		pending, err := r.st.RecoverProviderSwitches(r.ctx, time.Now())
-		if err != nil || !slices.Equal(pending, []private.Activation{old}) {
-			t.Fatal(pending, err)
-		}
-		if !r.actions.recoverLostRuntime(r.ctx, old) || len(f.calls) != 0 {
-			t.Fatalf("removed a published runtime without a receipt: %v", f.calls)
-		}
+	pending, err := r.st.RecoverProviderSwitches(r.ctx, time.Now())
+	if err != nil || !slices.Equal(pending, []private.Activation{old}) {
+		t.Fatal(pending, err)
+	}
+	if r.actions.recoverLostRuntime(r.ctx, old) || len(f.calls) != 0 {
+		t.Fatalf("removed a published runtime without a receipt: %v", f.calls)
 	}
 	f.missingReceipt = false
-	if r.actions.recoverLostRuntime(r.ctx, old) || !slices.Equal(f.calls, []string{"stop a", "start a"}) {
-		t.Fatal(f.calls)
+	if _, problem := r.activate(old.Account); problem != nil || !slices.Equal(f.calls, []string{"stop a", "start a"}) || len(f.published) != 2 {
+		t.Fatal(problem, f.calls, f.published)
 	}
 }
 

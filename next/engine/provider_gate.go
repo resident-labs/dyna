@@ -26,6 +26,14 @@ type ProviderRuntimes interface {
 	// StopPublished also requires an intact launch receipt, even if the name is absent.
 	StopPublished(ctx context.Context, activation private.Activation) error
 	Revoke(activation private.Activation) error
+
+	// A refresh keeps ownership of the source until publication. An aborted
+	// launch must return all moved workers before another attempt starts.
+	CheckRefresh(ctx context.Context, source private.Activation, workers []private.RefreshWorker) (present []private.RefreshWorker, err error)
+	StopForRefresh(ctx context.Context, source private.Activation, workers []private.RefreshWorker) error
+	StartRefresh(ctx context.Context, source, attempt private.Activation, workers []private.RefreshWorker) error
+	AbortRefresh(ctx context.Context, source, attempt private.Activation) error
+	FinishRefresh(ctx context.Context, source private.Activation) error
 }
 
 // SetProviderRuntimes enables owner confirmation only for the named harnesses.

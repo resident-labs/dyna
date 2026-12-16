@@ -323,10 +323,20 @@ func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, pr
 				return err
 			}
 		case row.Provider == "" || row.State == contract.ProviderActive:
-		case row.State == contract.ProviderHeld && row.Live.Account == "":
-			state = contract.ProviderSwitching
 		case row.State == contract.ProviderHeld:
-			return ErrRuntimeLive
+			pending, err := refreshPending(ctx, tx, row.Activation)
+			if err != nil {
+				return err
+			}
+			if !pending && row.Live.Account != "" {
+				return ErrRuntimeLive
+			}
+			if pending && account != row.Account {
+				if err := finishRefresh(ctx, tx, row.Generation); err != nil {
+					return err
+				}
+			}
+			state = contract.ProviderSwitching
 		default:
 			return ErrSwitchUnderWay
 		}
@@ -393,16 +403,39 @@ func (s *Store) HoldProviderSwitch(ctx context.Context, attempt private.Activati
 
 // PublishProviderActivation makes the started attempt the provider's activation and wakes the sessions that wait with work.
 func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.Activation, now time.Time) error {
+	return s.PublishProviderReplacement(ctx, attempt, nil, now)
+}
+
+// PublishProviderReplacement publishes a restored transfer and its new route
+// in the same commit. Never finish a pending refresh by ordinary activation.
+func (s *Store) PublishProviderReplacement(ctx context.Context, attempt private.Activation, transfer *RefreshTransfer, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		var previous int64
 		var sameAccount bool
 		if err := tx.QueryRowContext(ctx, `SELECT generation,account=? FROM provider_activations WHERE provider=? AND account<>''`, attempt.Account, attempt.Provider).Scan(&previous, &sameAccount); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		if sameAccount {
+			source := private.Activation{Provider: attempt.Provider, Account: attempt.Account, Generation: previous}
+			pending, err := refreshPending(ctx, tx, source)
+			if err != nil {
+				return err
+			}
+			if pending != (transfer != nil) || transfer != nil && transfer.Source != source {
+				return ErrSwitchLost
+			}
+		} else if transfer != nil {
+			return ErrSwitchLost
+		}
 		if err := switchStep(ctx, tx, attempt, "state=:switching AND live_account=:target AND live_generation=:attempt",
 			"account=:target,generation=:attempt,state=:active,target='',attempt=0,detail='',updated_at=:now",
 			sql.Named("switching", contract.ProviderSwitching), sql.Named("active", contract.ProviderActive), sql.Named("now", now.UnixMilli())); err != nil {
 			return err
+		}
+		if transfer != nil {
+			if err := transfer.publish(ctx, tx, attempt); err != nil {
+				return err
+			}
 		}
 		if attempt.Provider == contract.ProviderAgy || attempt.Provider == contract.ProviderVibe {
 			// A→B→A never erases A's limit. Move parked inputs to the

@@ -132,32 +132,40 @@ func accountCommand(get func() client) *cobra.Command {
 	activate.Flags().BoolVar(&confirm, "confirm", false, "switch now; without it only the preview is shown")
 	activate.Flags().BoolVar(&whenIdle, "when-idle", false, "with --confirm on first PiG activation only: defer new affected turns for up to five minutes; disconnect before activation to cancel")
 	root.AddCommand(activate)
-	var refreshConfirm bool
-	refresh := &cobra.Command{Use: "refresh ACCOUNT_ID [GENERATION --confirm]", Short: "Replace an idle PiG or Vibe runtime on the same account (owner socket only)", Long: "Preview the active generation by account ID. Confirm that exact generation to reload the runtime and start fresh conversations. Refuses outstanding work; never waits for or interrupts it. A failed replacement holds the provider for manual recovery.", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
-		req := contract.AccountsRefreshRequest{Account: contract.AccountID(args[0]), Confirm: refreshConfirm}
-		if refreshConfirm != (len(args) == 2) {
-			return fmt.Errorf("give GENERATION and --confirm together")
-		}
-		if refreshConfirm {
-			generation, err := strconv.ParseInt(args[1], 10, 64)
-			if err != nil || generation <= 0 {
-				return fmt.Errorf("generation must be a positive integer")
+	for _, action := range []struct{ name, effect, done string }{
+		{"refresh", "reload the runtime and resume existing conversations", "refreshed"},
+		{"recreate", "discard all native conversations and start fresh", "recreated"},
+	} {
+		var confirm bool
+		command := &cobra.Command{Use: action.name + " ACCOUNT_ID [GENERATION --confirm]", Short: "On an idle PiG or Vibe account, " + action.effect + " (owner socket only)", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
+			req := contract.AccountsRefreshRequest{Account: contract.AccountID(args[0]), Confirm: confirm, Recreate: action.name == "recreate"}
+			if confirm != (len(args) == 2) {
+				return fmt.Errorf("give GENERATION and --confirm together")
 			}
-			req.Generation = generation
-		}
-		out, err := get().AccountsRefresh(cmd.Context(), req)
-		if err != nil {
-			return err
-		}
-		if !refreshConfirm {
-			fmt.Fprintf(cmd.OutOrStdout(), "To replace this idle runtime on the same account and start fresh conversations: dyna account refresh %s %d --confirm\n", out.Account, out.Generation)
-		} else {
-			fmt.Fprintf(cmd.OutOrStdout(), "%s: refreshed runtime, generation %d\n", out.Account, out.Generation)
-		}
-		return nil
-	}}
-	refresh.Flags().BoolVar(&refreshConfirm, "confirm", false, "replace this exact idle generation now")
-	root.AddCommand(refresh)
+			if confirm {
+				generation, err := strconv.ParseInt(args[1], 10, 64)
+				if err != nil || generation <= 0 {
+					return fmt.Errorf("generation must be a positive integer")
+				}
+				req.Generation = generation
+			}
+			out, err := get().AccountsRefresh(cmd.Context(), req)
+			if err != nil {
+				return err
+			}
+			if !req.Recreate {
+				fmt.Fprintf(cmd.OutOrStdout(), "Conversations already unavailable before refresh: %d\n", out.Unavailable)
+			}
+			if !confirm {
+				fmt.Fprintf(cmd.OutOrStdout(), "To %s on this account: dyna account %s %s %d --confirm\n", action.effect, action.name, out.Account, out.Generation)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s: %s runtime, generation %d\n", out.Account, action.done, out.Generation)
+			}
+			return nil
+		}}
+		command.Flags().BoolVar(&confirm, "confirm", false, action.effect+" on this exact generation")
+		root.AddCommand(command)
+	}
 	root.AddCommand(&cobra.Command{Use: "resume ACCOUNT", Short: "Clear a paused or limited account's cooldown and try it again", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		a, err := findAccount(cmd, get(), args[0])
 		if err != nil {
