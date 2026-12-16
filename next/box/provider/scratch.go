@@ -31,8 +31,7 @@ func scratchDisk(disk unix.Statfs_t) bool {
 	return disk.Type != unix.TMPFS_MAGIC && disk.Type != unix.RAMFS_MAGIC && disk.Flags&unix.ST_RDONLY == 0
 }
 
-// Verify the actual mount before publishing the boot socket. In particular,
-// a restart of an old container must never adopt its populated scratch tree.
+// Verify the actual mount before consuming any refresh grant or opening the boot socket.
 func checkScratch() error {
 	const flags = unix.ST_NODEV | unix.ST_NOSUID
 	var disk unix.Statfs_t
@@ -40,10 +39,6 @@ func checkScratch() error {
 	if err != nil || info.Mode() != os.ModeDir|0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) ||
 		unix.Statfs(ScratchDir, &disk) != nil || !scratchDisk(disk) || disk.Flags&flags != flags {
 		return errors.New("missing or unsafe provider scratch mount")
-	}
-	entries, err := os.ReadDir(ScratchDir)
-	if err != nil || len(entries) != 0 {
-		return errors.New("expected empty provider scratch")
 	}
 	probe, err := os.MkdirTemp(ScratchDir, ".probe-")
 	if err != nil || os.Remove(probe) != nil {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/resident-labs/dyna/box/agent"
@@ -19,7 +20,7 @@ func addProviderCommands(root *cobra.Command) {
 		defer cancel()
 		return providerhost.ServeEgress(ctx, args[0])
 	}})
-	root.AddCommand(&cobra.Command{Use: "provider-runtime ADAPTER GIB", Hidden: true, Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+	root.AddCommand(&cobra.Command{Use: "provider-runtime ADAPTER GIB [RESTORE_DIGEST]", Hidden: true, Args: cobra.RangeArgs(2, 3), RunE: func(cmd *cobra.Command, args []string) error {
 		if os.Getpid() == 1 {
 			return providerInit()
 		}
@@ -29,15 +30,19 @@ func addProviderCommands(root *cobra.Command) {
 		if err != nil {
 			return err
 		}
-		return provider.Run(ctx, args[0], provider.Budget(gib))
+		var restore string
+		if len(args) == 3 {
+			restore = args[2]
+		}
+		return provider.Run(ctx, args[0], provider.Budget(gib), restore)
 	}})
 	root.AddCommand(&cobra.Command{Use: "provider-link", Hidden: true, Args: cobra.RangeArgs(1, 3), RunE: func(cmd *cobra.Command, args []string) error {
 		return provider.Link(cmd.Context(), args, cmd.InOrStdin(), cmd.OutOrStdout())
 	}})
-	root.AddCommand(&cobra.Command{Use: "provider-smoke [proof]", Hidden: true, ValidArgs: []string{"proof"}, Args: cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs), RunE: func(cmd *cobra.Command, args []string) error {
+	root.AddCommand(&cobra.Command{Use: "provider-smoke [proof|refresh]", Hidden: true, ValidArgs: []string{"proof", "refresh"}, Args: cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		return providerhost.Smoke(ctx, cmd.OutOrStdout(), len(args) != 0)
+		return providerhost.Smoke(ctx, cmd.OutOrStdout(), strings.Join(args, ""))
 	}})
 	root.AddCommand(&cobra.Command{Use: "provider-worker", Hidden: true, ValidArgs: []string{"smoke"}, Args: cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs), RunE: func(cmd *cobra.Command, args []string) error {
 		run := agent.RunConversation

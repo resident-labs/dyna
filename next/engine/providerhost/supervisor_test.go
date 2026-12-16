@@ -88,13 +88,26 @@ case "$1" in
   id=$(printf '%s' "$7" | sha256sum | cut -d' ' -f1)
   echo "$id true ${7#*=}" > "$5"
   echo "$5" > "$id"
+  for arg do
+    case "$arg" in
+      *:/scratch:rw,*) scratch=${arg%:/scratch:*}; stat -c '%d:%i' "$scratch" > "$id.bind";;
+    esac
+  done
   case "$*" in
-    *" --memory=2g "*" provider-runtime pig 2") echo 2147483648 > "$id.limit";;
-    *" --memory=4g "*" 4") echo 4294967296 > "$id.limit";;
+    *" --memory=2g "*" provider-runtime pig 2"*) echo 2147483648 > "$id.limit";;
+    *" --memory=4g "*" 4"*) echo 4294967296 > "$id.limit";;
     *) exit 125;;
   esac
+  if test -e "$scratch/.incoming"; then
+    test ! -e fail-transfer || exit 125
+    mv "$scratch/.incoming" "$scratch/.restored"
+  fi
   if test -e changed-id; then printf '%064d\n' 1; else echo "$id"; fi
   test ! -e bad-run;;
+ kill)
+  test "$2" = --signal=KILL
+  file=$(cat "$3")
+  sed -i 's/ true / false /' "$file";;
  rm)
   file=$(cat "$4")
   if test ! -e stuck; then rm "$file" "$4" "$4.limit"; fi;;
@@ -109,6 +122,10 @@ case "$1" in
    if test -e "$3-$7.retired"; then printf '%s' '-'; exit; fi
    exec "$TEST_BINARY" fixture-link "$7"
   else
+   if test "$3" = stat; then
+     test "$4 $5 $6" = '-c %d:%i /scratch'
+     cat "$2.bind"; exit
+   fi
    test -f "$2"; test "$5" = probe; test ! -e unready
    if test -e changed-process; then echo new >process-incarnation; fi
    if test -e changed-capture; then touch missing-capture; fi
@@ -588,7 +605,7 @@ func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
 	fixture(t)
 	t.Setenv("FAKE_SMOKE", "1")
 	var report strings.Builder
-	if err := Smoke(t.Context(), &report, false); err != nil {
+	if err := Smoke(t.Context(), &report, ""); err != nil {
 		t.Fatal(err)
 	}
 	commands := logCalls(t)
@@ -598,7 +615,7 @@ func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_PODMAN"), "stuck"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Smoke(t.Context(), io.Discard, false); err == nil || !strings.Contains(err.Error(), "smoke cleanup") {
+	if err := Smoke(t.Context(), io.Discard, ""); err == nil || !strings.Contains(err.Error(), "smoke cleanup") {
 		t.Fatalf("unverified cleanup: %v", err)
 	}
 	if dirs, err := filepath.Glob(filepath.Join(os.Getenv("XDG_CACHE_HOME"), "dyna-provider-smoke-*", "provider-scratch", "*")); err != nil || len(dirs) != 1 {
@@ -819,7 +836,7 @@ func TestProofSmokeUsesInertBindsAndRequiresBothObservations(t *testing.T) {
 				}
 			}
 			var report strings.Builder
-			err := Smoke(t.Context(), &report, true)
+			err := Smoke(t.Context(), &report, "proof")
 			commands := logCalls(t)
 			if !strings.Contains(commands, "provider-runtime smoke") || !strings.Contains(commands, "--network=none") || strings.Count(commands, "--volume") != 5 || !strings.Contains(commands, "rm --force") {
 				t.Fatalf("unexpected proof smoke: %s", commands)

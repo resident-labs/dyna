@@ -65,7 +65,8 @@ func (s *Supervisor) addProofFixtures(binds map[string]string) error {
 // Smoke exercises the installed binary and local Podman, without an engine,
 // a real provider, any credentials or workspace. It cannot name another
 // activation: the fixture's random name and boot directory belong to this run.
-func Smoke(ctx context.Context, out io.Writer, proof bool) (result error) {
+func Smoke(ctx context.Context, out io.Writer, scenario string) (result error) {
+	proof := scenario == "proof"
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	binary, err := os.Executable()
@@ -100,7 +101,7 @@ func Smoke(ctx context.Context, out io.Writer, proof bool) (result error) {
 		mode = proofSmoke
 	}
 	start := time.Now()
-	if err := s.start(ctx, a, mode); err != nil {
+	if err := s.start(ctx, a, mode, nil); err != nil {
 		return err
 	}
 	if proof {
@@ -149,6 +150,28 @@ func Smoke(ctx context.Context, out io.Writer, proof bool) (result error) {
 		return errors.New("worker lost across reconnect")
 	}
 	fmt.Fprintf(out, "Same worker reconnected in %s\n", time.Since(start))
+	if scenario == "refresh" {
+		workers := []private.RefreshWorker{{Session: "session", Generation: "first", Harness: contract.HarnessPig, Provider: contract.ModelProviderOpenAI, Model: "fixture"}}
+		if err := s.StopForRefresh(ctx, a, workers); err != nil {
+			return err
+		}
+		source := a
+		a.Generation++
+		if err := s.startRefresh(ctx, source, a, workers, workerSmoke); err != nil {
+			return err
+		}
+		if err := s.FinishRefresh(ctx, source); err != nil {
+			return err
+		}
+		restored, err := attach("first", true)
+		if err != nil {
+			return err
+		}
+		if restored != first {
+			return errors.New("worker lost its native state across refresh")
+		}
+		fmt.Fprintln(out, "Same native file and HOME resumed in a new provider runtime")
+	}
 	if err := s.Retire(ctx, a, "session", "first"); err != nil {
 		return err
 	}
