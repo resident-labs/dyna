@@ -12,3 +12,14 @@ type Activation struct {
 	Account    contract.AccountID
 	Generation int64
 }
+
+// RefreshWorker identifies a claimed native conversation on a single source
+// activation. Agent is the persistent workflow key, empty for the session.
+// Generation belongs to the conversation, not the provider runtime.
+type RefreshWorker struct {
+	Session           contract.SessionID
+	Agent, Generation string
+	Harness           contract.Harness
+	Provider          contract.ModelProvider
+	Model             string
+}
