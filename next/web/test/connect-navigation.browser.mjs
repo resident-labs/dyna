@@ -39,7 +39,8 @@ try {
         return new Response(null, { status: 404 });
       }
       if (url === "/v1/post") return new Promise(resolve => {
-        window.posts.push({ request: JSON.parse(options.body), finish: () => resolve(Response.json({ seq: 10 })) });
+        window.posts.push({ request: JSON.parse(options.body), finish: () => resolve(Response.json({ seq: 10 })),
+          fail: () => resolve(Response.json({ code: "unavailable", message: "offline" }, { status: 503 })) });
       });
       if (url === "/v1/session.set_profile") return new Promise(resolve => { window.switched = () => resolve(Response.json({})); });
       return Response.json(fixtures[url.slice(4)] ?? {});
@@ -91,6 +92,19 @@ try {
   assert.equal(await page.evaluate(() => window.canProbe()), false);
   await page.evaluate(() => window.posts[2].finish());
   await page.waitForFunction(() => window.canProbe());
+
+  // Retry removes the failed row from unsent before the replacement request settles.
+  await input.fill("retry me"); await send.click();
+  await page.waitForFunction(() => window.posts.length === 4);
+  await page.evaluate(() => window.posts[3].fail());
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await retry.waitFor();
+  assert.equal(await page.evaluate(() => window.canProbe()), false);
+  await retry.click();
+  await page.waitForFunction(() => window.posts.length === 5);
+  assert.equal(await page.evaluate(() => window.canProbe()), false, "Retry still has a post in flight");
+  await page.evaluate(() => window.posts[4].finish());
+  await page.waitForFunction(() => window.canProbe());
   assert.deepEqual(errors, []);
-  console.log("PASS: clearing a restored draft releases Connect, pending feed and DM sends block it through settlement");
+  console.log("PASS: clearing a restored draft releases Connect, feed and DM posts including Retry block it through settlement");
 } finally { await browser.close(); await server.close(); }
