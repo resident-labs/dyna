@@ -400,9 +400,7 @@ func buildResponsesCompletedEvent(st *oaiToResponsesState, nextSeq func() int) [
 	for _, item := range outputItems {
 		outputs = append(outputs, item.raw)
 	}
-	if len(outputs) > 0 {
-		completed, _ = sjson.SetRawBytes(completed, "response.output", translatorcommon.JoinRawArray(outputs))
-	}
+	completed, _ = sjson.SetRawBytes(completed, "response.output", translatorcommon.JoinRawArray(outputs))
 	if st.UsageSeen {
 		completed, _ = sjson.SetBytes(completed, "response.usage.input_tokens", st.PromptTokens)
 		completed, _ = sjson.SetBytes(completed, "response.usage.input_tokens_details.cached_tokens", st.CachedTokens)
@@ -897,7 +895,11 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 			return out
 		}
 		if len(st.MsgItemAdded) == 0 && len(st.FuncItemAdded) == 0 {
-			return out
+			// An explicit limit or filter can interrupt generation before the first
+			// answer. Only [DONE] may end that stream, and never as completed.
+			if _, incomplete := incompleteByFinishReason(st.FinishReason); !incomplete {
+				return out
+			}
 		}
 		st.CompletedEmitted = true
 		out = append(out, buildResponsesCompletedEvent(st, nextSeq))
@@ -1260,6 +1262,29 @@ func (st *oaiToResponsesState) canFinalizeResponse() bool {
 		}
 	}
 	return st.ReasoningID == ""
+}
+
+// ResponseTruncationDiagnostic describes a rejected [DONE] without exposing
+// provider text, tool inputs or unrecognized finish reasons to the client.
+func (st *oaiToResponsesState) ResponseTruncationDiagnostic() string {
+	output := "empty"
+	switch {
+	case !st.Started:
+		output = "no_accepted_chunk"
+	case len(st.FuncArgsBuf) != 0:
+		output = "unfinished_tool"
+	case len(st.Reasonings) != 0:
+		output = "reasoning_only"
+	}
+	finish := st.FinishReason
+	switch finish {
+	case "":
+		finish = "absent"
+	case "stop", "tool_calls", "function_call", "length", "max_tokens", "content_filter":
+	default:
+		finish = "other"
+	}
+	return "output=" + output + " finish=" + finish
 }
 
 // CanFinalizeResponseStream reports whether EOF can safely synthesize the source terminator.

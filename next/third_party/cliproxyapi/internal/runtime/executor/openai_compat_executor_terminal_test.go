@@ -17,6 +17,7 @@ import (
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
+	"github.com/tidwall/gjson"
 )
 
 const (
@@ -254,6 +255,100 @@ func TestOpenAICompatDoneWithoutRenderedResponsesTerminal(t *testing.T) {
 			}
 			if record := capture.await(t); !record.Failed || record.Detail.TotalTokens != 15 {
 				t.Fatalf("incorrect missing terminal usage: %+v", record)
+			}
+		})
+	}
+}
+
+func TestOpenAICompatResponsesIncompleteBeforeAnswer(t *testing.T) {
+	for _, tc := range []struct{ finish, reason string }{
+		{"length", "max_output_tokens"},
+		{"max_tokens", "max_output_tokens"},
+		{"content_filter", "content_filter"},
+	} {
+		for _, reasoning := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reasoning=%t", tc.finish, reasoning), func(t *testing.T) {
+				delta := `{}`
+				if reasoning {
+					delta = `{"reasoning_content":"thinking"}`
+				}
+				result, _ := runOpenAICompatTextFixture(t, t.Context(), sdktranslator.FormatOpenAIResponse, compatTextRequest, func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = fmt.Fprintf(w, `data: {"id":"fixture","choices":[{"index":0,"delta":%s,"finish_reason":%q}]}`+"\n\n", delta, tc.finish)
+					_, _ = io.WriteString(w, compatTextUsage+"data: [DONE]\n\n")
+				})
+				var terminals int
+				for chunk := range result.Chunks {
+					if chunk.Err != nil {
+						t.Fatal(chunk.Err)
+					}
+					_, data, _ := strings.Cut(string(chunk.Payload), "data:")
+					event := gjson.Parse(data)
+					switch event.Get("type").String() {
+					case "response.completed", "response.failed":
+						t.Fatalf("unexpected terminal: %s", data)
+					case "response.output_item.added", "response.output_item.done":
+						if !reasoning || event.Get("item.type").String() != "reasoning" {
+							t.Fatalf("unexpected output item: %s", data)
+						}
+						continue
+					case "response.incomplete":
+						terminals++
+					default:
+						continue
+					}
+					response := event.Get("response")
+					if response.Get("status").String() != "incomplete" || response.Get("incomplete_details.reason").String() != tc.reason || response.Get("usage.total_tokens").Int() != 15 {
+						t.Fatalf("unexpected terminal: %s", data)
+					}
+					output := response.Get("output")
+					if reasoning {
+						if len(output.Array()) != 1 || output.Get("0.type").String() != "reasoning" || output.Get("0.summary.0.text").String() != "thinking" {
+							t.Fatalf("expected only the observed reasoning, got %s", data)
+						}
+					} else if output.Raw != "[]" {
+						t.Fatalf("expected an empty output array, got %s", data)
+					}
+				}
+				if terminals != 1 {
+					t.Fatalf("got %d terminal events", terminals)
+				}
+			})
+		}
+	}
+}
+
+func TestOpenAICompatResponsesTruncationDiagnostic(t *testing.T) {
+	const (
+		done       = "data: [DONE]\n\n"
+		usageFrame = `data: {"choices":[],"usage":{"prompt_tokens":429,"completion_tokens":502}}` + "\n\n"
+		prefix     = "upstream [DONE] did not produce a Responses terminal event "
+	)
+	for _, tc := range []struct{ name, body, want string }{
+		{"ignored", `data: {"object":"private","choices":[]}` + "\n\n" + done, prefix + "output=no_accepted_chunk finish=absent"},
+		{"usage_only", usageFrame + done, prefix + "output=empty finish=absent prompt=429t completion=502t"},
+		{"partial_usage", `data: {"choices":[],"usage":{"completion_tokens":524}}` + "\n\n" + done, prefix + "output=empty finish=absent completion=524t"},
+		{"unknown_finish", `data: {"choices":[{"delta":{},"finish_reason":"private 429"}]}` + "\n\n" + done, prefix + "output=empty finish=other"},
+		{"reasoning", `data: {"choices":[{"delta":{"reasoning":"private"},"finish_reason":"stop"}]}` + "\n\n" + usageFrame + done, prefix + "output=reasoning_only finish=stop prompt=429t completion=502t"},
+		{"missing_tool", `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n" + done, prefix + "output=empty finish=tool_calls"},
+		{"partial_tool", `data: {"choices":[{"delta":{"tool_calls":[{"id":"private","function":{"name":"private","arguments":"{"}}]}}]}` + "\n\n" + done, prefix + "output=unfinished_tool finish=absent"},
+		{"no_done", `data: {"choices":[{"delta":{"reasoning_content":"private"},"finish_reason":"length"}]}` + "\n\n", "upstream stream closed before [DONE]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, _ := runOpenAICompatTextFixture(t, t.Context(), sdktranslator.FormatOpenAIResponse, compatTextRequest, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, tc.body)
+			})
+			var err error
+			for chunk := range result.Chunks {
+				if openAICompatTextChunkIsTerminal(sdktranslator.FormatOpenAIResponse, chunk.Payload) || strings.Contains(string(chunk.Payload), `"type":"response.function_call_arguments.done"`) {
+					t.Fatalf("unexpected completion: %s", chunk.Payload)
+				}
+				if chunk.Err != nil {
+					err = chunk.Err
+				}
+			}
+			status, ok := errors.AsType[statusErr](err)
+			if !ok || status.StatusCode() != http.StatusBadGateway || !status.IsStreamTruncated() || status.Error() != tc.want {
+				t.Fatalf("got %#v, want truncation %q", err, tc.want)
 			}
 		})
 	}
