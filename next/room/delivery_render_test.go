@@ -51,6 +51,7 @@ func TestRenderDelivery(t *testing.T) {
 		{contract.OpRan{ID: "op_2", State: contract.OpFailed, Result: contract.OpResult{Error: "failed", Output: "details"}}, "Operation op_2: failed. failed\ndetails", false},
 		{contract.TurnEnded{Final: "done"}, "done", false},
 		{contract.TurnEnded{Outcome: contract.TurnFailed, Error: "bad"}, "turn failed: bad", false},
+		{contract.TurnEnded{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, Error: "503 auth unavailable"}, "turn failed: The provider could not complete that task. Switch to another model or another provider.", false},
 		{contract.ShellJobEnded{Job: "job", End: contract.ShellJobEnd{Kind: contract.ShellJobExited, Code: 3}, Tail: "tail"}, "Your shell job job failed with exit code 3. Last output:\ntail", false},
 		{contract.ShellJobEnded{Job: "job", End: contract.ShellJobEnd{Kind: contract.ShellJobExited}, Tail: "tail"}, "Your shell job job has completed. Last output:\ntail", false},
 		{contract.ShellJobEnded{Job: "job", End: contract.ShellJobEnd{Kind: contract.ShellJobSignaled, Signal: "SIGTERM"}, Tail: "tail"}, "Your shell job job ended by a signal (SIGTERM). Last output:\ntail", false},
@@ -156,8 +157,18 @@ func TestRenderMixedPassTellsBothInOneDelivery(t *testing.T) {
 }
 
 func TestFailedTurnNoticeSaysWhatHappensToItsInput(t *testing.T) {
-	got := renderFailures(contract.SessionFailed{Failures: []contract.SessionFailure{{Name: "writer", Cause: contract.CauseModelFailed}}})
-	if want := "Sessions failed:\n- writer: its turn failed; its input is kept, and its next input starts a new turn (model_failed)"; got != want {
+	got := renderFailures(contract.SessionFailed{Failures: []contract.SessionFailure{{Name: "writer", Cause: contract.CauseModelFailed, Reason: "503 auth unavailable"}}})
+	if want := "Sessions failed:\n- writer: its turn failed; its input is kept, and its next input starts a new turn (model_failed). The provider could not complete that task. Switch to another model or another provider."; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if strings.Contains(got, "auth unavailable") {
+		t.Fatalf("rendered raw provider error: %s", got)
+	}
+}
+
+func TestFailedTurnNoticeKeepsOtherReasonDetail(t *testing.T) {
+	got := renderFailures(contract.SessionFailed{Failures: []contract.SessionFailure{{Name: "writer", Cause: contract.CauseHarnessFailed, Reason: "process exited 2"}}})
+	if want := "Sessions failed:\n- writer: its turn failed; its input is kept, and its next input starts a new turn (harness_failed). \"process exited 2\""; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

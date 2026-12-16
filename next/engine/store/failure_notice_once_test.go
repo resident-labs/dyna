@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,6 +216,38 @@ func TestFailureNoticeWaitsThroughLostInspections(t *testing.T) {
 	r.tick()
 	if got := r.notices("root"); len(got) != 1 || got[0][0] != "worker" {
 		t.Fatalf("failure clock restarted by inspection: %v", got)
+	}
+}
+
+func TestModelFailedNoticeKeepsMetadataButWordsItGenerically(t *testing.T) {
+	r := newFailureRig(t)
+	raw := `503 {"error":{"code":"auth_unavailable","message":"no auth available"}}`
+	ended, err := json.Marshal(contract.TurnEnded{Session: "worker", Turn: "t", Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, Error: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.s.writer.Exec(`INSERT INTO turns(id,session,started_at,ended_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('t','worker',1,2,'failed','',0,0,0,0);
+		INSERT INTO events(id,room,at,from_kind,from_id,type,body) VALUES('end','r',2,'session','worker','turn.ended',?)`, string(ended)); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+	var data []byte
+	if err := r.s.Read().QueryRow("SELECT e.body FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_id='lead' AND e.type='session.failed'").Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	var notice contract.SessionFailed
+	if err := json.Unmarshal(data, &notice); err != nil {
+		t.Fatal(err)
+	}
+	if len(notice.Failures) != 1 || notice.Failures[0].Cause != contract.CauseModelFailed || notice.Failures[0].Reason != raw {
+		t.Fatalf("failure metadata %+v", notice.Failures)
+	}
+	text, err := room.RenderDelivery(notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "The provider could not complete that task. Switch to another model or another provider.") || strings.Contains(text, "auth_unavailable") {
+		t.Fatalf("notice %q", text)
 	}
 }
 

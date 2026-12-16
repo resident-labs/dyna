@@ -35,6 +35,7 @@ export const boxReason = ({ box, cause }: BoxFailure): string => {
 
 // Why a session's last turn failed, to follow "failed".
 export const turnReason = (cause?: FailureCause): string => {
+  if (cause === "model_failed") return causes.model_failed;
   const reason = cause ? causes[cause] : "the last turn failed";
   return reason[0].toLowerCase() + reason.slice(1);
 };

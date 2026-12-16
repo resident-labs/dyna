@@ -60,6 +60,9 @@ export function subject(event: Event): string | undefined {
   }
 }
 
+// The provider's raw error is detail for logs; the owner hears what to do about it.
+const modelFailureMessage = "The provider could not complete that task. Switch to another model or another provider.";
+
 export const causes: Record<FailureCause, string> = {
   create_failed: "Its workspace could not be created on the host",
   start_failed: "Its workspace could not start on the host",
@@ -78,7 +81,7 @@ export const causes: Record<FailureCause, string> = {
   interrupted: "Dyna stopped during the run, so the outcome is unknown",
   internal: "Dyna had an internal error",
   setup_failed: "Its workspace could not set up the repository",
-  model_failed: "The model provider refused or failed the request",
+  model_failed: modelFailureMessage,
   output_limit: "The reply reached the model's output limit",
   bad_result: "A schema step's worker ended without a final text that matches the schema",
   harness_failed: "The agent program stopped unexpectedly",
@@ -197,7 +200,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     case "turn.activity": return say("turn", event.body.label);
     case "turn.ended": {
       const { outcome, final, cause, error } = event.body, who = name(event.body.session);
-      if (outcome === "failed") return say("turn", `${who}'s turn failed: ${cause ? lower(causes[cause]) : error || "no reason was given"}`, { tone: "failed" });
+      if (outcome === "failed") return say("turn", `${who}'s turn failed: ${cause === "model_failed" ? modelFailureMessage : cause ? lower(causes[cause]) : error || "no reason was given"}`, { tone: "failed" });
       if (outcome === "stopped") return say("stopped", `${who}'s turn stopped${final ? "" : " with no reply"}`, { tone: "warning", count: ["1 turn stopped", "turns stopped"] });
       // Jobs still running when a turn ends may finish later, so the words say only that they were left running.
       const left = event.body.shellJobs ?? event.body.jobs?.length ?? 0;

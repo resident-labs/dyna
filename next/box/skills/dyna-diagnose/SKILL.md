@@ -41,11 +41,13 @@ Set N to step 1's `seq` plus 1 (`--before-seq` is exclusive). Page back with the
 Without N the log starts at the oldest event. Filter by session or box ID in the shell, for example:
 `dyna room log --type box.changed --before-seq N --json | jq --arg id "$id" '.events[] | select(.body.session == $id or .body.box == $id)'`
 
+Read metadata first: `outcome`, the typed `cause`, box state and the session list decide what failed. `error` and box `reason` are diagnostic detail and can be raw provider or host messages; do not quote them to the owner or copy them into a report. A `model_failed` failure is explained by its cause, without opening a transcript or reading the raw provider error.
+
 | Type | Carries |
 |---|---|
-| `box.changed` | `from`, `to`, `host`, and for a failure `cause`, `phase` and `reason` |
-| `turn.ended` | `outcome`, and for a failed turn `cause` and `error` |
-| `session.failed`, `session.notice` | what failed, or what a box could not set up |
+| `box.changed` | `from`, `to`, `host`, and for a failure `cause`, `phase` and raw `reason` |
+| `turn.ended` | `outcome`, and for a failed turn the typed `cause` (read it before the raw `error`) |
+| `session.failed`, `session.notice` | the failed sessions, box state and typed `cause`, or what a box could not set up |
 | `box.pressure` | `kind` `high`: memory throttled; `max`: at its memory limit or a process OOM-killed |
 | `tool.failed`, `image.failed`, `host.disk_low`, `engine.restarted`, `checkin.due` | as named |
 
@@ -68,7 +70,7 @@ For a failed turn, read `cause` in `turn.ended`.
 
 | Cause | Do |
 |---|---|
-| `model_failed` | it retries by itself up to 8 times, at the provider's reported reset when known or on a 5-minute to 1-hour backoff. A short model cooldown may still be waiting in the running turn. If failures persist, check `dyna_usage` and the owner CLI’s `dyna account quota`. See step 6 for changing profiles |
+| `model_failed` | the provider could not complete the task. It retries by itself up to 8 times, at the provider's reported reset when known or on a 5-minute to 1-hour backoff. A short model cooldown may still be waiting in the running turn. If failures persist, check `dyna_usage` and the owner CLI’s `dyna account quota`, then switch to another model or another provider (step 6 for `dyna session set-profile`). Do not open the transcript or quote the raw provider `error` for the cause. |
 | `output_limit` | post to it to continue in smaller pieces |
 | `harness_failed` | check the error and box state. A failed provider worker does not mean the workspace needs replacing |
 | `setup_failed` | the box could not set up the repository: the turn's `error` says why |

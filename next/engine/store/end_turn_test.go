@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/room"
 )
 
 var (
@@ -59,7 +61,7 @@ func endChildTurn(t *testing.T, s *Store, output contract.TurnOutputRequest) (co
 	t.Helper()
 	ctx := context.Background()
 	output.Turn = "turn"
-	end := contract.Event{ID: "end", Time: time.Unix(1000, 0), Room: "room", From: endTurnChild, Body: contract.TurnEnded{Session: "child", Turn: "turn", Outcome: output.Outcome, Final: output.Final, Cause: output.Cause}}
+	end := contract.Event{ID: "end", Time: time.Unix(1000, 0), Room: "room", From: endTurnChild, Body: contract.TurnEnded{Session: "child", Turn: "turn", Outcome: output.Outcome, Final: output.Final, Error: output.Error, Cause: output.Cause}}
 	if err := s.EndTurn(ctx, "child", output, end); err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +179,37 @@ func TestEndPostsIgnoreOtherRoom(t *testing.T) {
 	body, _ := endChildTurn(t, s, contract.TurnOutputRequest{Outcome: contract.TurnCompleted, Final: "answer", EndPosts: []contract.EventID{post.ID}})
 	if len(body.Replies) != 1 || body.Replies[0].Posted != "" {
 		t.Fatalf("turn %+v", body)
+	}
+}
+
+func TestModelFailedTurnDeliveryHidesProviderError(t *testing.T) {
+	channel := contract.ReplyChannel{Kind: contract.ReplyFinal, Target: endTurnParent, Home: endTurnFeed}
+	s, _ := endTurnFixture(t, []contract.ReplyChannel{channel}, contract.PostCreated{Text: "work", Home: endTurnFeed})
+	if _, err := s.writer.Exec("UPDATE sessions SET model_retries=8 WHERE id='child'"); err != nil {
+		t.Fatal(err)
+	}
+	raw := `503 {"error":{"code":"auth_unavailable","message":"no auth available"}}`
+	body, _ := endChildTurn(t, s, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, Error: raw})
+	if body.Error != raw || body.Cause != contract.CauseModelFailed {
+		t.Fatalf("stored metadata %+v", body)
+	}
+	var seq int64
+	if err := s.Read().QueryRow("SELECT seq FROM deliveries WHERE to_id='parent'").Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	event, err := s.Event(context.Background(), seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := room.RenderDelivery(event.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "turn failed: The provider could not complete that task. Switch to another model or another provider."; text != want {
+		t.Fatalf("got %q, want %q", text, want)
+	}
+	if strings.Contains(text, "auth_unavailable") {
+		t.Fatalf("delivery leaked raw provider error: %s", text)
 	}
 }
 

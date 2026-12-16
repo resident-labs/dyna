@@ -71,6 +71,12 @@ test("trouble carries a tone and its raw detail", () => {
   assert.equal(job?.line, "api-worker's job failed: Exit 1");
 });
 
+test("a model failure says what the provider could not do and to switch, never the raw provider error", () => {
+  const said = notice(event({ type: "turn.ended", body: { session: "ses_01WORKER", turn: "t", outcome: "failed", cause: "model_failed", error: "503 auth_unavailable", usage } }), { name });
+  assert.equal(said?.line, "api-worker's turn failed: The provider could not complete that task. Switch to another model or another provider.");
+  assert.equal(said?.line.includes("auth_unavailable"), false);
+});
+
 const at = (seq: number, seconds: number, body: EventBody, from: Principal = { kind: "engine" }): Event => ({ ...event(body, from), seq, id: `ev_${seq}`, at: new Date(seconds * 1000).toISOString() });
 const start = (seq: number, seconds: number, session: string, inputs: string[] = []) => at(seq, seconds, { type: "turn.started", body: { session, turn: `t${seq}`, inputs } });
 const end = (seq: number, seconds: number, session: string, turn: string, more: Partial<Extract<EventBody, { type: "turn.ended" }>["body"]> = {}) => at(seq, seconds, { type: "turn.ended", body: { session, turn, outcome: "completed", usage, ...more } });
