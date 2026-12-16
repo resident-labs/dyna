@@ -187,7 +187,16 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
       const line = `${name(event.body.session)} switched to ${event.body.label}`;
       return say("account", line, { session: event.body.session, count: [line, `account switches for ${name(event.body.session)}`] });
     }
-    case "session.failed": return say("session", `${event.body.failures?.map(failure => failure.name).join(", ") || "A session"} failed`, { ...quiet, tone: "failed" });
+    case "session.failed": {
+      const failures = event.body.failures ?? [];
+      if (!failures.length) return say("session", "A session failed", { ...quiet, tone: "failed" });
+      const other = failures.filter(failure => failure.box || failure.cause !== "model_failed");
+      const model = failures.filter(failure => !failure.box && failure.cause === "model_failed");
+      const lines = [];
+      if (other.length) lines.push(`${other.map(failure => failure.name).join(", ")} failed`);
+      if (model.length) lines.push(`${model.map(failure => failure.name).join(", ")} failed: ${modelFailureMessage}`);
+      return say("session", lines.join(" · "), { ...quiet, tone: "failed" });
+    }
     case "computer.changed": return say("computer", `${name(event.body.session)} ${event.body.to === "running" ? "opened" : "closed"} its computer`);
     // Box lifecycle stays out of the feed; only a failed or lost box, or a close that failed to remove its box, shows,
     // as a failed row with its cause. A lost box that then fails has said why already.

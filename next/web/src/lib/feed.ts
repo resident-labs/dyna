@@ -10,7 +10,7 @@ export type Row =
   | { kind: "post"; discordAuthor?: string; key: string; from: Principal; at: string; text: string; data?: JSONData; dataAttachment?: number | null; attachments: Attachment[]; first: boolean; to: Principal[]; source?: PostSource | null; target?: string; pending?: Pending; via?: WorkflowVia }
   // A plain line for what the owner did to a session or the room; notice gives its words.
   | { kind: "notice"; key: string; event: Event; resumedAt?: string }
-  | { kind: "failed"; key: string; seq: number; session: string; at: string; label: "Turn failed" | "Failed" | "Could not start" | "Could not close" | "Stopped unexpectedly"; cause: string }
+  | { kind: "failed"; key: string; seq: number; session: string; at: string; label: "Turn failed" | "Failed" | "Could not start" | "Could not close" | "Stopped unexpectedly"; cause: string; wrap?: true }
   | { kind: "more-failures"; key: string; failures: Extract<Row, { kind: "failed" }>[] }
   // inputs are the events that woke the row's turns, as far as the window holds them.
   | { kind: "work"; key: string; events: Event[]; inputs: Event[]; failedSessions: string[]; until?: string }
@@ -223,7 +223,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       if (event.body.outcome === "failed") {
         if (turn && turn.events.length > 1) work.push(...turn.events);
         const cause = event.body.cause;
-        deferred.push({ kind: "failed", key: `f${event.seq}`, seq: event.seq, session: event.body.session, at: event.at, label: "Turn failed", cause: cause ? causes[cause] : "" });
+        deferred.push({ kind: "failed", key: `f${event.seq}`, seq: event.seq, session: event.body.session, at: event.at, label: "Turn failed", cause: cause ? causes[cause] : "", ...(cause === "model_failed" && { wrap: true as const }) });
       }
       const posted = turn?.posted || !!answer;
       const duration = turn ? Date.parse(event.at) - Date.parse(turn.at) : NaN;

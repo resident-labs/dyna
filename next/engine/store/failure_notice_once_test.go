@@ -219,7 +219,7 @@ func TestFailureNoticeWaitsThroughLostInspections(t *testing.T) {
 	}
 }
 
-func TestModelFailedNoticeKeepsMetadataButWordsItGenerically(t *testing.T) {
+func TestModelFailedNoticeDoesNotCopyRawError(t *testing.T) {
 	r := newFailureRig(t)
 	raw := `503 {"error":{"code":"auth_unavailable","message":"no auth available"}}`
 	ended, err := json.Marshal(contract.TurnEnded{Session: "worker", Turn: "t", Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, Error: raw})
@@ -239,8 +239,22 @@ func TestModelFailedNoticeKeepsMetadataButWordsItGenerically(t *testing.T) {
 	if err := json.Unmarshal(data, &notice); err != nil {
 		t.Fatal(err)
 	}
-	if len(notice.Failures) != 1 || notice.Failures[0].Cause != contract.CauseModelFailed || notice.Failures[0].Reason != raw {
+	if len(notice.Failures) != 1 || notice.Failures[0].Cause != contract.CauseModelFailed || notice.Failures[0].Reason != "" {
 		t.Fatalf("failure metadata %+v", notice.Failures)
+	}
+	if strings.Contains(string(data), raw) {
+		t.Fatalf("session.failed copied raw provider error: %s", data)
+	}
+	var stored []byte
+	if err := r.s.Read().QueryRow("SELECT body FROM events WHERE id='end'").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	var endedBody contract.TurnEnded
+	if err := json.Unmarshal(stored, &endedBody); err != nil {
+		t.Fatal(err)
+	}
+	if endedBody.Error != raw {
+		t.Fatalf("turn.ended lost raw provider error: %+v", endedBody)
 	}
 	text, err := room.RenderDelivery(notice)
 	if err != nil {
