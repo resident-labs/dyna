@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -239,6 +242,56 @@ func TestProfileContextWindow(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The selected window must survive PiG resolving the model again for a request.
+// The registry's 272k window would leave only the Responses minimum after this turn.
+func TestProfileContextWindowOnResponsesRequests(t *testing.T) {
+	var budget atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			MaxOutputTokens int64 `json:"max_output_tokens"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		budget.Store(request.MaxOutputTokens)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[]}}
+
+data: {"type":"response.output_text.delta","output_index":0,"item_id":"msg_1","content_index":0,"delta":"done"}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}}
+
+data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":268995,"output_tokens":5,"total_tokens":269000}}}
+
+`)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	models := `{"providers":{"openai":{"baseUrl":"` + server.URL + `/v1","apiKey":"box","models":[{"id":"custom/test","api":"openai-responses","reasoning":true,"input":["text"],"contextWindow":272000,"maxTokens":128000}]}}}`
+	if err := os.WriteFile(filepath.Join(dir, "models.json"), []byte(models), 0600); err != nil {
+		t.Fatal(err)
+	}
+	model := contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "custom/test", ContextWindow: 1_000_000, Thinking: contract.ThinkingMax}
+	h, err := Open(t.Context(), Config{Dir: t.TempDir(), AgentDir: dir, SessionDir: filepath.Join(dir, "sessions"), Model: model, Bare: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if result := start(t, h, "hello"); result.Final != "done" || result.Usage.InputTokens != 268_995 {
+		t.Fatalf("first turn: %+v", result)
+	}
+	if result := start(t, h, "continue"); result.Final != "done" || budget.Load() != 128_000 {
+		t.Fatalf("continuation: max_output_tokens = %d, want 128000, result %+v", budget.Load(), result)
+	}
+	model.ContextWindow = 320_000
+	if moved, err := h.TransferModel(t.Context(), "edit", model, 0, ""); err != nil || moved.Path != "unchanged" {
+		t.Fatalf("window change: %+v %v", moved, err)
+	}
+	if result := start(t, h, "continue"); result.Final != "done" || budget.Load() <= 16 || budget.Load() > 320_000-269_000 {
+		t.Fatalf("after window change: max_output_tokens = %d, result %+v", budget.Load(), result)
 	}
 }
 
