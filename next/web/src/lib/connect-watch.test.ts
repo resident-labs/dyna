@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { watchConnect } from "./connect-watch.ts";
 
-const current = "https://machine.example", other = "https://machine.ts.net";
+const managed = "https://machine.example", other = "https://machine.ts.net", local = "http://dyna.localhost:7790";
 const pin = { machine: "machine", key: "AQ", relay: "https://relay.example", at: 1 };
 const settled = () => new Promise<void>(resolve => setImmediate(resolve));
 
 // Drive the real routes, hello and handoff requests. Pause signature verification
 // independently of fetch so even an aborted probe can still return a valid result.
-async function page(t: TestContext, { initial = false, draft = false, failures = [] }: { initial?: boolean; draft?: boolean; failures?: number[] } = {}) {
+async function page(t: TestContext, { initial = false, draft = false, failures = [], current = managed, alternate = other }: {
+  initial?: boolean; draft?: boolean; failures?: number[]; current?: string; alternate?: string;
+} = {}) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const doc = Object.assign(new EventTarget(), { hidden: false });
   const win = new EventTarget();
@@ -45,7 +47,7 @@ async function page(t: TestContext, { initial = false, draft = false, failures =
       const failure = failures.shift();
       if (failure === 0) throw new TypeError("offline");
       if (failure) return new Response(null, { status: failure });
-      return Response.json({ machine: pin.machine, current, routes: initial ? [other, current] : [current, other],
+      return Response.json({ machine: pin.machine, current, routes: initial ? [alternate, current] : [current, alternate],
         expires: new Date(Date.now() + 3_600_000).toISOString() });
     }
     if (path === "/api/connect/handoff") {
@@ -69,6 +71,30 @@ async function page(t: TestContext, { initial = false, draft = false, failures =
   const online = () => win.dispatchEvent(new Event("online"));
   return { ...watch, visible, online, moves, checks, probes, handoffs, work, loads };
 }
+
+test("managed HTTPS never probes localhost at startup or during a prolonged outage", async t => {
+  const p = await page(t, { initial: true, alternate: local });
+  assert.equal(p.probes.length, 0);
+  p.stream(false);
+  t.mock.timers.tick(60_000);
+  p.online();
+  p.visible(false);
+  p.visible(true);
+  await settled();
+  assert.equal(p.probes.length, 0);
+  assert.equal(p.handoffs.length, 0);
+  assert.deepEqual(p.moves, []);
+});
+
+test("a directly opened local route can still fall back to trusted HTTPS", async t => {
+  const p = await page(t, { current: local, alternate: managed });
+  p.stream(false);
+  t.mock.timers.tick(20_000);
+  await settled();
+  p.checks[0].resolve(true);
+  await settled();
+  assert.deepEqual(p.moves, [managed + "/r/test?p=3#route=another+HTTPS+route&old=this+computer"]);
+});
 
 test("recovery retires a signed fallback even if the stream drops again before verification finishes", async t => {
   const p = await page(t);

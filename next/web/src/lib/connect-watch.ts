@@ -1,4 +1,5 @@
 import { allowedOrigin, deviceKey, getPin, hello, proof, verifyHello, type Pin } from "./connect.ts";
+import { isLoopback } from "./devices.ts";
 
 interface Routes { machine: string; current: string; routes: string[]; expires: string }
 export function parseRoutes(value: unknown): Routes | undefined {
@@ -117,18 +118,20 @@ function watchSession(data: Routes, pin: Pin, hasWork: () => boolean, lostAt: nu
   }
   function label(target: string): string {
     const host = new URL(target).hostname;
-    if (host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "[::1]") return "this computer";
+    if (isLoopback(host)) return "this computer";
     if (host.endsWith(".ts.net")) return "Tailscale";
     return "another HTTPS route";
   }
+  // Loopback belongs to the browser's computer, not necessarily the remote engine.
+  const routes = isLoopback(new URL(data.current).hostname) ? data.routes : data.routes.filter(route => !isLoopback(new URL(route).hostname));
   // A better route gets one chance at startup. An outage, hiding the page or
   // stopping the watch retires that attempt, even if its handoff is underway.
   async function move() {
-    const here = data.routes.indexOf(data.current);
+    const here = routes.indexOf(data.current);
     if (here <= 0 || document.hidden || hasWork()) return;
     probe = new AbortController();
     const { signal } = probe;
-    const target = await find(data.routes.slice(0, here), signal);
+    const target = await find(routes.slice(0, here), signal);
     if (!target || signal.aborted || hasWork()) return;
     const path = "/api/connect/handoff";
     const signed = await proof(await deviceKey(), path);
@@ -141,7 +144,7 @@ function watchSession(data: Routes, pin: Pin, hasWork: () => boolean, lostAt: nu
     const fragment = new URLSearchParams({ handoff: body.code, mid: pin.machine, mk: pin.key, relay: pin.relay, route: label(target), name: pin.name ?? "this machine", return: location.pathname + location.search });
     location.assign(target + "/connect#" + fragment);
   }
-  const alternatives = data.routes.filter(route => route !== data.current);
+  const alternatives = routes.filter(route => route !== data.current);
   function cancel() {
     clearTimeout(lostTimer);
     probe?.abort();
