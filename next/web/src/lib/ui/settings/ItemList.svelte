@@ -54,11 +54,16 @@
     const indices = Array.from({ length: range.end - range.start }, (_, offset) => range.start + offset);
     const first = heads[range.start];
     if (first >= 0 && first < range.start) indices.unshift(first);
-    return indices;
+    // Keep drawing the upper margin for smooth scrolling, but don't let Tab pull hidden controls back into view.
+    // A heading leaves when the next one pushes its center past the top. Items scroll under the pinned heading.
+    return indices.map(index => {
+      const each = rows[index], top = layout.tops[index];
+      const size = each.kind === "group" ? head + (each.folded ? 0 : each.count * rowHeight) : rowHeight;
+      const edge = each.kind === "group" ? head / 2 : group ? head : 0;
+      return { index, each, top, size, inert: top + size <= scrollTop + edge };
+    });
   });
-  // Only drawn rows can be pointed at. A scroll, a resize or a fold can leave the active row out of the window; then the
-  // listbox points at nothing until the next key, which scrolls the row back in.
-  let pointed = $derived(drawn.includes(active) ? `${id}-${active}` : undefined);
+  let pointed = $derived(drawn.some(row => row.index === active && !row.inert) ? `${id}-${active}` : undefined);
   const count = (n: number) => `${n.toLocaleString("en")} ${n === 1 ? noun[0] : noun[1]}`;
 
   // The open item is the row the keys are on.
@@ -132,22 +137,20 @@
       <div class="list" role="listbox" tabindex="0" aria-label={label} aria-activedescendant={pointed} bind:this={scroller} bind:clientHeight={height}
         onscroll={() => { scrollTop = scroller!.scrollTop; }} onkeydown={keydown}>
         <div class="space" style:height="{layout.total}px">
-          {#each drawn as index (rowKey(rows[index]))}{@const each = rows[index]}
+          {#each drawn as { index, each, top, size, inert } (rowKey(each))}
             {#if each.kind === "group"}
-              {@const size = head + (each.folded ? 0 : each.count * rowHeight)}
-              <div class="region" style:top="{layout.tops[index]}px" style:height="{size}px">
+              <div class="region" {inert} style:top="{top}px" style:height="{size}px">
                 <div class="heading" style:height="{head}px">
                   <!-- svelte-ignore a11y_interactive_supports_focus, a11y_click_events_have_key_events: the listbox owns the option's keys. -->
                   <div class="row group" class:folded={each.folded} class:active={index === active} id={`${id}-${index}`} role="option" aria-selected={false}
                     aria-label={`${each.group.title}, ${each.count}, ${each.folded ? "folded" : "open"}`} aria-setsize={rows.length} aria-posinset={index + 1}
                     onclick={event => click(event, index)}><Icon name="chevron" size={14} /><span>{each.group.title}</span><span class="n">{each.count}</span></div>
-                  <!-- Tab from the list starts with the pinned group, not a previous one in the drawing margin. -->
-                  {#if layout.tops[index] + size > scrollTop}{@render groupAction?.(each.group.id)}{/if}
+                  {@render groupAction?.(each.group.id)}
                 </div>
               </div>
             {:else}<!-- svelte-ignore a11y_interactive_supports_focus, a11y_click_events_have_key_events: the listbox takes the focus and the keys, and points at the row with aria-activedescendant. -->
-            <div class="row item" class:grid={columns && !compact} class:active={index === active} id={`${id}-${index}`} role="option" aria-selected={each.key === selected}
-              aria-setsize={rows.length} aria-posinset={index + 1} style:top="{layout.tops[index]}px" style:height="{rowHeight}px" style:grid-template-columns={columns && !compact ? tracks : undefined}
+            <div class="row item" {inert} class:grid={columns && !compact} class:active={index === active} id={`${id}-${index}`} role="option" aria-selected={each.key === selected}
+              aria-setsize={rows.length} aria-posinset={index + 1} style:top="{top}px" style:height="{size}px" style:grid-template-columns={columns && !compact ? tracks : undefined}
               onclick={event => click(event, index)}>{@render row(each.item, compact)}</div>{/if}
           {/each}
         </div>
