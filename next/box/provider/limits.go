@@ -8,18 +8,16 @@ import (
 	"strings"
 )
 
-// Budget is the amount reserved at launch, in GiB. The launcher and
-// manager share the same proportional CPU, PID and worker ceilings.
+// Budget is the amount reserved at launch, in GiB.
 type Budget int
 
 const (
-	Compact Budget = 1
-	Full    Budget = 4
+	PiG  Budget = 2
+	Full Budget = 4 // ACP and smoke
 )
 
-func (b Budget) CPUs() int    { return int(b) }
-func (b Budget) PIDs() int    { return 256 * int(b) }
-func (b Budget) Workers() int { return 4 * int(b) }
+func (b Budget) CPUs() int { return int(b) }
+func (b Budget) PIDs() int { return 256 * int(b) }
 
 // A rootless Podman installation without cgroup delegation can warn and ignore
 // requested limits. Don't certify such a runtime against the shared budget.

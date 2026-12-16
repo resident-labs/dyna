@@ -12,8 +12,8 @@ import (
 )
 
 // runtimeLines admits each provider activation's unopened turns in arrival
-// order. An activation is one manager with a fixed number of worker slots, and
-// the manager answers each request at once without queueing it. So the engine
+// order. Each manager checks disk space and, for ACP, worker slots. It
+// answers each request at once without queueing it. So the engine
 // keeps the line: every link opening a turn takes a ticket before its first
 // host call, and only the oldest asks for a slot. The others make no host call
 // that could take one, so a slot that frees goes to the oldest link instead of

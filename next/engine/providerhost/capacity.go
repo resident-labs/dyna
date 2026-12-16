@@ -32,9 +32,9 @@ func (s *Supervisor) budget(ctx context.Context, p contract.AccountProvider, smo
 	if total <= 0 || used < 0 || used > total {
 		return 0, errBudget
 	}
-	// Leave a third of physical RAM to the engine and other services.
+	// Leave at least a quarter of physical RAM to the engine and other services.
 	// Also refuse a boot that would take available RAM below ten percent.
-	remaining := total - total/3
+	remaining := total / 4 * 3
 	out, err := exec.CommandContext(ctx, "podman", "ps", "--all", "--filter", "label="+activationLabel, "--quiet", "--no-trunc").Output()
 	if err != nil {
 		return 0, errBudget
@@ -65,28 +65,12 @@ func (s *Supervisor) budget(ctx context.Context, p contract.AccountProvider, smo
 			return 0, errBudget
 		}
 	}
-	room := min(remaining, total-used-total/10)
-	if room < int64(provider.Compact)*box.GiB {
+	budget := provider.PiG
+	if smoke != noSmoke || p == contract.ProviderAgy || p == contract.ProviderVibe {
+		budget = provider.Full
+	}
+	if min(remaining, total-used-total/10) < int64(budget)*box.GiB {
 		return 0, ErrCapacity
 	}
-	if smoke == noSmoke && p != contract.ProviderAgy && p != contract.ProviderVibe {
-		// A small PiG runtime can be replaced even when its old
-		// reservation is the only space left. ACP never scales down.
-		if room < int64(provider.Full)*box.GiB {
-			return provider.Compact, nil
-		}
-		if s.ProviderDemand != nil {
-			demand, err := s.ProviderDemand(ctx, p)
-			if err != nil {
-				return 0, errBudget
-			}
-			if demand <= provider.Compact.Workers() {
-				return provider.Compact, nil
-			}
-		}
-	}
-	if room < int64(provider.Full)*box.GiB {
-		return 0, ErrCapacity
-	}
-	return provider.Full, nil
+	return budget, nil
 }

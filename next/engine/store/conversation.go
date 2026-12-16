@@ -12,19 +12,6 @@ import (
 	"github.com/resident-labs/dyna/contract/private"
 )
 
-// ProviderDemand estimates the next generation's worker demand from the
-// last real bindings of open sessions and workflow agents. A sizing hint
-// only: it neither admits work nor authorizes a switch.
-func (s *Store) ProviderDemand(ctx context.Context, provider contract.AccountProvider) (int, error) {
-	var n int
-	err := s.Read().QueryRowContext(ctx, `SELECT
- (SELECT count(*) FROM session_conversations c JOIN sessions s ON s.id=c.session
-  WHERE s.state='open' AND json_extract(CAST(c.binding AS TEXT),'$.Activation.Provider')=?1) +
- (SELECT count(*) FROM agent_conversations c JOIN sessions s ON s.id=c.session
-  WHERE s.state='open' AND c.provider=?1)`, provider).Scan(&n)
-	return n, err
-}
-
 // ConversationBinding is the engine's decision, not input from the native runtime.
 // Effort, context window and compaction trigger apply to this turn without changing ownership.
 type ConversationBinding struct {
