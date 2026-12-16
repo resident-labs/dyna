@@ -114,6 +114,37 @@ func saveJSON[T Link | KeySet](f *Files, name string, value T) error {
 	b, _ := json.Marshal(value)
 	return f.write(name, b)
 }
-func (f *Files) SaveLink(link Link) error           { return saveJSON(f, "link.json", link) }
-func (f *Files) SaveKeys(keys KeySet) error         { return saveJSON(f, "jwks.json", keys) }
-func (f *Files) SaveTunnelToken(token string) error { return f.write("tunnel-token", []byte(token)) }
+
+func (f *Files) SaveKeys(keys KeySet) error { return saveJSON(f, "jwks.json", keys) }
+
+func (f *Files) clearTunnelToken() error {
+	if err := os.Remove(filepath.Join(f.dir, "tunnel-token")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (f *Files) SaveLink(link Link) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// Remote revocation can leave the previous machine's token on disk.
+	if err := f.clearTunnelToken(); err != nil {
+		return err
+	}
+	return saveJSON(f, "link.json", link)
+}
+
+// The previous machine's request may still be in flight during a relink.
+// Serialize publication with SaveLink, not with polling for approval.
+func (f *Files) saveTunnelToken(link Link, token string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	current, err := f.Link()
+	if err != nil {
+		return err
+	}
+	if current != link {
+		return errors.New("link changed")
+	}
+	return f.write("tunnel-token", []byte(token))
+}

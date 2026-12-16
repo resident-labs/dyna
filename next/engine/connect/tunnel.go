@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,37 +36,7 @@ func SuperviseTunnel(ctx context.Context, files *Files, state tunnelState, appPo
 	h := tunnelHooks{
 		find: func() (string, error) { return exec.LookPath("cloudflared") }, now: time.Now, after: time.After,
 		prepare: func(ctx context.Context) (string, error) {
-			link, err := files.Link()
-			if err != nil {
-				return "", err
-			}
-			if _, err := os.Stat(filepath.Join(files.dir, "machine.key")); err != nil {
-				return "", err
-			}
-			key, err := files.Key()
-			if err != nil {
-				return "", err
-			}
-			relay := Relay{Base: link.Relay, Key: key}
-			if err := relay.ReportOrigin(ctx, link.Machine, appPort, cardPort); err != nil {
-				return "", err
-			}
-			if err := relay.reportRoutes(ctx, link, routes(ctx)); err != nil {
-				return "", err
-			}
-			token := filepath.Join(files.dir, "tunnel-token")
-			if _, err := os.Stat(token); errors.Is(err, os.ErrNotExist) {
-				value, err := relay.TunnelToken(ctx, link.Machine)
-				if err != nil {
-					return "", err
-				}
-				if err := files.SaveTunnelToken(value); err != nil {
-					return "", err
-				}
-			} else if err != nil {
-				return "", err
-			}
-			return token, nil
+			return prepareTunnel(ctx, files, appPort, cardPort, routes)
 		},
 		start: func(ctx context.Context, path, token string) <-chan error {
 			done := make(chan error, 1)
@@ -83,9 +54,42 @@ func SuperviseTunnel(ctx context.Context, files *Files, state tunnelState, appPo
 	superviseTunnel(ctx, state, appPort != 0, wake, h)
 }
 
+func prepareTunnel(ctx context.Context, files *Files, appPort, cardPort int, routes func(context.Context) []string) (string, error) {
+	link, err := files.Link()
+	if err != nil {
+		return "", err
+	}
+	key, err := files.existingKey()
+	if err != nil {
+		return "", err
+	}
+	relay := Relay{Base: link.Relay, Key: key}
+	if err := relay.ReportOrigin(ctx, link.Machine, appPort, cardPort); err != nil {
+		return "", err
+	}
+	if err := relay.reportRoutes(ctx, link, routes(ctx)); err != nil {
+		return "", err
+	}
+	token := filepath.Join(files.dir, "tunnel-token")
+	if _, err := os.Stat(token); errors.Is(err, os.ErrNotExist) {
+		value, err := relay.TunnelToken(ctx, link.Machine)
+		if err != nil {
+			return "", err
+		}
+		if err := files.saveTunnelToken(link, value); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
 func superviseTunnel(ctx context.Context, state tunnelState, enabled bool, wake <-chan struct{}, h tunnelHooks) {
+	var stage string
 	child.Run(ctx, wake, h.now, h.after, func(ctx context.Context) <-chan error {
 		fail := func(err error) <-chan error { done := make(chan error, 1); done <- err; return done }
+		stage = "link state"
 		linked, err := state.ConnectLinked(ctx)
 		if err != nil {
 			return fail(err)
@@ -94,22 +98,27 @@ func superviseTunnel(ctx context.Context, state tunnelState, enabled bool, wake 
 		if err != nil {
 			return fail(err)
 		}
-		if !linked || !enabled || a.State == contract.ConnectAttemptUnlinking {
+		if !linked || !enabled || a.State != contract.ConnectAttemptLinked {
 			_ = state.SetConnectConnector(ctx, false, h.now())
 			return nil
 		}
+		stage = "connector lookup"
 		path, err := h.find()
 		if err != nil {
 			_ = state.SetConnectConnector(ctx, true, h.now())
 			return fail(err)
 		}
 		_ = state.SetConnectConnector(ctx, false, h.now())
+		stage = "preparation"
 		token, err := h.prepare(ctx)
 		if err != nil {
 			return fail(err)
 		}
+		stage = "connector exit"
 		return h.start(ctx, path, token)
-	}, func(error) {})
+	}, func(error) {
+		slog.Warn("Connect tunnel retrying", "stage", stage)
+	})
 }
 
 // TailscaleRoute discovers existing Serve mappings; it never changes them.
