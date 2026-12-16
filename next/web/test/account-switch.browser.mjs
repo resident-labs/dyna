@@ -14,22 +14,33 @@ const providers = [
 ];
 const account = (id, label, provider = "openai", state = "connected") => ({ id, provider, label, state, rooms: [], preferred: [] });
 const baseline = [account("a", "Studio"), account("b", "Personal"), account("c", "Archive", "openai", "sign_in_expired"), account("d", "Work", "anthropic")];
+const catalog = [...providers, ...[
+  ["agy", "Antigravity"], ["opencode-go", "OpenCode Go"], ["kimi", "Kimi"], ["xai", "Grok"], ["zai", "Z.ai"], ["deepseek", "DeepSeek"],
+].map(([id, displayName]) => ({ id, displayName, connectMethod: "key", connectFlow: "key" }))];
+const roster = catalog.flatMap(({ id }, i) => ["Personal", "Studio", "Work"].slice(0, i < 2 ? 3 : i % 2 + 1)
+  .map((label, j) => ({ ...account(`${id}-${j}`, label, id), rooms: j === 1 ? ["r"] : [] })));
+const active = catalog.map(({ id }) => ({ provider: id, state: "active", account: `${id}-0` }));
+const usage = roster.map(({ id, label, provider }, i) => ({ accountId: id, label, provider, windows: [
+  { name: "5 hours", kind: "five_hour", usedPercent: [19, 53, 34, 62, 24, 31][i % 6], seconds: 18000 },
+  { name: "Weekly", kind: "weekly", usedPercent: [42, 31, 15, 44, 57, 17][i % 6], seconds: 604800 },
+] }));
 const held = { provider: "openai", state: "held", account: "a", detail: "The engine stopped during the switch." };
 const session = { room: "r", session: "s", name: "root", profile: "astra" };
 try {
-  for (const width of [1280, 390, 320]) {
-    const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch: width < 600 });
+  for (const width of [1280, 615, 390, 320]) {
+    const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch: width <= 640 });
     page.setDefaultTimeout(5000);
     const errors = [], confirms = [], previews = [];
     page.on("pageerror", e => errors.push(String(e)));
     await page.addInitScript(() => { window.EventSource = class extends EventTarget { close() {} }; });
     const resumes = [];
-    let historical;
-    let accounts = baseline, activations = [held], sessions = [session], fail = false;
+    let historical, stale = false;
+    let accounts = roster, activations = active, sessions = [session], fail = false;
     await page.route("**/*", async route => {
       const req = route.request(), path = new URL(req.url()).pathname;
       if (!path.startsWith("/v1/")) return route.fulfill({ path: dist + (path.startsWith("/assets/") ? path.slice(1) : "index.html") });
       const method = path.slice(4);
+      if (method === "accounts.list" && stale) return route.fulfill({ status: 503, json: { code: "unavailable", message: "Unavailable" } });
       if (method === "accounts.list" && historical) return route.fulfill({ json: historical });
       if (method.startsWith("agy.")) errors.push(method);
       if (method === "accounts.resume") {
@@ -53,7 +64,7 @@ try {
       const json = {
         "device.scopes": { scopes: ["read", "operate", "admin"] },
         "room.list": { rooms: [{ id: "r", name: "studio", waiting: [], questions: [], working: [] }], seq: 1 },
-        "accounts.list": { accounts, providers, activations }, "accounts.quota": { accounts: [] },
+        "accounts.list": { accounts, providers: catalog, activations }, "accounts.quota": { accounts: accounts === roster ? usage : [] },
       }[method];
       return route.fulfill({ json: json ?? {} });
     });
@@ -61,12 +72,67 @@ try {
       await page.evaluate(() => document.fonts.ready);
       if (out) await page.screenshot({ path: `${out}/${name}-${width}.png`, animations: "disabled" });
     };
-    await page.goto("http://localhost/settings/accounts");
-    await page.getByRole("option", { name: /Studio/ }).waitFor();
-    await shot("accounts");
     const dialog = page.getByRole("dialog"), select = dialog.getByRole("combobox");
     const button = name => page.getByRole("button", { name, exact: true });
     const recover = button("Recover ChatGPT"), retry = button("Retry this account"), change = button("Switch ChatGPT account");
+    const list = page.getByRole("listbox", { name: "Accounts" });
+    const search = page.getByRole("searchbox", { name: "Search accounts" });
+    const personal = page.getByRole("option", { name: /Personal/ }).first();
+    await page.goto("http://localhost/settings/accounts");
+    await page.getByText("42%").first().waitFor();
+    await shot("list");
+    assert.equal(await page.getByText(/Using Personal/).count(), 0);
+    assert.equal(await list.getByRole("button", { name: "Switch ChatGPT account" }).count(), 1);
+    assert.equal(await list.evaluate(el => el.scrollWidth), await list.evaluate(el => el.clientWidth));
+    // With a group selected, a key on its action should neither fold the group nor open any row.
+    await list.press("Home");
+    await page.keyboard.press("Tab");
+    assert.ok(await change.evaluate(el => document.activeElement === el));
+    await page.keyboard.press("Enter");
+    await dialog.getByText("1 session affected").waitFor();
+    await button("Cancel").click();
+    await list.getByRole("option", { name: "ChatGPT, 3, open" }).waitFor();
+    assert.ok(await change.evaluate(el => document.activeElement === el));
+
+    // The same control stays pinned beyond the virtualization margin, without a second (hidden) tab stop.
+    accounts = [...roster, ...Array.from({ length: 30 }, (_, i) => account(`extra-${i}`, `Work ${i}`))];
+    await page.reload();
+    await change.waitFor();
+    await list.evaluate(el => el.scrollTop = 480);
+    await personal.waitFor({ state: "detached" });
+    assert.equal(await list.locator('button[aria-label="Switch ChatGPT account"]').count(), 1);
+    const box = await change.boundingBox(), frame = await list.boundingBox();
+    assert.ok(box.y >= frame.y && box.y < frame.y + 12 && box.x > frame.x + frame.width / 2);
+    await change.click();
+    await dialog.getByText("1 session affected").waitFor();
+    await button("Cancel").click();
+    assert.equal(await list.evaluate(el => el.scrollTop), 480);
+    assert.deepEqual(previews.splice(0), [{ account: "openai-1" }, { account: "openai-1" }]);
+    assert.deepEqual(confirms, []);
+
+    // Search can hide ordinary actions but not recovery or a switch in progress.
+    accounts = roster;
+    activations = [{ ...held, account: "openai-0" }, { ...active[1], state: "draining" }, { ...active[2], state: "switching", target: "agy-0" }, ...active.slice(3)];
+    await page.reload();
+    await recover.waitFor();
+    await search.fill("DeepSeek");
+    await page.getByText(/Finishing work on Personal/).waitFor();
+    await page.getByText(/Switching to Personal/).waitFor();
+    await recover.waitFor();
+    await button("Switch DeepSeek account").waitFor();
+    stale = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.getByText(/could not be refreshed/).waitFor();
+    assert.equal(await recover.count(), 0);
+    assert.equal(await button("Switch DeepSeek account").count(), 0);
+    stale = false;
+    await button("Refresh").click();
+    await recover.waitFor();
+
+    accounts = baseline; activations = [held];
+    await page.reload();
+    await page.getByRole("option", { name: /Studio/ }).waitFor();
+    await shot("accounts");
     await recover.click();
     await dialog.getByText("1 session affected").waitFor();
     assert.deepEqual(previews, [{ account: "a" }]);
@@ -95,7 +161,7 @@ try {
     await retry.evaluate(button => { button.click(); button.click(); });
     await change.waitFor();
     assert.deepEqual(confirms, [{ account: "b", confirm: true }]);
-    await page.getByText(/Using Personal/).waitFor();
+    await personal.getByText("Active").waitFor();
     await change.click();
     await dialog.getByText(/does not serve the room/).waitFor();
     assert.deepEqual(await select.locator("option").allTextContents(), ["Studio"]);
@@ -118,10 +184,15 @@ try {
     assert.equal(await button("Switch Claude account").count(), 0);
     // Studio ran out of quota and Personal is now serving. Clearing an indefinite hold never switches back.
     const previous = [...confirms, ...previews];
+    accounts = baseline.map(a => a.id === "b" ? { ...a, pauseReason: "quota_reached" } : a);
     activations = [{ provider: "openai", state: "active", account: "b" }];
+    await page.reload();
+    await personal.getByText("Active").waitFor();
+    await personal.getByTitle("Limited").waitFor();
+    await shot("active-limited");
     accounts = baseline.map(a => a.id === "a" ? { ...a, pauseReason: "quota_reached" } : a);
     await page.reload();
-    await page.getByText(/Using Personal/).waitFor();
+    await personal.getByText("Active").waitFor();
     await shot("quota");
     const clear = button("Clear quota hold");
     assert.equal(await change.count(), 0);
@@ -140,8 +211,8 @@ try {
     assert.equal(await page.getByText(/Could not clear/).count(), 0);
     assert.deepEqual(resumes, [{ accountId: "a" }, { accountId: "a" }]);
     assert.deepEqual([...confirms, ...previews], previous);
-    if (width < 600) await button("Back to Accounts").click();
-    await page.getByText(/Using Personal/).waitFor();
+    if (width <= 640) await button("Back to Accounts").click();
+    await personal.getByText("Active").waitFor();
     await change.waitFor();
     // An imported CLI sign-in has no entry in Add and must not be presented as a key or a proxy account.
     accounts = [account("v1", "Studio", "vibe"), account("v2", "Personal", "vibe")];

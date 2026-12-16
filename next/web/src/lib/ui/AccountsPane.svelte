@@ -51,6 +51,7 @@
     .sort((a, b) => Number(b.row.state === "held") - Number(a.row.state === "held")));
   let review: ProviderSwitch | undefined = $state.raw(), pending: string | undefined = $state();
   let switchError = $state(""), stale = $state(false);
+  let notices = $derived(switches.filter(each => each.row.state !== "active" || each.row.provider === pending));
   const changed = "The provider or its sessions changed. Review the switch again.";
   function previewFailed(reason: unknown) {
     review = undefined;
@@ -306,13 +307,27 @@
 {#snippet row(each: AccountItem, compact: boolean)}{@const pill = accountPill(each.account, each.usage, loadedAt)}{@const hint = usageHint(each, loadedAt)}{@const paused = accountPaused(each, loadedAt)}
   <Avatar kind="room" name={each.providerName} label={initial(each.providerName)} size={24} />
   <span class="lines"><span class="title"><span class="name" title={each.name}>{each.name}</span>{#if pill}<StatusPill dot={compact && paused && quotaHeld(each.account)} tone={pill.tone} label={pill.label} />{/if}</span>
-    <span class="line">{accountLine(each, loadedAt)}</span></span>
+    <span class="line">{#if each.account.active && pill?.tone !== "working"}<StatusPill tone="working" label="Active" word /> · {/if}{accountLine(each, loadedAt)}</span></span>
   {#if paused}{@render resume(each.account, true)}{/if}
   {#if hint && !(paused && (compact || quotaHeld(each.account)))}<span class="hint" class:compact title={hint.bars.map(bar => `${bar.label} ${bar.percent}%`).join(" · ")}>
     {#each hint.bars as bar}<span class="usebar" class:busy={bar.busy}><i style:width="{bar.percent}%"></i></span>{/each}<span class="peak">{hint.peak}%</span></span>{/if}
 {/snippet}
 
 {#snippet empty()}<button type="button" class="btn" onclick={start}>Add an account</button>{/snippet}
+
+{#snippet switchAction(each: ProviderSwitch, inGroup = false)}
+  {@const row = each.row}{@const held = row.state === "held"}
+  {#if !stale && each.choices.length && pending !== row.provider}
+    <button type="button" class="btn" class:group-switch={inGroup} class:fill={held} disabled={!!pending} aria-haspopup="dialog"
+      aria-label={held ? `Recover ${each.name}` : `Switch ${each.name} account`}
+      onclick={() => { switchError = ""; review = each; }}>{held ? "Recover" : "Switch account"}</button>
+  {:else if held && !stale && !pending && (row.target || row.account)}<span>{each.blockedByQuota ? "Clear a quota hold to retry" : "No connected account"}</span>{/if}
+{/snippet}
+
+{#snippet groupAction(id: string)}
+  {@const each = switches.find(each => each.row.provider === id)}
+  {#if each?.row.state === "active"}{@render switchAction(each, true)}{/if}
+{/snippet}
 
 {#snippet providerStatus(each: ProviderSwitch)}
   {@const row = each.row}{@const held = row.state === "held"}
@@ -325,10 +340,7 @@
         <p>{each.target ? `Switch to ${each.target} stopped.` : "Sessions are waiting."} {row.detail ?? ""}</p>
       {:else} · Using {each.current}{/if}
     </div>
-    {#if !stale && each.choices.length && pending !== row.provider}
-      <button type="button" class="btn" class:fill={held} disabled={!!pending} aria-label={held ? `Recover ${each.name}` : `Switch ${each.name} account`}
-        onclick={() => { switchError = ""; review = each; }}>{held ? "Recover" : "Switch account"}</button>
-    {:else if held && !stale && !pending && (row.target || row.account)}<span>{each.blockedByQuota ? "Clear a quota hold to retry" : "No connected account"}</span>{/if}
+    {@render switchAction(each)}
   </div>
 {/snippet}
 
@@ -338,10 +350,10 @@
 {/snippet}
 
 {#snippet listTools()}
-  {#if switches.length || stale || switchError}
+  {#if notices.length || stale || switchError}
     <div class="providers" aria-live="polite">
       {@render switchNotice()}
-      {#each switches as each (each.row.provider)}{@render providerStatus(each)}{/each}
+      {#each notices as each (each.row.provider)}{@render providerStatus(each)}{/each}
     </div>
   {/if}
   {#if items?.some(each => quotaHeld(each.account) && accountPaused(each, loadedAt))}<p class="quota-note">{quotaNote}</p>{/if}
@@ -353,7 +365,7 @@
   <ItemList {items} {failed} retry={() => { failed = false; refresh(); }} key={each => each.account.id} noun={["account", "accounts"]} label="Accounts"
     text={each => `${each.name} ${each.providerName} ${(each.account.models ?? []).join(" ")}`}
     chips={accountChips} group={each => ({ id: each.account.provider, title: each.providerName })}
-    {row} tools={listTools} {empty} selected={creating ? undefined : selected} {drill} onselect={pick} />
+    {groupAction} {row} tools={listTools} {empty} selected={creating ? undefined : selected} {drill} onselect={pick} />
 {/snippet}
 
 <!-- A sign-in that waits: the code to enter, or the two steps of a plan sign-in. -->
@@ -506,6 +518,8 @@
 {#if review}<SwitchDialog {review} {rooms} onclose={() => review = undefined} onerror={previewFailed} onconfirm={activate} />{/if}
 
 <style>
+  .group-switch { height: 28px; padding: 0 10px; white-space: nowrap; }
+  @media (hover: none) { .group-switch { height: 34px; } }
   .providers { display: grid; flex-basis: 100%; min-width: 0; max-height: 24dvh; overflow: auto; gap: 8px; }
   .provider-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
   .provider-status > div { min-width: 0; }
