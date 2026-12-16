@@ -94,6 +94,7 @@ case "$1" in
     esac
   done
   case "$*" in
+    *" --memory=1g "*" provider-runtime smoke-worker 1"*) echo 1073741824 > "$id.limit";;
     *" --memory=2g "*" provider-runtime pig 2"*) echo 2147483648 > "$id.limit";;
     *" --memory=4g "*" 4"*) echo 4294967296 > "$id.limit";;
     *) exit 125;;
@@ -609,7 +610,7 @@ func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	commands := logCalls(t)
-	if !strings.Contains(commands, "provider-runtime smoke") || strings.Contains(commands, "agy") || strings.Count(commands, "--volume") != 2 || !strings.Contains(report.String(), "Same worker reconnected") || strings.Count(commands, "provider-link resume") != 2 || !strings.Contains(commands, "rm --force") {
+	if !strings.Contains(commands, "provider-runtime smoke-worker 1") || strings.Contains(commands, "agy") || strings.Count(commands, "--volume") != 2 || !strings.Contains(report.String(), "Same worker reconnected") || strings.Count(commands, "provider-link resume") != 2 || !strings.Contains(commands, "rm --force") {
 		t.Fatalf("unexpected probe: %s", commands)
 	}
 	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_PODMAN"), "stuck"), nil, 0600); err != nil {
@@ -838,7 +839,7 @@ func TestProofSmokeUsesInertBindsAndRequiresBothObservations(t *testing.T) {
 			var report strings.Builder
 			err := Smoke(t.Context(), &report, "proof")
 			commands := logCalls(t)
-			if !strings.Contains(commands, "provider-runtime smoke") || !strings.Contains(commands, "--network=none") || strings.Count(commands, "--volume") != 5 || !strings.Contains(commands, "rm --force") {
+			if !strings.Contains(commands, "provider-runtime smoke 4") || !strings.Contains(commands, "--network=none") || strings.Count(commands, "--volume") != 5 || !strings.Contains(commands, "rm --force") {
 				t.Fatalf("unexpected proof smoke: %s", commands)
 			}
 			if strings.Count(commands, "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777,rprivate,tmpcopyup ") != 1 {

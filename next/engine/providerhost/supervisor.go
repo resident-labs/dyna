@@ -337,8 +337,11 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	spec := podman.ProviderSpec{Name: name(a), ActivationLabel: identity(a), ReadOnlyBinds: map[string]string{runtimeBinary: s.Binary}}
 	gb := strconv.Itoa(int(budget))
 	tmpfs := podman.ProviderTmpfsOptions
-	if budget == provider.PiG {
+	switch budget {
+	case provider.PiG:
 		tmpfs = podman.PiGTmpfsOptions
+	case provider.WorkerSmoke:
+		tmpfs = podman.WorkerSmokeTmpfsOptions
 	}
 	args := []string{"run", "--detach", "--pull=never", "--name", spec.Name, "--label", activationLabel + "=" + spec.ActivationLabel,
 		"--cgroupns=private", "--cpus=" + strconv.Itoa(budget.CPUs()), "--memory=" + gb + "g", "--memory-swap=" + gb + "g",
@@ -346,12 +349,12 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 		"--network=none", "--http-proxy=false", "--read-only", "--cap-drop=all", "--security-opt=no-new-privileges",
 		"--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--workdir=/tmp", "--log-driver=k8s-file", "--log-opt=max-size=1m"}
 	adapter := "pig"
-	if smoke != noSmoke {
+	if smoke == workerSmoke {
+		adapter = "smoke-worker"
+	} else if smoke == proofSmoke {
 		adapter = "smoke"
-		if smoke == proofSmoke {
-			if err := s.addProofFixtures(spec.ReadOnlyBinds); err != nil {
-				return podman.ProviderSpec{}, err
-			}
+		if err := s.addProofFixtures(spec.ReadOnlyBinds); err != nil {
+			return podman.ProviderSpec{}, err
 		}
 	} else if a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe {
 		account := string(a.Account)

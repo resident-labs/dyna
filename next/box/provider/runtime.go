@@ -39,8 +39,12 @@ const (
 // opening the control socket. The CLI itself is never run by a readiness check.
 func Run(ctx context.Context, adapter string, budget Budget, restore string) error {
 	want := Full
-	if adapter == "pig" {
+	switch adapter {
+	case "pig":
 		want = PiG
+	case "smoke-worker":
+		want = WorkerSmoke
+		adapter = "smoke"
 	}
 	if budget != want {
 		return errors.New("invalid provider budget")
