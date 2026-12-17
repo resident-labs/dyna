@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -296,19 +297,14 @@ func (m *mcpCatalog) discoverOne(ctx context.Context, name, binding string) {
 // Root-only servers NEVER appear on /box/mcp; oversized servers are isolated so healthy peers
 // and revocations always publish cleanly under the daemon's 8 MiB bound.
 func (m *mcpCatalog) snapshotSharedLocked() []mcpfs.Server {
-	names := slices.Sorted(maps.Keys(m.catalogs))
 	builtin := BuiltinMCPServerCatalog()
 	builtinRaw, _ := json.Marshal(builtin)
-	out := make([]mcpfs.Server, 0, len(names)+1)
+	out := make([]mcpfs.Server, 0, len(m.catalogs)+1)
+	out = append(out, builtin)
 	total := 2 + len(builtinRaw) + 1 // "[]" + builtin entry
-	insertedBuiltin := false
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(m.catalogs)) {
 		if name == BuiltinMCPServer {
 			continue
-		}
-		if !insertedBuiltin && BuiltinMCPServer < name {
-			out = append(out, builtin)
-			insertedBuiltin = true
 		}
 		b := m.bindings[name]
 		if b == nil || b.rootOnly || m.oversized[name] {
@@ -326,9 +322,7 @@ func (m *mcpCatalog) snapshotSharedLocked() []mcpfs.Server {
 		total += len(raw) + 1
 		out = append(out, srv)
 	}
-	if !insertedBuiltin {
-		out = append(out, builtin)
-	}
+	slices.SortFunc(out, func(a, b mcpfs.Server) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 
@@ -341,17 +335,13 @@ func (m *mcpCatalog) AuthorizedCatalog(allowed map[string]string, server string)
 	if server == BuiltinMCPServer {
 		return []mcpfs.Server{BuiltinMCPServerCatalog()}
 	}
-	names := slices.Sorted(maps.Keys(allowed))
-	out := make([]mcpfs.Server, 0, len(names)+1)
-	includeBuiltin := server == ""
-	insertedBuiltin := false
-	for _, name := range names {
+	out := make([]mcpfs.Server, 0, len(allowed)+1)
+	if server == "" {
+		out = append(out, BuiltinMCPServerCatalog())
+	}
+	for _, name := range slices.Sorted(maps.Keys(allowed)) {
 		if name == BuiltinMCPServer {
 			continue
-		}
-		if includeBuiltin && !insertedBuiltin && BuiltinMCPServer < name {
-			out = append(out, BuiltinMCPServerCatalog())
-			insertedBuiltin = true
 		}
 		wantBinding := allowed[name]
 		b := m.bindings[name]
@@ -362,9 +352,7 @@ func (m *mcpCatalog) AuthorizedCatalog(allowed map[string]string, server string)
 			out = append(out, cat)
 		}
 	}
-	if includeBuiltin && !insertedBuiltin {
-		out = append(out, BuiltinMCPServerCatalog())
-	}
+	slices.SortFunc(out, func(a, b mcpfs.Server) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 

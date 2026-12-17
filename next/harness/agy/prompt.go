@@ -25,8 +25,6 @@ var slashCommand = regexp.MustCompile(`^\s*/[^\s/]+(?:\s|$)`)
 // session manual in the shared preamble, not in the transport note.
 const transportNote = "Use mcp_sandbox_read, mcp_sandbox_write, mcp_sandbox_edit, mcp_sandbox_bash and mcp_sandbox_job. Native file, shell, orchestration and question tools are disabled. Ask through `dyna question ask` in mcp_sandbox_bash."
 
-const searchWebNote = "# Web search\n\nNative `search_web` is the sole allowed built-in tool exception for ordinary Antigravity sessions only (workflow agents do not have it). You can use native `search_web` or Dyna's `/box/mcp/dyna/tools/web_search`."
-
 // told is what this native conversation acknowledged since its last compaction (T3 adapter.ts
 // promptInstructionStates, promptRuntimeInstructions, deliveredAppContext, compactionMarkers). gen changes on a reset, so a
 // prompt that was written before it does not mark what it carried as told.
@@ -44,9 +42,6 @@ func (h *Harness) preamble(p *process) string {
 	text := h.cfg.Instructions
 	if p.prefix == "" {
 		text += "\n\n" + transportNote
-	}
-	if h.cfg.SearchWeb {
-		text += "\n\n" + searchWebNote
 	}
 	return text
 }

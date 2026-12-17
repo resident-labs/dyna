@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/resident-labs/dyna/box/mcpfs"
+	"github.com/resident-labs/dyna/contract"
 )
 
 const (
@@ -21,7 +22,7 @@ func BuiltinMCPServerCatalog() mcpfs.Server {
 		Name: BuiltinMCPServer,
 		Tools: []mcpfs.Tool{{
 			Name:        BuiltinWebSearchTool,
-			Description: "Run a web search for query. Limit is 1 to 10 results; omit it for 5. An empty provider means all providers failed; a named provider can return zero results. Whatever you report from a search names its sources by URL, with what each one said.",
+			Description: contract.WebSearchHelp,
 			InputSchema: builtinWebSearchSchema,
 		}},
 	}

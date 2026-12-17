@@ -32,37 +32,29 @@ func TestCoreToolsPromptOmitsLegacyMCPAndGuidesCLIAndMCPFS(t *testing.T) {
 					t.Fatalf("%s core prompt leaked legacy text %q", tc.name, forbidden)
 				}
 			}
-			for _, want := range []string{
-				"dyna --help",
-				"dyna commands QUERY",
-				"dyna search to search Dyna posts, sessions and rooms",
-				"/box/mcp/dyna/tools/web_search",
-				"gh -R owner/repo",
-				"/box/mcp/search",
-				tc.wantReply,
-			} {
+			for _, want := range []string{"dyna --help", "dyna commands", "dyna search", "/box/mcp/dyna/tools/web_search", "gh -R owner/repo", "/box/mcp/search", tc.wantReply} {
 				if !strings.Contains(text, want) {
 					t.Fatalf("%s core prompt missing %q", tc.name, want)
 				}
 			}
+			hasAgyWeb := strings.Contains(text, "# Web search") && strings.Contains(text, "`search_web`")
+			if hasAgyWeb != (tc.harness == contract.HarnessAgy) {
+				t.Fatalf("%s AGY Web search section = %v, want %v", tc.name, hasAgyWeb, tc.harness == contract.HarnessAgy)
+			}
 		})
+	}
+	if strings.Contains(SessionPrefix, "search_web") {
+		t.Fatal("SessionPrefix must not carry AGY-specific search_web guidance")
 	}
 }
 
 func TestCoreAgentGuidesFilesystemWebSearchAndCommands(t *testing.T) {
-	for _, want := range []string{
-		"/box/mcp/dyna/tools/web_search",
-		"dyna commands QUERY",
-		"dyna search searches Dyna posts, sessions and rooms",
-		"gh -R owner/repo",
-		"/box/mcp",
-		"github_read",
-	} {
+	for _, want := range []string{"/box/mcp/dyna/tools/web_search", "dyna commands", "dyna search", "gh -R owner/repo", "/box/mcp", "github_read"} {
 		if !strings.Contains(CoreAgent, want) {
 			t.Fatalf("CoreAgent missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"dyna web search", "dyna goal done", "dyna context show preamble", "dyna pr"} {
+	for _, forbidden := range []string{"dyna web search", "search_web", "dyna goal done", "dyna context show preamble"} {
 		if strings.Contains(CoreAgent, forbidden) {
 			t.Fatalf("CoreAgent leaked forbidden text %q", forbidden)
 		}

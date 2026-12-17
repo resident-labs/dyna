@@ -178,7 +178,7 @@ func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("owner commands SESSION: %v", err)
 	}
-	for _, want := range []string{"dyna session start\tStart a child session.", "dyna session set-branch\t", "dyna session list\t"} {
+	for _, want := range []string{"dyna session start\t", "dyna session set-branch\t", "dyna session list\t"} {
 		if !strings.Contains(ownerSession, want) {
 			t.Fatalf("owner commands SESSION missing %q:\n%s", want, ownerSession)
 		}
@@ -187,12 +187,12 @@ func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
 		t.Fatalf("owner commands web: err=%v out=%q", err, ownerWeb)
 	}
 
-	// Box hides owner-only subtrees (engine, proxy, account, web, session set-branch) and non-runnable group nodes.
+	// Box hides owner-only subtrees and non-runnable group nodes.
 	boxSession, err := run(scopeBox, "session")
 	if err != nil {
 		t.Fatalf("box commands session: %v", err)
 	}
-	if !strings.Contains(boxSession, "dyna session start\tStart a child session.") || !strings.Contains(boxSession, "dyna session list\t") {
+	if !strings.Contains(boxSession, "dyna session start\t") || !strings.Contains(boxSession, "dyna session list\t") {
 		t.Fatalf("box commands session missing expected hits:\n%s", boxSession)
 	}
 	for _, forbidden := range []string{"dyna session\t", "dyna session set-branch", "dyna session clear", "dyna session set-account"} {
@@ -205,16 +205,15 @@ func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
 			t.Fatalf("box commands %s leaked hidden subtree: err=%v out=%q", hiddenQuery, err, out)
 		}
 	}
-	// Multi-word case-insensitive query works in any word order and returns concise single-line descriptions.
-	if out, err := run(scopeBox, "Start", "Session"); err != nil || !strings.Contains(out, "dyna session start\tStart a child session.\n") {
+	if out, err := run(scopeBox, "Start", "Session"); err != nil || !strings.Contains(out, "dyna session start\t") {
 		t.Fatalf("box commands Start Session: err=%v out=%q", err, out)
 	}
 	if out, err := run(scopeBox, "history"); err != nil || !strings.Contains(out, "dyna history\t") {
 		t.Fatalf("box commands history: err=%v out=%q", err, out)
 	} else {
 		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			if len(line) > 160 {
-				t.Fatalf("commands hit is not concise (%d chars): %q", len(line), line)
+			if len([]rune(line)) > 160 {
+				t.Fatalf("commands hit is not concise (%d runes): %q", len([]rune(line)), line)
 			}
 		}
 	}

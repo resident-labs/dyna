@@ -62,29 +62,12 @@ func commandsCommand() *cobra.Command {
 
 func conciseCommandShort(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if s == "" {
-		return ""
-	}
 	if i := strings.Index(s, ". "); i >= 0 {
-		first := s[:i+1]
-		if len(first) <= 20 {
-			if rest := s[i+2:]; rest != "" {
-				if j := strings.Index(rest, ". "); j >= 0 {
-					first = s[:i+2+j+1]
-				} else {
-					first = s
-				}
-			}
-		}
-		s = first
+		s = s[:i+1]
 	}
-	const maxLen = 120
-	if len(s) <= maxLen {
-		return s
+	const maxRunes = 120
+	if runes := []rune(s); len(runes) > maxRunes {
+		return strings.TrimRight(string(runes[:maxRunes-1]), " ,;:") + "…"
 	}
-	cut := s[:maxLen-3]
-	if sp := strings.LastIndexByte(cut, ' '); sp > maxLen/2 {
-		cut = cut[:sp]
-	}
-	return strings.TrimRight(cut, " ,;:") + "..."
+	return s
 }

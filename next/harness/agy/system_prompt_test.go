@@ -108,33 +108,6 @@ func TestAppendRequiresAdvertisedSupport(t *testing.T) {
 	}
 }
 
-func TestSearchWebSectionAppearsOnlyWhenGranted(t *testing.T) {
-	for _, granted := range []bool{false, true} {
-		name := "denied"
-		if granted {
-			name = "granted"
-		}
-		t.Run(name, func(t *testing.T) {
-			h, r, _ := open(t, nil, func(c *Config) {
-				sessionConfig(c)
-				c.SearchWeb = granted
-			})
-			if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "g"}); err != nil {
-				t.Fatal(err)
-			}
-			start(t, h, "first", input(1, "say first"))
-			got := lastPrompt(t, r)
-			hasSection := strings.Contains(got, "# Web search") && strings.Contains(got, "ordinary Antigravity sessions only") && strings.Contains(got, "/box/mcp/dyna/tools/web_search")
-			if hasSection != granted {
-				t.Fatalf("SearchWeb=%v: prompt Web search section mismatch:\n%s", granted, got)
-			}
-			if !granted && strings.Contains(got, "search_web") {
-				t.Fatalf("SearchWeb=false leaked search_web guidance:\n%s", got)
-			}
-		})
-	}
-}
-
 // Compare what a PiG provider and an ACP client actually received, rather
 // than calling the shared renderer to construct our expected result.
 func TestPiGAndAgySendTheSameHeadAndDelta(t *testing.T) {

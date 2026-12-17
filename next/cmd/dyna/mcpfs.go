@@ -191,11 +191,7 @@ func mcpInvokeCommand(get func() *socketClient) *cobra.Command {
 				if err := dec.Decode(&req); err != nil {
 					return err
 				}
-				resp, err := call[contract.WebSearchRequest, contract.WebSearchResponse](cmd.Context(), get(), contract.MethodWebSearch, req)
-				if err != nil {
-					return err
-				}
-				raw, err := json.Marshal(resp)
+				raw, err := call[contract.WebSearchRequest, json.RawMessage](cmd.Context(), get(), contract.MethodWebSearch, req)
 				if err != nil {
 					return err
 				}
