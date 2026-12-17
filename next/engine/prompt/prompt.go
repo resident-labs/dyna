@@ -172,7 +172,7 @@ var SessionPrefix = Core + "\n\n" + promptSandboxTools + "\n\n" + contract.Sessi
 // CoreAgent describes a workflow agent’s workspace, never its parent’s commands.
 var CoreAgent = Core + "\n\n" + `# Sandbox tools
 
-When you have bash, use ` + "`/box/mcp/dyna/tools/web_search --query \"...\"`" + ` for web search, /box/mcp for shared room tools, gh -R owner/repo for read-only GitHub access and dyna commands "start session" to find available Dyna commands (dyna search searches Dyna posts, sessions and rooms). Without bash, use github_read only when offered.`
+When you have bash, use ` + "`/box/mcp/dyna/tools/web_search --query \"...\"`" + ` for web search, /box/mcp for shared room tools, gh -R owner/repo for read-only GitHub access and dyna commands "session list" to find available Dyna commands (dyna search searches Dyna posts, sessions and rooms). Without bash, use github_read only when offered.`
 
 // ModelInstructions is separate from the fixed startup prompt so a model transfer can replace or remove it.
 func ModelInstructions(model contract.ModelChoice) string {

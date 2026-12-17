@@ -339,11 +339,10 @@ func (m *mcpCatalog) AuthorizedCatalog(allowed map[string]string, server string)
 	if server == "" {
 		out = append(out, BuiltinMCPServerCatalog())
 	}
-	for _, name := range slices.Sorted(maps.Keys(allowed)) {
+	for name, wantBinding := range allowed {
 		if name == BuiltinMCPServer {
 			continue
 		}
-		wantBinding := allowed[name]
 		b := m.bindings[name]
 		if b == nil || (wantBinding != "" && b.binding != wantBinding) {
 			continue
