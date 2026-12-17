@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -291,14 +292,20 @@ func (m *mcpCatalog) discoverOne(ctx context.Context, name, binding string) {
 	}
 }
 
-// snapshotSharedLocked builds the SHARED-ONLY (non-root-only) catalog snapshot for /box/mcp.
+// snapshotSharedLocked builds the SHARED-ONLY (non-root-only) catalog snapshot for /box/mcp,
+// always including Dyna's built-in server alongside shared room MCP servers.
 // Root-only servers NEVER appear on /box/mcp; oversized servers are isolated so healthy peers
 // and revocations always publish cleanly under the daemon's 8 MiB bound.
 func (m *mcpCatalog) snapshotSharedLocked() []mcpfs.Server {
-	names := slices.Sorted(maps.Keys(m.catalogs))
-	out := make([]mcpfs.Server, 0, len(names))
-	total := 2 // "[]"
-	for _, name := range names {
+	builtin := BuiltinMCPServerCatalog()
+	builtinRaw, _ := json.Marshal(builtin)
+	out := make([]mcpfs.Server, 0, len(m.catalogs)+1)
+	out = append(out, builtin)
+	total := 2 + len(builtinRaw) + 1 // "[]" + builtin entry
+	for _, name := range slices.Sorted(maps.Keys(m.catalogs)) {
+		if name == BuiltinMCPServer {
+			continue
+		}
 		b := m.bindings[name]
 		if b == nil || b.rootOnly || m.oversized[name] {
 			continue
@@ -315,18 +322,27 @@ func (m *mcpCatalog) snapshotSharedLocked() []mcpfs.Server {
 		total += len(raw) + 1
 		out = append(out, srv)
 	}
+	slices.SortFunc(out, func(a, b mcpfs.Server) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 
-// AuthorizedCatalog returns the discovered mcpfs.Server snapshots filtered strictly to the
-// engine-authorized map[serverName]binding (including root-only servers for root sessions!).
-func (m *mcpCatalog) AuthorizedCatalog(allowed map[string]string) []mcpfs.Server {
+// AuthorizedCatalog returns Dyna's built-in server (when server is "" or "dyna") plus
+// discovered room mcpfs.Server snapshots filtered strictly to the engine-authorized
+// map[serverName]binding (including root-only servers for root sessions!).
+func (m *mcpCatalog) AuthorizedCatalog(allowed map[string]string, server string) []mcpfs.Server {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	names := slices.Sorted(maps.Keys(allowed))
-	out := make([]mcpfs.Server, 0, len(names))
-	for _, name := range names {
-		wantBinding := allowed[name]
+	if server == BuiltinMCPServer {
+		return []mcpfs.Server{BuiltinMCPServerCatalog()}
+	}
+	out := make([]mcpfs.Server, 0, len(allowed)+1)
+	if server == "" {
+		out = append(out, BuiltinMCPServerCatalog())
+	}
+	for name, wantBinding := range allowed {
+		if name == BuiltinMCPServer {
+			continue
+		}
 		b := m.bindings[name]
 		if b == nil || (wantBinding != "" && b.binding != wantBinding) {
 			continue
@@ -335,6 +351,7 @@ func (m *mcpCatalog) AuthorizedCatalog(allowed map[string]string) []mcpfs.Server
 			out = append(out, cat)
 		}
 	}
+	slices.SortFunc(out, func(a, b mcpfs.Server) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 
@@ -641,7 +658,12 @@ func wireBoxMCPHandlers(client *Client, boxCtx context.Context, workspace string
 		}
 		return contract.MCPReadResponse{Data: data}, nil
 	}
-	client.mcpCatalog = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, _ contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error) {
+	client.mcpCatalog = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error) {
+		if req.Server == BuiltinMCPServer {
+			// Still authorize workspace, turn, and non-read-only agent scope with the engine
+			// without requiring a room add-on grant for the built-in server.
+			authReq.Server = ""
+		}
 		auth, problem := client.MCPAuthorize(rctx, authReq)
 		if problem != nil {
 			return contract.MCPCatalogResponse{}, problem
@@ -649,7 +671,7 @@ func wireBoxMCPHandlers(client *Client, boxCtx context.Context, workspace string
 		if !auth.Allowed {
 			return contract.MCPCatalogResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP catalog access denied"}
 		}
-		servers := mcpCat.AuthorizedCatalog(auth.AllowedServers)
+		servers := mcpCat.AuthorizedCatalog(auth.AllowedServers, req.Server)
 		raw, merr := json.Marshal(servers)
 		if merr != nil {
 			return contract.MCPCatalogResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: merr.Error()}

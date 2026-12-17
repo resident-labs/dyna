@@ -105,15 +105,18 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 		}
 	}
 	boxTop := helpOf(scopeBox)
-	for _, hidden := range []string{"\n  engine ", "\n  proxy ", "\n  account ", "\n  profile ", "\n  device ", "\n  owner ", "\n  provider "} {
+	for _, hidden := range []string{"\n  engine ", "\n  proxy ", "\n  account ", "\n  profile ", "\n  device ", "\n  owner ", "\n  provider ", "\n  web "} {
 		if strings.Contains(boxTop, hidden) {
 			t.Fatalf("box help should hide %q:\n%s", strings.TrimSpace(hidden), boxTop)
 		}
 	}
-	for _, visible := range []string{"post", "session", "goal", "pr", "issue", "search", "history", "transcript", "workflow", "bash"} {
+	for _, visible := range []string{"commands", "post", "session", "goal", "pr", "issue", "search", "history", "transcript", "workflow", "bash"} {
 		if !strings.Contains(boxTop, visible) {
 			t.Fatalf("box help missing agent command %q:\n%s", visible, boxTop)
 		}
+	}
+	if !strings.Contains(boxTop, "Search Dyna posts, sessions and rooms") {
+		t.Fatalf("box help should distinguish internal dyna search:\n%s", boxTop)
 	}
 	// Owner-only subcommands and flags are hidden inside a box.
 	if boxSession := helpOf(scopeBox, "session"); strings.Contains(boxSession, "set-branch") || strings.Contains(boxSession, "clear") || strings.Contains(boxSession, "set-account") {
@@ -136,21 +139,137 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 	}
 
 	agentTop := helpOf(scopeAgent)
-	for _, visible := range []string{"post", "session", "goal", "search", "history", "transcript"} {
+	for _, visible := range []string{"commands", "post", "session", "goal", "search", "history", "transcript"} {
 		if !strings.Contains(agentTop, visible) {
 			t.Fatalf("agent help missing read/post command %q:\n%s", visible, agentTop)
 		}
 	}
-	for _, hidden := range []string{"\n  bash ", "\n  op ", "\n  engine "} {
+	for _, hidden := range []string{"\n  bash ", "\n  op ", "\n  engine ", "\n  web "} {
 		if strings.Contains(agentTop, hidden) {
 			t.Fatalf("agent help should hide non-read command %q:\n%s", strings.TrimSpace(hidden), agentTop)
 		}
+	}
+	if !strings.Contains(ownerTop, "\n  web ") || !strings.Contains(ownerTop, "Open the web UI") {
+		t.Fatalf("owner help should keep dyna web visible:\n%s", ownerTop)
 	}
 	if agentTask := helpOf(scopeAgent, "task"); !strings.Contains(agentTask, "list") || strings.Contains(agentTask, "start") || strings.Contains(agentTask, "cancel") {
 		t.Fatalf("agent task help should show read-only list only:\n%s", agentTask)
 	}
 	if agentSession := helpOf(scopeAgent, "session"); !strings.Contains(agentSession, "\n  list ") || strings.Contains(agentSession, "\n  start ") || strings.Contains(agentSession, "\n  close ") {
 		t.Fatalf("agent session help should show read-only session subcommands only:\n%s", agentSession)
+	}
+}
+
+func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
+	// Point DYNA_SOCKET at a nonexistent path to prove `dyna commands` makes zero engine requests.
+	t.Setenv("DYNA_SOCKET", filepath.Join(t.TempDir(), "does-not-exist.sock"))
+	run := func(scope cliScope, args ...string) (string, error) {
+		root := newRootCmdForScope(scope)
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetArgs(append([]string{"commands"}, args...))
+		err := root.Execute()
+		return out.String(), err
+	}
+
+	// Owner sees owner-only subtrees (engine, web, session set-branch).
+	ownerSession, err := run(scopeOwner, "SESSION")
+	if err != nil {
+		t.Fatalf("owner commands SESSION: %v", err)
+	}
+	for _, want := range []string{"dyna session start\t", "dyna session set-branch\t", "dyna session list\t"} {
+		if !strings.Contains(ownerSession, want) {
+			t.Fatalf("owner commands SESSION missing %q:\n%s", want, ownerSession)
+		}
+	}
+	if ownerWeb, err := run(scopeOwner, "web"); err != nil || !strings.Contains(ownerWeb, "dyna web\t") || !strings.Contains(ownerWeb, "dyna web search\t") {
+		t.Fatalf("owner commands web: err=%v out=%q", err, ownerWeb)
+	}
+
+	// Box hides owner-only subtrees and non-runnable group nodes.
+	boxSession, err := run(scopeBox, "session")
+	if err != nil {
+		t.Fatalf("box commands session: %v", err)
+	}
+	if !strings.Contains(boxSession, "dyna session start\t") || !strings.Contains(boxSession, "dyna session list\t") {
+		t.Fatalf("box commands session missing expected hits:\n%s", boxSession)
+	}
+	for _, forbidden := range []string{"dyna session\t", "dyna session set-branch", "dyna session clear", "dyna session set-account"} {
+		if strings.Contains(boxSession, forbidden) {
+			t.Fatalf("box commands session leaked %q:\n%s", forbidden, boxSession)
+		}
+	}
+	for _, hiddenQuery := range []string{"engine", "proxy", "account", "web"} {
+		if out, err := run(scopeBox, hiddenQuery); err != nil || strings.Contains(out, "dyna "+hiddenQuery) {
+			t.Fatalf("box commands %s leaked hidden subtree: err=%v out=%q", hiddenQuery, err, out)
+		}
+	}
+	if out, err := run(scopeBox, "Start", "Session"); err != nil || !strings.Contains(out, "dyna session start\t") {
+		t.Fatalf("box commands Start Session: err=%v out=%q", err, out)
+	}
+	if out, err := run(scopeBox, "history"); err != nil || !strings.Contains(out, "dyna history\t") {
+		t.Fatalf("box commands history: err=%v out=%q", err, out)
+	} else {
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			if len([]rune(line)) > 160 {
+				t.Fatalf("commands hit is not concise (%d runes): %q", len([]rune(line)), line)
+			}
+		}
+	}
+
+	// Workflow agent sees read-only commands and parent post only, never write commands or hidden subtrees.
+	agentSession, err := run(scopeAgent, "session")
+	if err != nil {
+		t.Fatalf("agent commands session: %v", err)
+	}
+	if !strings.Contains(agentSession, "dyna session list\t") {
+		t.Fatalf("agent commands session missing list:\n%s", agentSession)
+	}
+	for _, forbidden := range []string{"dyna session start", "dyna session close", "dyna session stop", "dyna session set-branch"} {
+		if strings.Contains(agentSession, forbidden) {
+			t.Fatalf("agent commands session leaked %q:\n%s", forbidden, agentSession)
+		}
+	}
+	if out, err := run(scopeAgent, "web"); err != nil || strings.Contains(out, "dyna web") {
+		t.Fatalf("agent commands web leaked hidden subtree: err=%v out=%q", err, out)
+	}
+	if _, err := run(scopeBox, "   "); err == nil {
+		t.Fatal("blank query should fail")
+	}
+}
+
+func TestHiddenWebSearchCLICompatibilityStillWorks(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "compat.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got contract.WebSearchRequest
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/"+string(contract.MethodWebSearch) {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(contract.WebSearchResponse{Provider: contract.WebSearchBrave, Results: []contract.WebSearchResult{}, Attempts: []contract.WebSearchAttempt{}})
+	})}
+	defer srv.Close()
+	go func() { _ = srv.Serve(ln) }()
+
+	for _, sc := range []cliScope{scopeOwner, scopeBox, scopeAgent} {
+		root := newRootCmdForScope(sc)
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetArgs([]string{"--socket", sock, "web", "search", "compat query", "--limit", "2"})
+		if err := root.Execute(); err != nil {
+			t.Fatalf("scope %s hidden dyna web search failed: %v (%s)", sc, err, out.String())
+		}
+		if got.Query != "compat query" || got.Limit != 2 || !strings.Contains(out.String(), `"provider":"brave"`) {
+			t.Fatalf("scope %s unexpected result: req=%+v out=%q", sc, got, out.String())
+		}
 	}
 }
 

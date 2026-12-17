@@ -43,9 +43,6 @@ func (h *Harness) preamble(p *process) string {
 	if p.prefix == "" {
 		text += "\n\n" + transportNote
 	}
-	if h.cfg.SearchWeb {
-		text += "\n\nThe sole built-in exception is `search_web`."
-	}
 	return text
 }
 

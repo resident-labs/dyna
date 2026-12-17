@@ -235,6 +235,9 @@ func TestMCPCatalogSerializedPublishSharedOnlyOversizeAndRetry(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	if !daemonHasServer("dyna", true) {
+		t.Fatal("built-in dyna server was not published onto /box/mcp daemon tree")
+	}
 	if daemonHasServer("secret", false) {
 		t.Fatal("root-only server secret leaked onto shared /box/mcp daemon tree")
 	}
@@ -248,10 +251,16 @@ func TestMCPCatalogSerializedPublishSharedOnlyOversizeAndRetry(t *testing.T) {
 		t.Fatal("expected notice for oversized server")
 	}
 
-	// AuthorizedCatalog for root INCLUDES secret, while shared-only excludes it.
-	rootAuth := cat.AuthorizedCatalog(map[string]string{"alpha": "bind-a-1", "secret": "bind-s-1"})
-	if len(rootAuth) != 2 {
-		t.Fatalf("AuthorizedCatalog(root) len = %d, want 2: %+v", len(rootAuth), rootAuth)
+	// AuthorizedCatalog for root INCLUDES built-in dyna and secret, while filtering by server returns only that server.
+	rootAuth := cat.AuthorizedCatalog(map[string]string{"alpha": "bind-a-1", "secret": "bind-s-1"}, "")
+	if len(rootAuth) != 3 || rootAuth[0].Name != "alpha" || rootAuth[1].Name != "dyna" || rootAuth[2].Name != "secret" {
+		t.Fatalf("AuthorizedCatalog(root, \"\") = %+v, want [alpha dyna secret]", rootAuth)
+	}
+	if onlyDyna := cat.AuthorizedCatalog(map[string]string{"alpha": "bind-a-1"}, "dyna"); len(onlyDyna) != 1 || onlyDyna[0].Name != "dyna" {
+		t.Fatalf("AuthorizedCatalog(dyna) = %+v, want [dyna]", onlyDyna)
+	}
+	if onlyAlpha := cat.AuthorizedCatalog(map[string]string{"alpha": "bind-a-1"}, "alpha"); len(onlyAlpha) != 1 || onlyAlpha[0].Name != "alpha" {
+		t.Fatalf("AuthorizedCatalog(alpha) = %+v, want [alpha]", onlyAlpha)
 	}
 
 	// Restore flaky server without calling Apply again: bounded independent backoff must recover and publish!
@@ -770,5 +779,48 @@ func TestEnsureMCPSymlinkPreservesUserData(t *testing.T) {
 	cat.Run(mCtx)
 	if loads.Load() != 0 {
 		t.Fatalf("disconnected bridge extracted bundles %d times, want 0", loads.Load())
+	}
+}
+
+// TestBuiltinWebSearchCatalogDiscovery verifies zero-addon and collision discovery
+// of the built-in dyna/web_search server via the published catalog and mcpfs.SearchServers.
+func TestBuiltinWebSearchCatalogDiscovery(t *testing.T) {
+	comp := &compute.Server{Dir: t.TempDir()}
+	defer comp.CloseMCP()
+	cat := newMCPCatalog(t.Context(), comp, "", nil)
+	defer cat.Close()
+
+	// Zero room add-ons: built-in dyna/web_search is published in both shared and authorized catalogs.
+	shared := cat.snapshotSharedLocked()
+	if len(shared) != 1 || shared[0].Name != BuiltinMCPServer {
+		t.Fatalf("zero-addon shared snapshot = %+v, want [dyna]", shared)
+	}
+	for _, args := range [][]string{{"web search"}, {"--tools", "web_search"}} {
+		var out bytes.Buffer
+		if err := mcpfs.SearchServers(shared, args, &out); err != nil || out.String() != "tools/web_search\n" {
+			t.Fatalf("zero-addon SearchServers(%q): err=%v out=%q", args, err, out.String())
+		}
+	}
+	if auth := cat.AuthorizedCatalog(nil, ""); len(auth) != 1 || auth[0].Name != BuiltinMCPServer {
+		t.Fatalf("zero-addon AuthorizedCatalog(\"\") = %+v, want [dyna]", auth)
+	}
+	if auth := cat.AuthorizedCatalog(nil, BuiltinMCPServer); len(auth) != 1 || auth[0].Name != BuiltinMCPServer {
+		t.Fatalf("AuthorizedCatalog(dyna) = %+v, want [dyna]", auth)
+	}
+
+	// Collision with a room server exposing `web_search`: merged tools qualify both while keeping dyna stable.
+	cat.mu.Lock()
+	cat.bindings["brave"] = &boundMCPServer{binding: "bind-brave-1", discovered: true}
+	cat.catalogs["brave"] = mcpfs.Server{
+		Binding: "bind-brave-1",
+		Name:    "brave",
+		Tools:   []mcpfs.Tool{{Name: "web_search", Description: "Room Brave web search"}},
+	}
+	collided := cat.snapshotSharedLocked()
+	cat.mu.Unlock()
+
+	var out bytes.Buffer
+	if err := mcpfs.SearchServers(collided, []string{"--tools", "web_search"}, &out); err != nil || out.String() != "tools/brave:web_search\ntools/dyna:web_search\n" {
+		t.Fatalf("collided SearchServers: err=%v out=%q", err, out.String())
 	}
 }

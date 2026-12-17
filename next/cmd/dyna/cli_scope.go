@@ -56,6 +56,7 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 		}
 	}
 	keep([]string{"version"})
+	keep([]string{"commands"})
 	switch scope {
 	case scopeBox:
 		if cmd, _, err := root.Find([]string{"context", "show"}); err == nil {
@@ -92,6 +93,11 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 				}
 			}
 		}
+	}
+	// Hide web (owner login + hidden compatibility web search) in box and agent help:
+	// /box/mcp/dyna/tools/web_search is the canonical web search tool for boxes and workflow agents.
+	if cmd, rest, err := root.Find([]string{"web"}); err == nil && len(rest) == 0 && cmd != root {
+		delete(allowed, cmd)
 	}
 	var walk func(cmd *cobra.Command)
 	walk = func(cmd *cobra.Command) {
