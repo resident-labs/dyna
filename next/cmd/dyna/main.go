@@ -52,6 +52,7 @@ func newRootCmdForScope(scope cliScope) *cobra.Command {
 			fmt.Fprintln(cmd.OutOrStdout(), version)
 		},
 	})
+	root.AddCommand(commandsCommand())
 	root.AddCommand(&cobra.Command{
 		Use: "box-agent", Short: "Run the box agent", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -69,7 +70,7 @@ func newRootCmdForScope(scope cliScope) *cobra.Command {
 	var socket string
 	root.PersistentFlags().StringVar(&socket, "socket", defaultSocket(), "Engine socket")
 	addCLI(root, func() client { return newClient(socket) })
-	web := &cobra.Command{Use: "web", Long: "If the engine runs on another machine, forward its port first, for example ssh -L 7790:127.0.0.1:7790 <user>@<host>. Run dyna web on that machine and open the printed URL here.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	web := &cobra.Command{Use: "web", Short: "Open the web UI or search the web", Long: "If the engine runs on another machine, forward its port first, for example ssh -L 7790:127.0.0.1:7790 <user>@<host>. Run dyna web on that machine and open the printed URL here.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		r, err := call[contract.WebLoginRequest, contract.WebLoginResponse](cmd.Context(), newClient(socket), contract.MethodWebLogin, contract.WebLoginRequest{})
 		if err != nil {
 			return err

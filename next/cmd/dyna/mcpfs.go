@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/resident-labs/dyna/box/agent"
 	"github.com/resident-labs/dyna/box/mcpfs"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/spf13/cobra"
@@ -182,6 +183,24 @@ func mcpInvokeCommand(get func() *socketClient) *cobra.Command {
 				cmd.SilenceErrors = true
 				fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
 				return commandExit(2)
+			}
+			if inv.Server == agent.BuiltinMCPServer && inv.Tool == agent.BuiltinWebSearchTool && inv.Binding == "" {
+				var req contract.WebSearchRequest
+				dec := json.NewDecoder(bytes.NewReader(inv.Arguments))
+				dec.DisallowUnknownFields()
+				if err := dec.Decode(&req); err != nil {
+					return err
+				}
+				resp, err := call[contract.WebSearchRequest, contract.WebSearchResponse](cmd.Context(), get(), contract.MethodWebSearch, req)
+				if err != nil {
+					return err
+				}
+				raw, err := json.Marshal(resp)
+				if err != nil {
+					return err
+				}
+				_, err = cmd.OutOrStdout().Write(formatMCPToolResult(raw, inv.Pretty))
+				return err
 			}
 			var out contract.MCPInvokeResponse
 			if err := postBoxMCP(cmd.Context(), get(), contract.MCPInvokePath, contract.MCPInvokeRequest{

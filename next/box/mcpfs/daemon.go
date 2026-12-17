@@ -157,6 +157,28 @@ func (d *Daemon) ScopeServerTools(scope string) (bool, map[string]bool) {
 	return true, out
 }
 
+// ScopeScript returns the generated script bytes at relPath inside scope's published FUSE tree.
+// Used by tests to inspect and execute the exact scripts published by the daemon without /dev/fuse.
+func (d *Daemon) ScopeScript(scope, relPath string) ([]byte, bool) {
+	d.fs.mu.RLock()
+	defer d.fs.mu.RUnlock()
+	sc, ok := d.fs.scopes[scope]
+	if !ok || sc == nil || sc.snapshot == nil || sc.snapshot.root == nil {
+		return nil, false
+	}
+	cur := sc.snapshot.root
+	for part := range strings.SplitSeq(strings.Trim(relPath, "/"), "/") {
+		if part == "" || cur == nil {
+			return nil, false
+		}
+		cur = cur.children[part]
+	}
+	if cur == nil || len(cur.script) == 0 {
+		return nil, false
+	}
+	return bytes.Clone(cur.script), true
+}
+
 func (d *Daemon) closeAllBoxes() {
 	d.lifecycleMu.Lock()
 	defer d.lifecycleMu.Unlock()

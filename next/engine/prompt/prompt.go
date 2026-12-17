@@ -152,9 +152,9 @@ Use gh (pass -R owner/repo for repository commands) to read GitHub and write com
 	promptSandboxTools = `# Sandbox tools
 
 Your workspace tools are read, write, edit, bash and job. Use bash for Dyna, GitHub and room MCP servers:
-- **Dyna CLI.** Run dyna --help and dyna <area> --help for rooms, sessions, posts, goals, tasks, PRs, issues, questions, workflows, skills, add-ons and hostexec. Use dyna goal done to finish a goal.
+- **Dyna CLI.** Run dyna --help, dyna commands QUERY or dyna <area> --help for rooms, sessions, posts, goals, tasks, PRs, issues, questions, workflows, skills, add-ons and hostexec. Use dyna search to search Dyna posts, sessions and rooms, and dyna goal done to finish a goal.
 - **GitHub CLI.** Run gh -R owner/repo ... to inspect PRs, issues, checks, Actions logs and comments under your room's GitHub permissions.
-- **Room MCP servers (/box/mcp).** Shared room MCP servers are mounted read-only at /box/mcp with /box/mcp/search, /box/mcp/tools/, /box/mcp/resources/ and /box/mcp/skills/. Run any tool script with --help for its schema and invoke it directly. Root-only MCP servers stay off /box/mcp; root inspects and calls them via dyna mcp show, search, read and invoke.`
+- **Room MCP servers (/box/mcp).** Shared room MCP servers and Dyna's built-in web search tool (/box/mcp/dyna/tools/web_search) are mounted read-only at /box/mcp with /box/mcp/search, /box/mcp/tools/, /box/mcp/resources/ and /box/mcp/skills/. Run any tool script with --help for its schema and invoke it directly. Root-only MCP servers stay off /box/mcp; root inspects and calls them via dyna mcp show, search, read and invoke.`
 
 	promptNotices = `- **Notices.** A system notice comes from the engine and says what happened. A notice that your box restarted also says to continue the goal until done or blocked.`
 )
@@ -169,7 +169,7 @@ var SessionPrefix = Core + "\n\n" + promptSandboxTools + "\n\n" + contract.Sessi
 // CoreAgent describes a workflow agent’s workspace, never its parent’s commands.
 var CoreAgent = Core + "\n\n" + `# Sandbox tools
 
-When you have bash, use gh -R owner/repo for read-only GitHub access and /box/mcp for shared room tools. Without bash, use github_read only when offered.`
+When you have bash, use /box/mcp/dyna/tools/web_search for web search, /box/mcp for shared room tools, gh -R owner/repo for read-only GitHub access and dyna commands QUERY to find available Dyna commands (dyna search searches Dyna posts, sessions and rooms). Without bash, use github_read only when offered.`
 
 // ModelInstructions is separate from the fixed startup prompt so a model transfer can replace or remove it.
 func ModelInstructions(model contract.ModelChoice) string {

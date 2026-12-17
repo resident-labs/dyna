@@ -235,6 +235,9 @@ func TestMCPCatalogSerializedPublishSharedOnlyOversizeAndRetry(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	if !daemonHasServer("dyna", true) {
+		t.Fatal("built-in dyna server was not published onto /box/mcp daemon tree")
+	}
 	if daemonHasServer("secret", false) {
 		t.Fatal("root-only server secret leaked onto shared /box/mcp daemon tree")
 	}
@@ -248,10 +251,16 @@ func TestMCPCatalogSerializedPublishSharedOnlyOversizeAndRetry(t *testing.T) {
 		t.Fatal("expected notice for oversized server")
 	}
 
-	// AuthorizedCatalog for root INCLUDES secret, while shared-only excludes it.
-	rootAuth := cat.AuthorizedCatalog(map[string]string{"alpha": "bind-a-1", "secret": "bind-s-1"})
-	if len(rootAuth) != 2 {
-		t.Fatalf("AuthorizedCatalog(root) len = %d, want 2: %+v", len(rootAuth), rootAuth)
+	// AuthorizedCatalog for root INCLUDES built-in dyna and secret, while filtering by server returns only that server.
+	rootAuth := cat.AuthorizedCatalog(map[string]string{"alpha": "bind-a-1", "secret": "bind-s-1"}, "")
+	if len(rootAuth) != 3 || rootAuth[0].Name != "alpha" || rootAuth[1].Name != "dyna" || rootAuth[2].Name != "secret" {
+		t.Fatalf("AuthorizedCatalog(root, \"\") = %+v, want [alpha dyna secret]", rootAuth)
+	}
+	if onlyDyna := cat.AuthorizedCatalog(map[string]string{"alpha": "bind-a-1"}, "dyna"); len(onlyDyna) != 1 || onlyDyna[0].Name != "dyna" {
+		t.Fatalf("AuthorizedCatalog(dyna) = %+v, want [dyna]", onlyDyna)
+	}
+	if onlyAlpha := cat.AuthorizedCatalog(map[string]string{"alpha": "bind-a-1"}, "alpha"); len(onlyAlpha) != 1 || onlyAlpha[0].Name != "alpha" {
+		t.Fatalf("AuthorizedCatalog(alpha) = %+v, want [alpha]", onlyAlpha)
 	}
 
 	// Restore flaky server without calling Apply again: bounded independent backoff must recover and publish!
@@ -770,5 +779,309 @@ func TestEnsureMCPSymlinkPreservesUserData(t *testing.T) {
 	cat.Run(mCtx)
 	if loads.Load() != 0 {
 		t.Fatalf("disconnected bridge extracted bundles %d times, want 0", loads.Load())
+	}
+}
+
+// TestBuiltinWebSearchFilesystemTool proves end-to-end discovery, script execution through
+// scoped session and workflow-agent sockets, flags/JSON/help/errors, dyna mcp search/show,
+// and collision qualification when a room MCP server also exposes web_search.
+func TestBuiltinWebSearchFilesystemTool(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	dir, err := os.MkdirTemp("", "dyna-websearch-fs-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dynaBin := filepath.Join(binDir, "dyna")
+	if out, err := exec.CommandContext(ctx, "go", "build", "-o", dynaBin, "../../cmd/dyna").CombinedOutput(); err != nil {
+		t.Fatalf("build dyna CLI: %v\n%s", err, out)
+	}
+
+	d, ctrl := startSkipMountDaemon(t, ctx, dir)
+	boxSock, err := mcpfs.Register(ctx, ctrl, "box_ws_1")
+	if err != nil {
+		t.Fatalf("register scope: %v", err)
+	}
+
+	var mu sync.Mutex
+	activeWorkspace := "ws-web-1"
+	activeTurn := contract.TurnID("turn-web-1")
+	liveBindings := map[string]string{}
+	var webSearchReqs []contract.WebSearchRequest
+
+	client := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/" + string(contract.MethodWebSearch):
+			var req contract.WebSearchRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
+				return
+			}
+			mu.Lock()
+			webSearchReqs = append(webSearchReqs, req)
+			mu.Unlock()
+			if strings.TrimSpace(req.Query) == "" || req.Limit < 0 || req.Limit > 10 {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(contract.Error{Code: contract.ErrInvalid, Message: "query is required and limit must be between 1 and 10"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(contract.WebSearchResponse{
+				Provider: contract.WebSearchBrave,
+				Results: []contract.WebSearchResult{{
+					Title:    "Result for " + req.Query,
+					URL:      "https://example.org/search",
+					Snippet:  "<outside source=\"web\" author=\"example.org\">\nsynthetic result\n</outside>",
+					Provider: contract.WebSearchBrave,
+				}},
+				Attempts: []contract.WebSearchAttempt{},
+			})
+		case "/v1/" + string(contract.MethodMCPAuthorize):
+			var req contract.MCPAuthorizeRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			deny := func(status int, code contract.ErrorCode, msg string) {
+				w.WriteHeader(status)
+				_ = json.NewEncoder(w).Encode(contract.Error{Code: code, Message: msg})
+			}
+			if req.Workspace != activeWorkspace {
+				deny(http.StatusConflict, contract.ErrStale, "stale workspace")
+				return
+			}
+			if req.Agent == "ag_ro" {
+				deny(http.StatusForbidden, contract.ErrForbidden, "read-only workflow agents cannot access MCP")
+				return
+			}
+			if req.Agent == "" && (req.Turn != activeTurn || req.ToolCallID == "") {
+				deny(http.StatusConflict, contract.ErrStale, "stale turn")
+				return
+			}
+			if req.Action == "catalog" {
+				allowed := map[string]string{}
+				for name, bind := range liveBindings {
+					if req.Server != "" && req.Server != name {
+						continue
+					}
+					allowed[name] = bind
+				}
+				if req.Server != "" && len(allowed) == 0 {
+					deny(http.StatusForbidden, contract.ErrForbidden, "not authorized")
+					return
+				}
+				_ = json.NewEncoder(w).Encode(contract.MCPAuthorizeResponse{Allowed: true, AllowedServers: allowed})
+				return
+			}
+			bind, ok := liveBindings[req.Server]
+			if !ok {
+				deny(http.StatusForbidden, contract.ErrForbidden, "not authorized")
+				return
+			}
+			if req.Binding != "" && req.Binding != bind {
+				deny(http.StatusConflict, contract.ErrStale, "stale binding")
+				return
+			}
+			_ = json.NewEncoder(w).Encode(contract.MCPAuthorizeResponse{Allowed: true, Binding: bind})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	comp := &compute.Server{Dir: t.TempDir()}
+	defer comp.CloseMCP()
+	cat := newMCPCatalog(ctx, comp, boxSock, nil)
+	cat.workspace = activeWorkspace
+	cat.authFn = client.MCPAuthorize
+	cat.retry = 20 * time.Millisecond
+	defer cat.Close()
+	wireBoxMCPHandlers(client, ctx, activeWorkspace, comp, cat)
+	// Start with ZERO room MCP add-ons!
+	if err := cat.Apply(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	go cat.Run(ctx)
+
+	waitScript := func(rel string) []byte {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			if data, ok := d.ScopeScript("box_ws_1", rel); ok {
+				return data
+			}
+			if time.Now().After(deadline) {
+				_, tree := d.ScopeServerTools("box_ws_1")
+				t.Fatalf("script %q never published; tree=%v", rel, tree)
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+
+	writeScript := func(name string, data []byte) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	runExec := func(sock, stdin, exe string, args ...string) (string, string, int) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, exe, args...)
+		cmd.Stdin = strings.NewReader(stdin)
+		cmd.Env = append(os.Environ(),
+			"PATH="+binDir+":"+os.Getenv("PATH"),
+			"DYNA_SOCKET="+sock,
+		)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		_ = cmd.Run()
+		code := -1
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+		}
+		return stdout.String(), stderr.String(), code
+	}
+
+	// 1. Even with zero room add-ons, /box/mcp publishes tools/web_search and dyna/tools/web_search.
+	// Wait for tools/web_search first so we read the published snapshot (not the initial pre-publish empty search script).
+	mergedTool := writeScript("mcp/tools/web_search", waitScript("tools/web_search"))
+	stableTool := writeScript("mcp/dyna/tools/web_search", waitScript("dyna/tools/web_search"))
+	searchBin := writeScript("mcp/search", waitScript("search"))
+
+	for _, args := range [][]string{{"web search"}, {"--tools", "web_search"}} {
+		stdout, stderr, code := runExec("", "", searchBin, args...)
+		if code != 0 || stdout != "tools/web_search\n" || stderr != "" {
+			t.Fatalf("/box/mcp/search %q: code=%d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+	}
+	if stdout, stderr, code := runExec("", "", searchBin, "--help"); code != 0 || stderr != "" || !strings.Contains(stdout, "dyna commands QUERY") {
+		t.Fatalf("/box/mcp/search --help: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	// 2. --help works locally without any socket.
+	stdout, stderr, code := runExec("/nonexistent/socket.sock", "", stableTool, "--help")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "--query string (required)") || !strings.Contains(stdout, "--limit integer") {
+		t.Fatalf("web_search --help: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	// 3. Real execution through both session call socket and writable workflow agent socket!
+	sessSock, err := client.sessionShell(filepath.Join(dir, "calls"), nil)(activeTurn, "call-ws-1", "call-ws-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sessSock.Close()
+	rwSock, err := client.agentSocket(ctx, filepath.Join(dir, "runs"), "ag_rw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roSock, err := client.agentSocket(ctx, filepath.Join(dir, "runs"), "ag_ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, tc := range map[string]struct {
+		sock string
+		tool string
+		args []string
+	}{
+		"session-stable-flags": {sessSock.Socket, stableTool, []string{"--query", "golang", "--limit", "3"}},
+		"agent-merged-flags":   {rwSock, mergedTool, []string{"--query=workflow", "--limit=2"}},
+	} {
+		stdout, stderr, code := runExec(tc.sock, "", tc.tool, tc.args...)
+		if code != 0 || stderr != "" {
+			t.Fatalf("%s: code=%d stdout=%q stderr=%q", name, code, stdout, stderr)
+		}
+		var resp contract.WebSearchResponse
+		if err := json.Unmarshal([]byte(stdout), &resp); err != nil || resp.Provider != contract.WebSearchBrave || len(resp.Results) != 1 || !strings.Contains(resp.Results[0].Snippet, `<outside source="web"`) {
+			t.Fatalf("%s unexpected response: %q err=%v", name, stdout, err)
+		}
+	}
+	// JSON argument, stdin JSON, --pretty, invalid flags (exit 2), and engine error propagation.
+	if stdout, stderr, code := runExec(sessSock.Socket, "", stableTool, "--pretty", `{"query":"json-arg"}`); code != 0 || stderr != "" || !strings.Contains(stdout, "\n  \"provider\": \"brave\"") {
+		t.Fatalf("pretty json arg: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if stdout, stderr, code := runExec(sessSock.Socket, `{"query":"stdin-arg"}`, stableTool); code != 0 || stderr != "" || !strings.Contains(stdout, `"Result for stdin-arg"`) {
+		t.Fatalf("stdin json: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	for _, bad := range [][]string{{"--limit=abc"}, {"--unknown=1"}} {
+		if stdout, stderr, code := runExec(sessSock.Socket, "", stableTool, bad...); code != 2 || stdout != "" || stderr == "" {
+			t.Fatalf("bad flags %q: code=%d stdout=%q stderr=%q, want exit 2", bad, code, stdout, stderr)
+		}
+	}
+	if stdout, stderr, code := runExec(sessSock.Socket, "", stableTool, `{"query":"   "}`); code != 1 || stdout != "" || !strings.Contains(stderr, "query is required") {
+		t.Fatalf("empty query error: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	// 4. dyna mcp search/show discover dyna/web_search for sessions and writable agents, while denying read-only agents.
+	for name, sock := range map[string]string{"session": sessSock.Socket, "rw-agent": rwSock} {
+		if stdout, stderr, code := runExec(sock, "", dynaBin, "mcp", "search", "web search"); code != 0 || stderr != "" || stdout != "tools/web_search\n" {
+			t.Fatalf("%s dyna mcp search: code=%d stdout=%q stderr=%q", name, code, stdout, stderr)
+		}
+		if stdout, stderr, code := runExec(sock, "", dynaBin, "mcp", "show"); code != 0 || stderr != "" || !strings.Contains(stdout, "dyna\t1 tools") {
+			t.Fatalf("%s dyna mcp show: code=%d stdout=%q stderr=%q", name, code, stdout, stderr)
+		}
+		if stdout, stderr, code := runExec(sock, "", dynaBin, "mcp", "show", "dyna", "web_search"); code != 0 || stderr != "" || !strings.Contains(stdout, "dyna/web_search") || !strings.Contains(stdout, `"query"`) {
+			t.Fatalf("%s dyna mcp show dyna web_search: code=%d stdout=%q stderr=%q", name, code, stdout, stderr)
+		}
+	}
+	if _, stderr, code := runExec(roSock, "", dynaBin, "mcp", "show", "dyna"); code == 0 || !strings.Contains(stderr, "read-only") {
+		t.Fatalf("ro agent should be denied dyna mcp show dyna: code=%d stderr=%q", code, stderr)
+	}
+
+	// 5. Collision handling: a room MCP server exposing `web_search` qualifies merged tools/ entries
+	// while keeping /box/mcp/dyna/tools/web_search stable and routing each tool to its own backend.
+	roomSrv := mcp.NewServer(&mcp.Implementation{Name: "brave", Version: "1.0"}, nil)
+	type roomSearchArgs struct {
+		Query string `json:"query"`
+	}
+	mcp.AddTool(roomSrv, &mcp.Tool{Name: "web_search", Description: "Room Brave web search"}, func(_ context.Context, _ *mcp.CallToolRequest, args roomSearchArgs) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "room-brave:" + args.Query}}}, nil, nil
+	})
+	tsRoom := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return roomSrv }, nil))
+	t.Cleanup(func() {
+		tsRoom.CloseClientConnections()
+		tsRoom.Close()
+	})
+	mu.Lock()
+	liveBindings["brave"] = "bind-brave-1"
+	mu.Unlock()
+	if err := cat.Apply(ctx, map[string]compute.MCPServer{
+		"brave": {URL: tsRoom.URL, Binding: "bind-brave-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	collidedDyna := writeScript("mcp2/tools/dyna:web_search", waitScript("tools/dyna:web_search"))
+	collidedRoom := writeScript("mcp2/tools/brave:web_search", waitScript("tools/brave:web_search"))
+	stableAfter := writeScript("mcp2/dyna/tools/web_search", waitScript("dyna/tools/web_search"))
+	searchAfter := writeScript("mcp2/search", waitScript("search"))
+
+	if stdout, stderr, code := runExec("", "", searchAfter, "--tools", "web_search"); code != 0 || stderr != "" || stdout != "tools/brave:web_search\ntools/dyna:web_search\n" {
+		t.Fatalf("collided search: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if stdout, stderr, code := runExec(sessSock.Socket, "", stableAfter, "--query", "stable"); code != 0 || stderr != "" || !strings.Contains(stdout, `"Result for stable"`) {
+		t.Fatalf("stable dyna/tools/web_search after collision: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if stdout, stderr, code := runExec(sessSock.Socket, "", collidedDyna, "--query", "qualified"); code != 0 || stderr != "" || !strings.Contains(stdout, `"Result for qualified"`) {
+		t.Fatalf("qualified tools/dyna:web_search: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if stdout, stderr, code := runExec(sessSock.Socket, "", collidedRoom, "--query", "room-hit"); code != 0 || stderr != "" || stdout != "room-brave:room-hit" {
+		t.Fatalf("qualified tools/brave:web_search: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }

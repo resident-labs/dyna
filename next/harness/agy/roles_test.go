@@ -91,7 +91,7 @@ func TestConcurrentWorkerScopes(t *testing.T) {
 			}
 			res := start(t, h, "same-turn", input(1, "task: role-check"))
 			gotPrompt := lastPrompt(t, logs[i])
-			if !strings.Contains(gotPrompt, h.cfg.ToolInstructions) || strings.Contains(gotPrompt, transportNote) || strings.Contains(string(logs[i].calls(t, "session/new")[0].Params), "systemPrompt") {
+			if !strings.Contains(gotPrompt, h.cfg.ToolInstructions) || strings.Contains(gotPrompt, transportNote) || strings.Contains(gotPrompt, "# Web search") || strings.Contains(gotPrompt, "search_web") || strings.Contains(string(logs[i].calls(t, "session/new")[0].Params), "systemPrompt") {
 				t.Fatal(gotPrompt)
 			}
 			var got report

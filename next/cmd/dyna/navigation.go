@@ -7,7 +7,7 @@ import (
 
 // navigationCommands are the CLI of the navigation tools: search, history and transcript (7.9).
 func navigationCommands(get func() *socketClient) []*cobra.Command {
-	search := &cobra.Command{Use: "search", Short: "Search posts, sessions and rooms across rooms; DMs only in your own room"}
+	search := &cobra.Command{Use: "search", Short: "Search Dyna posts, sessions and rooms across rooms (DMs only in your own room)"}
 	var req contract.SearchRequest
 	for _, kind := range []struct {
 		name   string

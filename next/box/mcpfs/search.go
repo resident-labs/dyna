@@ -16,7 +16,8 @@ import (
 
 const searchUsage = `Usage: search [--tools] [--resources] [--skills] [--] QUERY
 Search names and descriptions for a case-insensitive literal substring.
-Print matching paths relative to the mount root.`
+Print matching paths relative to the mount root.
+For Dyna CLI subcommands, run: dyna commands QUERY`
 
 // Embed only the merged view in comments, after exec. Help and search run
 // entirely in the box, with no engine call or resource reads.
