@@ -16,19 +16,91 @@ const win = (usedPercent: number, kind: UsageWindow["kind"] = "five_hour", model
 const use = (accountId: string, over: Partial<AccountUsage> = {}): AccountUsage => ({ accountId, provider: "claude", label: accountId, windows: null, active: true, cause: "", ...over });
 const item = (account: Account, usage?: AccountUsage): AccountItem => ({ account, provider: claude, providerName: claude.displayName, name: account.label, usage });
 
-test("a provider switch offers only its connected accounts, never a first activation or a second in-flight switch", () => {
-  const items = accountItems([acct("a"), acct("b"), acct("x", { provider: "openai" }), acct("old", { state: "sign_in_expired" }), acct("lost", { state: "unknown" })], [claude, chatgpt], []);
+test("a provider switch offers connected and unchecked accounts, never signed-out, failed, a first activation or an in-flight switch", () => {
+  const items = accountItems([
+    acct("a"), acct("b"), acct("x", { provider: "openai" }),
+    acct("old", { state: "sign_in_expired" }), acct("soon", { state: "sign_in_needed" }),
+    acct("bad", { state: "failed" }), acct("unchecked", { state: "unknown" }),
+  ], [claude, chatgpt], []);
   const current = { provider: claude.id, account: "a" };
   const active = providerSwitch({ ...current, state: "active" }, items, [claude]);
-  assert.deepEqual(active.choices, [{ id: "b", name: "b" }]);
+  assert.deepEqual(active.choices, [{ id: "b", name: "b" }, { id: "unchecked", name: "unchecked" }]);
+  assert.equal(active.hasOther, true);
+  assert.equal(active.unavailableReason, undefined);
   const held = providerSwitch({ ...current, state: "held" }, items, [claude]);
   assert.equal(held.initial.id, "a");
-  assert.deepEqual(held.choices.map(choice => choice.id), ["a", "b"]);
+  assert.deepEqual(held.choices.map(choice => choice.id), ["a", "b", "unchecked"]);
   assert.equal(providerSwitch({ ...current, state: "held", target: "b" }, items, [claude]).initial.id, "b");
   assert.deepEqual(providerSwitch({ provider: claude.id, state: "held" }, items, [claude]).choices, []);
   for (const state of ["draining", "switching"] as const) {
     assert.deepEqual(providerSwitch({ ...current, state, target: "b" }, items, [claude]).choices, []);
   }
+});
+
+test("providerSwitch reports hasOther and unavailableReason when all candidates are ineligible", () => {
+  const solo = providerSwitch({ provider: deepseek.id, state: "active", account: "d1" }, accountItems([acct("d1", { provider: "deepseek" })], [deepseek], []), [deepseek]);
+  assert.equal(solo.hasOther, false);
+  assert.equal(solo.unavailableReason, undefined);
+
+  // Unknown standby is eligible; unknown standby with a quota hold is excluded and blockedByQuota.
+  const unknownQuota = providerSwitch(
+    { provider: chatgpt.id, state: "active", account: "o1" },
+    accountItems([acct("o1", { provider: "openai" }), acct("o2", { provider: "openai", state: "unknown", pauseReason: "quota_reached" })], [chatgpt], []),
+    [chatgpt],
+  );
+  assert.deepEqual(unknownQuota.choices, []);
+  assert.equal(unknownQuota.hasOther, true);
+  assert.equal(unknownQuota.blockedByQuota, true);
+  assert.equal(unknownQuota.unavailableReason, "Clear a quota hold to switch");
+
+  // Current account being quota-held does not mask that the only other account needs sign-in.
+  const currentQuotaExpiredOther = providerSwitch(
+    { provider: chatgpt.id, state: "active", account: "o1" },
+    accountItems([acct("o1", { provider: "openai", pauseReason: "quota_reached" }), acct("o2", { provider: "openai", state: "sign_in_expired" })], [chatgpt], []),
+    [chatgpt],
+  );
+  assert.equal(currentQuotaExpiredOther.blockedByQuota, false);
+  assert.equal(currentQuotaExpiredOther.hasOther, true);
+  assert.equal(currentQuotaExpiredOther.unavailableReason, "Sign in to switch");
+
+  const signInNeeded = providerSwitch(
+    { provider: chatgpt.id, state: "active", account: "o1" },
+    accountItems([acct("o1", { provider: "openai" }), acct("o2", { provider: "openai", state: "sign_in_needed" })], [chatgpt], []),
+    [chatgpt],
+  );
+  assert.deepEqual(signInNeeded.choices, []);
+  assert.equal(signInNeeded.unavailableReason, "Sign in to switch");
+
+  const failedOther = providerSwitch(
+    { provider: chatgpt.id, state: "active", account: "o1" },
+    accountItems([acct("o1", { provider: "openai" }), acct("o2", { provider: "openai", state: "failed" })], [chatgpt], []),
+    [chatgpt],
+  );
+  assert.deepEqual(failedOther.choices, []);
+  assert.equal(failedOther.unavailableReason, "No other account ready");
+
+  // Held recovery preserves retry wording and allows unknown targets.
+  const heldUnknown = providerSwitch(
+    { provider: chatgpt.id, state: "held", account: "o1" },
+    accountItems([acct("o1", { provider: "openai", state: "unknown" })], [chatgpt], []),
+    [chatgpt],
+  );
+  assert.deepEqual(heldUnknown.choices, [{ id: "o1", name: "o1" }]);
+  assert.equal(heldUnknown.hasOther, false);
+
+  const heldExpired = providerSwitch(
+    { provider: chatgpt.id, state: "held", account: "o1" },
+    accountItems([acct("o1", { provider: "openai", state: "sign_in_expired" })], [chatgpt], []),
+    [chatgpt],
+  );
+  assert.equal(heldExpired.unavailableReason, "Sign in to retry");
+
+  const heldFailed = providerSwitch(
+    { provider: chatgpt.id, state: "held", account: "o1" },
+    accountItems([acct("o1", { provider: "openai", state: "failed" })], [chatgpt], []),
+    [chatgpt],
+  );
+  assert.equal(heldFailed.unavailableReason, "No connected account");
 });
 
 test("imported Vibe accounts have a name and switch within Vibe without a connect flow", () => {

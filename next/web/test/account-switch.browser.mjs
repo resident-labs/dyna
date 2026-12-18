@@ -224,7 +224,13 @@ try {
     await personal.getByText("Active").waitFor();
     await shot("quota");
     const clear = button("Clear quota hold");
-    assert.equal(await change.count(), 0);
+    assert.equal(await change.count(), 1);
+    assert.ok(await change.isDisabled());
+    assert.ok(await change.getAttribute("aria-describedby"));
+    assert.ok(await list.evaluate(el => el.scrollWidth === el.clientWidth));
+    const listWidth = await list.evaluate(el => el.clientWidth);
+    const reason = list.getByText("Clear a quota hold to switch");
+    assert.equal(await reason.isVisible(), listWidth > 480);
     assert.equal(await clear.count(), 1);
     fail = true;
     await clear.evaluate(button => { button.click(); button.click(); });
@@ -242,7 +248,18 @@ try {
     assert.deepEqual([...confirms, ...previews], previous);
     if (width <= 640) await button("Back to Accounts").click();
     await personal.getByText("Active").waitFor();
-    await change.waitFor();
+    await page.locator('button[aria-label="Switch ChatGPT account"]:enabled').waitFor();
+    // An unchecked ("unknown") standby account on ChatGPT can still be switched to.
+    accounts = [account("a", "Studio"), account("u", "Unchecked", "openai", "unknown")];
+    activations = [{ provider: "openai", state: "active", account: "a" }];
+    await page.reload();
+    await page.getByRole("option", { name: /Unchecked/ }).waitFor();
+    assert.ok(await change.isEnabled());
+    await change.click();
+    await dialog.getByText("1 session affected").waitFor();
+    assert.equal(await select.inputValue(), "u");
+    await button("Cancel").click();
+    previous.push({ account: "u" });
     // An imported CLI sign-in has no entry in Add and must not be presented as a key or a proxy account.
     accounts = [account("v1", "Studio", "vibe"), account("v2", "Personal", "vibe")];
     activations = [{ provider: "vibe", state: "active", account: "v1" }];

@@ -23,6 +23,7 @@
     bar: Snippet<[string, number | undefined, Snippet | undefined]>; phone: boolean; signedout: () => void;
     selected: string | undefined; onselect: (id: string, open: boolean) => void; onclose: () => void;
   } = $props();
+  const id = $props.id();
   let providers: AccountProviderInfo[] = $state.raw([]), accounts: Account[] | undefined = $state.raw(), rooms: RoomSummary[] = $state.raw([]), usage: AccountUsage[] = $state.raw([]);
   let failed = $state(false), busy = $state(false), loadedAt = $state(Date.now());
   // A failed change on the open account, in the page's words.
@@ -321,7 +322,15 @@
     <button type="button" class="btn" class:group-switch={inGroup} class:fill={held} disabled={!!pending} aria-haspopup="dialog"
       aria-label={held ? `Recover ${each.name}` : `Switch ${each.name} account`}
       onclick={() => { switchError = ""; review = each; }}>{held ? "Recover" : "Switch account"}</button>
-  {:else if held && !stale && !pending && (row.target || row.account)}<span>{each.blockedByQuota ? "Clear a quota hold to retry" : "No connected account"}</span>{/if}
+  {:else if held && !stale && !pending && (row.target || row.account)}<span>{each.unavailableReason ?? "No connected account"}</span>
+  {:else if inGroup && !stale && each.hasOther && each.unavailableReason && pending !== row.provider}
+    {@const reasonId = `${id}-switch-reason-${row.provider}`}
+    <span class="group-switch-blocked">
+      <span class="switch-reason" id={reasonId}>{each.unavailableReason}</span>
+      <button type="button" class="btn group-switch" disabled title={each.unavailableReason}
+        aria-label={`Switch ${each.name} account`} aria-describedby={reasonId}>Switch account</button>
+    </span>
+  {/if}
 {/snippet}
 
 {#snippet groupAction(id: string)}
@@ -519,6 +528,10 @@
 
 <style>
   .group-switch { height: 28px; padding: 0 10px; white-space: nowrap; }
+  .group-switch:disabled:hover { background: none; }
+  .group-switch-blocked { display: inline-flex; align-items: center; gap: 10px; min-width: 0; max-width: 100%; }
+  .switch-reason { min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @container settings-list (max-width: 480px) { .switch-reason { display: none; } }
   @media (hover: none) { .group-switch { height: 34px; } }
   .providers { display: grid; flex-basis: 100%; min-width: 0; max-height: 24dvh; overflow: auto; gap: 8px; }
   .provider-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
