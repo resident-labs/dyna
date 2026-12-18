@@ -318,7 +318,7 @@ func TestHandlerListsReadsAndStopsJobs(t *testing.T) {
 }
 
 // hostRig runs a command on a fake engine that answers when the test says.
-func hostRig(answer func(context.Context, Run, io.Writer) (int, *contract.Error)) *rig {
+func hostRig(answer func(context.Context, Run, io.Writer) (int, bool, *contract.Error)) *rig {
 	r := newRig("", syscall.SIGKILL)
 	r.server.cfg.Host = answer
 	return r
@@ -326,16 +326,19 @@ func hostRig(answer func(context.Context, Run, io.Writer) (int, *contract.Error)
 
 func TestHostCommandRunsThroughTheEngine(t *testing.T) {
 	var asked Run
-	r := hostRig(func(_ context.Context, run Run, out io.Writer) (int, *contract.Error) {
+	r := hostRig(func(_ context.Context, run Run, out io.Writer) (int, bool, *contract.Error) {
 		asked = run
 		_, _ = io.WriteString(out, "token=abc123def456\n")
-		return 3, nil
+		return 3, false, nil
 	})
 	r.server.cfg.start = func(string, string, string, io.Writer) (process, error) {
 		t.Fatal("a host command must not start in the box")
 		return nil, nil
 	}
-	_, body := call(t, r.server.Handler(), "/run", `{"command":"uptime","host":"h","cwd":"logs","timeout":60}`)
+	_, body := call(t, r.server.Handler(), "/run", `{"command":"uptime","host":"h","cwd":"logs","timeout":60,"description":"token=abc123def456","job":"forged","clientId":"forged"}`)
+	if asked.Job != "job_1" || len(asked.ClientID) != 32 || asked.Description != "token=[masked]" {
+		t.Fatalf("unexpected host job identity or description: %+v", asked)
+	}
 	if asked.Host != "h" || asked.Command != "uptime" || asked.Cwd != "logs" || asked.Timeout != 60 {
 		t.Fatalf("asked %+v", asked)
 	}
@@ -348,8 +351,8 @@ func TestHostCommandRunsThroughTheEngine(t *testing.T) {
 }
 
 func TestRefusedHostCommandLeavesNoJob(t *testing.T) {
-	r := hostRig(func(context.Context, Run, io.Writer) (int, *contract.Error) {
-		return 0, &contract.Error{Code: contract.ErrNoGrant, Message: "no matching host-exec grant"}
+	r := hostRig(func(context.Context, Run, io.Writer) (int, bool, *contract.Error) {
+		return 0, false, &contract.Error{Code: contract.ErrNoGrant, Message: "no matching host-exec grant"}
 	})
 	status, body := call(t, r.server.Handler(), "/run", `{"command":"uptime","host":"h"}`)
 	if status != http.StatusBadRequest || !strings.Contains(body, `"code":"no_grant"`) {
@@ -362,10 +365,10 @@ func TestRefusedHostCommandLeavesNoJob(t *testing.T) {
 
 func TestSlowHostCommandMovesToBackgroundAndReportsItsEnd(t *testing.T) {
 	release := make(chan struct{})
-	r := hostRig(func(_ context.Context, _ Run, out io.Writer) (int, *contract.Error) {
+	r := hostRig(func(_ context.Context, _ Run, out io.Writer) (int, bool, *contract.Error) {
 		<-release
 		_, _ = io.WriteString(out, "done\n")
-		return 0, nil
+		return 0, false, nil
 	})
 	finish := make(chan string, 1)
 	go func() {
@@ -387,17 +390,17 @@ func TestSlowHostCommandMovesToBackgroundAndReportsItsEnd(t *testing.T) {
 func stoppableHostRig(ignore bool) (*rig, chan string, chan string) {
 	started, stops := make(chan string, 4), make(chan string, 4)
 	asked := make(chan string, 4)
-	r := hostRig(func(ctx context.Context, run Run, out io.Writer) (int, *contract.Error) {
+	r := hostRig(func(ctx context.Context, run Run, out io.Writer) (int, bool, *contract.Error) {
 		started <- run.ClientID
 		for {
 			select {
 			case id := <-asked:
 				if id == run.ClientID {
 					_, _ = io.WriteString(out, "host run: stopped by its session\n")
-					return 143, nil
+					return 143, false, nil
 				}
 			case <-ctx.Done():
-				return 0, &contract.Error{Code: contract.ErrUnavailable, Message: ctx.Err().Error()}
+				return 0, false, &contract.Error{Code: contract.ErrUnavailable, Message: ctx.Err().Error()}
 			}
 		}
 	})
@@ -487,6 +490,92 @@ func TestClosingDetachesHostRuns(t *testing.T) {
 	}
 }
 
+func TestRestoreHostJobs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := contract.BoxHostJob{Job: "job_2", Host: "h", ClientID: "original", Command: "make", Description: "Build", Cwd: "repo", Timeout: 7200, Started: time.Now().Add(-14 * time.Minute)}
+		asked := make(chan Run, 2)
+		release := make(chan struct{})
+		r := hostRig(func(ctx context.Context, run Run, out io.Writer) (int, bool, *contract.Error) {
+			asked <- run
+			select {
+			case <-release:
+				_, _ = io.WriteString(out, "done\n")
+				return 3, false, nil
+			case <-ctx.Done():
+				return 0, false, &contract.Error{Code: contract.ErrUnavailable}
+			}
+		})
+		defer r.server.Close()
+		r.server.cfg.After = time.After
+		statuses := make(chan contract.ShellJobRunningRequest, 4)
+		r.server.cfg.Running = func(req contract.ShellJobRunningRequest) error { statuses <- req; return nil }
+		r.server.RestoreHostJobs([]contract.BoxHostJob{h})
+		duplicate := h
+		duplicate.ClientID = "other"
+		r.server.RestoreHostJobs([]contract.BoxHostJob{duplicate})
+		synctest.Wait()
+		if len(asked) != 1 {
+			t.Fatalf("rejoined %d times", len(asked))
+		}
+		if got := <-asked; got.ClientID != h.ClientID || got.Job != h.Job || got.Host != h.Host || got.Command != h.Command || got.Description != h.Description || got.Cwd != h.Cwd || got.Timeout != h.Timeout {
+			t.Fatalf("rejoined with %+v", got)
+		}
+		if jobs, hosts := r.server.Running(); len(jobs) != 1 || jobs[0] != h.Job || len(hosts) != 1 || hosts[0] != h.Job {
+			t.Fatalf("jobs=%v hosts=%v", jobs, hosts)
+		}
+		list, err := r.server.Job(JobCall{Action: "list"})
+		want := Listed{Job: h.Job, Host: h.Host, Status: "running", Command: h.Command, ElapsedSeconds: 14 * 60, TimeoutSeconds: h.Timeout}
+		if err != nil || len(list.(Jobs).Jobs) != 1 || list.(Jobs).Jobs[0] != want {
+			t.Fatalf("list: %+v, %v", list, err)
+		}
+		if view := r.server.View(false); len(view) != 1 || view[0].Job != h.Job || view[0].Started != h.Started || !view[0].Running || !view[0].Reset || view[0].Description != h.Description {
+			t.Fatalf("running view %+v", view)
+		}
+		// Advance the synthetic clock through the next marks, without replaying the one at five minutes.
+		for _, minutes := range []int{15, 30, 60} {
+			time.Sleep(time.Until(h.Started.Add(time.Duration(minutes) * time.Minute)))
+			synctest.Wait()
+			if len(statuses) != 1 {
+				t.Fatalf("%d statuses at %d minutes", len(statuses), minutes)
+			}
+			if got := <-statuses; got.Job != h.Job || got.RanMinutes != minutes || got.IdleMinutes != nil {
+				t.Fatalf("status at %d minutes: %+v", minutes, got)
+			}
+		}
+		close(release)
+		if report := <-r.reports; report.Job != h.Job || report.Silent || report.ExitCode != 3 || report.Tail != "done\n" {
+			t.Fatalf("report %+v", report)
+		}
+		if view := r.server.View(false); len(view) != 1 || view[0].Running || view[0].Text != "done\n" || view[0].ExitCode != 3 {
+			t.Fatalf("finished view %+v", view)
+		}
+		out, err := r.server.Job(JobCall{Action: "output", Job: h.Job})
+		if err != nil || out.(Result).Output != "done\n" || out.(Result).Status != "exit 3" {
+			t.Fatalf("output: %+v, %v", out, err)
+		}
+	})
+}
+
+func TestStopRestoredHostJob(t *testing.T) {
+	r, started, stops := stoppableHostRig(false)
+	defer r.server.Close()
+	h := contract.BoxHostJob{Job: "job_2", ClientID: "original", Host: "h", Command: "make", Started: time.Now()}
+	r.server.RestoreHostJobs([]contract.BoxHostJob{h})
+	if got := <-started; got != h.ClientID {
+		t.Fatalf("rejoined %q", got)
+	}
+	out, err := r.server.Job(JobCall{Action: "stop", Job: h.Job})
+	if err != nil || out.(Result).Status != "stopped" {
+		t.Fatalf("stop: %+v, %v", out, err)
+	}
+	if got := <-stops; got != h.ClientID {
+		t.Fatalf("stopped %q", got)
+	}
+	if report := <-r.reports; report.Job != h.Job || !report.Silent {
+		t.Fatalf("report %+v", report)
+	}
+}
+
 func TestClosingWaitsForAnExplicitHostStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, started, _ := stoppableHostRig(false)
@@ -536,9 +625,9 @@ func TestClosingWaitsForAnExplicitHostStop(t *testing.T) {
 
 func TestLateHostRefusalReachesTheJobOutput(t *testing.T) {
 	release := make(chan struct{})
-	r := hostRig(func(context.Context, Run, io.Writer) (int, *contract.Error) {
+	r := hostRig(func(context.Context, Run, io.Writer) (int, bool, *contract.Error) {
 		<-release
-		return 0, &contract.Error{Code: contract.ErrNoGrant, Message: "no grant"}
+		return 0, false, &contract.Error{Code: contract.ErrNoGrant, Message: "no grant"}
 	})
 	finish := make(chan struct{})
 	go func() {

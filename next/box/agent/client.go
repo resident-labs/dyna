@@ -213,14 +213,14 @@ func (c *Client) forward(ctx context.Context, method contract.Method, body []byt
 	return data, nil
 }
 
-// HostRun runs one command on a host and writes its output as the run ends. The engine answers only then, so the call stays
-// open as long as the command does. Ending ctx ends only the call; HostStop stops the command. A problem after the engine
-// took the command is the job's failure, not a refusal.
-func (c *Client) HostRun(ctx context.Context, r shell.Run, out io.Writer) (int, *contract.Error) {
-	req := contract.HostexecRunRequest{Host: r.Host, Command: r.Command, Cwd: r.Cwd, Timeout: contract.DurationMS(r.Timeout) * 1000, ClientID: r.ClientID}
+// HostRun starts or rejoins a host command by client ID and writes its output as the run ends.
+// Ending ctx ends only the call. HostStop stops the command. A problem after the engine took the
+// command is the job's failure, not a refusal. Notified means the session already got the result.
+func (c *Client) HostRun(ctx context.Context, r shell.Run, out io.Writer) (code int, notified bool, problem *contract.Error) {
+	req := contract.HostexecRunRequest{Job: r.Job, Description: r.Description, Host: r.Host, Command: r.Command, Cwd: r.Cwd, Timeout: contract.DurationMS(r.Timeout) * 1000, ClientID: r.ClientID}
 	body, err := json.Marshal(req)
 	if err != nil {
-		return 0, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()}
+		return 0, false, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()}
 	}
 	// The run is the engine's and goes on without this call. A call the engine did not answer with a result (the connection
 	// closed, the engine shutting down or away for a deploy) is asked again with the same client ID until it does.
@@ -228,16 +228,16 @@ func (c *Client) HostRun(ctx context.Context, r shell.Run, out io.Writer) (int, 
 	for delay := (backoff{}); answer.Operation.Result == nil; {
 		data, problem := c.forward(ctx, contract.MethodHostexecRun, body)
 		if problem != nil && problem.Code != contract.ErrUnavailable {
-			return 0, problem
+			return 0, false, problem
 		}
 		if problem == nil {
 			if err := json.Unmarshal(data, &answer); err != nil {
 				fmt.Fprintln(out, "host run: invalid answer from the engine:", err)
-				return 1, nil
+				return 1, false, nil
 			}
 		}
 		if answer.Operation.Result == nil && !delay.wait(ctx) {
-			return 0, &contract.Error{Code: contract.ErrUnavailable, Message: ctx.Err().Error()}
+			return 0, false, &contract.Error{Code: contract.ErrUnavailable, Message: ctx.Err().Error()}
 		}
 	}
 	result := answer.Operation.Result
@@ -260,13 +260,14 @@ func (c *Client) HostRun(ctx context.Context, r shell.Run, out io.Writer) (int, 
 			fmt.Fprintln(out, "host run: the files in $DYNA_OUT could not be copied back:", err)
 		}
 	}
+	code = result.ExitCode
 	if result.Error != "" {
 		fmt.Fprintln(out, "host run:", result.Error)
-		if result.ExitCode == 0 {
-			return 1, nil
+		if code == 0 {
+			code = 1
 		}
 	}
-	return result.ExitCode, nil
+	return code, answer.Notified, nil
 }
 
 // HostStop asks the engine to stop the host run that HostRun started with that client ID.
@@ -341,7 +342,7 @@ func (c *Client) callPinned(ctx context.Context, method contract.Method, body []
 }
 
 func (c *Client) Hello(ctx context.Context, workspace string) (contract.BoxHelloResponse, error) {
-	body, err := json.Marshal(contract.BoxHelloRequest{Workspace: workspace, Conversations: true, ComputeOnly: true, WaitForChannel: true, CanHandoff: true, LaunchGen: launchGen()})
+	body, err := json.Marshal(contract.BoxHelloRequest{Workspace: workspace, HostJobs: true, Conversations: true, ComputeOnly: true, WaitForChannel: true, CanHandoff: true, LaunchGen: launchGen()})
 	if err != nil {
 		return contract.BoxHelloResponse{}, err
 	}

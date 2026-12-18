@@ -67,9 +67,9 @@ func hostUnavailable(w http.ResponseWriter, _ *http.Request) {
 func TestHostRunAsksAgainWhenTheEngineGoesAwayAndGetsTheRunsResult(t *testing.T) {
 	c, ids := hostEngine(t, hostDrop, hostUnavailable, hostAnswer(&contract.OpResult{ExitCode: 3, Output: "built\n"}))
 	var out bytes.Buffer
-	code, problem := c.HostRun(context.Background(), shell.Run{Host: "h", Command: "make", ClientID: "run-1"}, &out)
-	if problem != nil || code != 3 || out.String() != "built\n" {
-		t.Fatalf("code %d, problem %+v, output %q", code, problem, out.String())
+	code, notified, problem := c.HostRun(context.Background(), shell.Run{Host: "h", Command: "make", ClientID: "run-1"}, &out)
+	if problem != nil || notified || code != 3 || out.String() != "built\n" {
+		t.Fatalf("code %d, notified %t, problem %+v, output %q", code, notified, problem, out.String())
 	}
 	if got := ids(); len(got) != 3 || got[0] != "run-1" || got[1] != "run-1" || got[2] != "run-1" {
 		t.Fatalf("client IDs %v", got)
@@ -80,9 +80,9 @@ func TestHostRunAsksAgainWhenTheEngineGoesAwayAndGetsTheRunsResult(t *testing.T)
 func TestHostRunAsksAgainWhenTheAnswerHasNoResult(t *testing.T) {
 	c, ids := hostEngine(t, hostAnswer(nil), hostAnswer(&contract.OpResult{Output: "ok\n"}))
 	var out bytes.Buffer
-	code, problem := c.HostRun(context.Background(), shell.Run{Host: "h", Command: "true", ClientID: "run-2"}, &out)
-	if problem != nil || code != 0 || out.String() != "ok\n" || len(ids()) != 2 {
-		t.Fatalf("code %d, problem %+v, output %q, calls %d", code, problem, out.String(), len(ids()))
+	code, notified, problem := c.HostRun(context.Background(), shell.Run{Host: "h", Command: "true", ClientID: "run-2"}, &out)
+	if problem != nil || notified || code != 0 || out.String() != "ok\n" || len(ids()) != 2 {
+		t.Fatalf("code %d, notified %t, problem %+v, output %q, calls %d", code, notified, problem, out.String(), len(ids()))
 	}
 }
 
@@ -93,7 +93,7 @@ func TestHostRunDoesNotAskAgainAfterARefusalOrAStop(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":"no_grant","message":"no matching host-exec grant"}`))
 	}
 	c, ids := hostEngine(t, refuse)
-	_, problem := c.HostRun(context.Background(), shell.Run{Host: "h", Command: "true", ClientID: "run-3"}, &bytes.Buffer{})
+	_, _, problem := c.HostRun(context.Background(), shell.Run{Host: "h", Command: "true", ClientID: "run-3"}, &bytes.Buffer{})
 	if problem == nil || problem.Code != contract.ErrNoGrant || len(ids()) != 1 {
 		t.Fatalf("problem %+v, calls %d", problem, len(ids()))
 	}
@@ -104,7 +104,7 @@ func TestHostRunDoesNotAskAgainAfterARefusalOrAStop(t *testing.T) {
 		}
 		cancel()
 	}()
-	_, problem = c.HostRun(ctx, shell.Run{Host: "h", Command: "true", ClientID: "run-4"}, &bytes.Buffer{})
+	_, _, problem = c.HostRun(ctx, shell.Run{Host: "h", Command: "true", ClientID: "run-4"}, &bytes.Buffer{})
 	if problem == nil || !strings.Contains(problem.Message, "canceled") {
 		t.Fatalf("problem %+v", problem)
 	}
