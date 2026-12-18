@@ -87,3 +87,42 @@ func TestSessionPromptsDocumentPostMentionFlagForAllRolesAndHarnesses(t *testing
 		}
 	}
 }
+
+func TestTeammatePrinciplesAppearInCoreAgentAndAllSessions(t *testing.T) {
+	principles := []string{
+		"# Working with teammates",
+		"**Share your approach early.**",
+		"**Check a teammate's claim a different way.**",
+		"**Don't agree blindly.**",
+	}
+	check := func(t *testing.T, label, text string) {
+		t.Helper()
+		userIdx := strings.Index(text, "# Working with the user")
+		teammatesIdx := strings.Index(text, "# Working with teammates")
+		taskIdx := strings.Index(text, "# Completing the task")
+		if userIdx < 0 || teammatesIdx <= userIdx || taskIdx <= teammatesIdx {
+			t.Fatalf("%s: expected # Working with teammates between # Working with the user and # Completing the task (got %d, %d, %d)", label, userIdx, teammatesIdx, taskIdx)
+		}
+		for _, want := range principles {
+			if !strings.Contains(text, want) {
+				t.Fatalf("%s missing %q", label, want)
+			}
+		}
+	}
+
+	check(t, "CoreAgent", CoreAgent)
+	for _, role := range []Role{Root, Lead, Worker} {
+		for _, harness := range []contract.Harness{contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe} {
+			text := Session(Vars{
+				Role:    role,
+				Name:    string(role),
+				ID:      "ses_1",
+				Room:    "dyna",
+				RoomID:  "room_1",
+				Parent:  "root",
+				Harness: harness,
+			})
+			check(t, string(role)+"/"+string(harness), text)
+		}
+	}
+}
