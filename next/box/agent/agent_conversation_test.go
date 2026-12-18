@@ -247,6 +247,44 @@ func (s unsettledAgent) Start(context.Context, contract.TurnID, []contract.TurnI
 func (s unsettledAgent) SessionFile() string { return s.file }
 func (s unsettledAgent) Close() error        { return s.closeErr }
 
+func TestAgentFinalTranscriptSyncWaitsForRestart(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "native.jsonl")
+	if err := os.WriteFile(file, []byte("answer\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		client := newClient(&http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+			body := "{}"
+			switch req.URL.Path {
+			case "/v1/agent.started":
+			case "/v1/transcript.append":
+				// The worker has finished, but its final bytes cannot reach
+				// the engine until after the five-second native abort window.
+				if time.Since(start) < 6*time.Second {
+					return nil, io.ErrUnexpectedEOF
+				}
+				body = `{"ackedOffset":7}`
+			default:
+				t.Errorf("unexpected request %s", req.URL.Path)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})})
+		go client.Run(ctx)
+		transcript := NewTranscript(client, dir)
+		run := agentRunning{turn: contract.AgentTurn{ID: "attempt", Conversation: &contract.ConversationStart{Generation: "one"}}}
+		_, ended, err := run.serveBound(ctx, client, workerHello(), transcript, "", func(context.Context, contract.AgentTurn, string, string, *jsonschema.Schema, func()) (agentSession, error) {
+			return unsettledAgent{file: file}, nil
+		})
+		if err != nil || !transcript.agentFileSettled(file) || ended.Outcome != contract.TurnCompleted || ended.Final != "answer" {
+			t.Fatalf("final sync after %v: result=%+v err=%v", time.Since(start), ended, err)
+		}
+	})
+}
+
 func TestWorkflowWorkerRefusesAnUnsettledResult(t *testing.T) {
 	for _, reason := range []string{"close", "missing file", "unacknowledged tail", "missing resume", "wrong file"} {
 		t.Run(reason, func(t *testing.T) {

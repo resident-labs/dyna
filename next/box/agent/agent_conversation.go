@@ -231,7 +231,7 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, hello c
 		return "", nil, errors.New("agent did not settle after abort")
 	}
 	// Deliver the last bytes before the terminal result can retire the worker.
-	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentSettle)
+	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), socketWait)
 	defer cancel()
 	if err := t.Sync(syncCtx, file); err != nil {
 		return "", nil, err
