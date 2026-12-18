@@ -547,7 +547,7 @@ The upgrade preflight checks the host directory and disk without creating files.
 - For Antigravity, a failed turn with a reset must also have an exhausted Gemini five-hour or weekly window with a future reset in `agy usage --json`. The next account must show Gemini headroom.
 - For Vibe, the isolated worker requires ACP `-31001` with `reason: usage_limit` and a future `resetAt` from the account budget. A rate limit or billing refusal without that reset does not qualify.
 
-Antigravity usage can lag a refusal. With an eligible alternative, the engine checks both accounts as needed on the first scan and again after 10, 30, 60 and 120 seconds if still waiting. It skips missed checks. Dashboard readings normally last five minutes. Only a fresh reading at least five minutes after the latest refusal can release a hold early on Gemini headroom. With no alternative the engine makes no usage calls for a switch.
+Antigravity usage can lag a refusal. With an eligible alternative, the engine checks both accounts as needed on the first scan and again after 10, 30, 60, 120 and 300 seconds if still waiting. It skips missed checks. The scan never releases a model hold on primary Gemini headroom alone. Dashboard readings normally last five minutes. A fresh dashboard reading with headroom at least five minutes after the latest refusal can still release a hold early. With no alternative the engine makes no usage calls for a switch.
 
 Antigravity and Vibe give automatic recovery two minutes before sending the original room one quota notice if the hold persists. A notice does not mean a session failed permanently. Waiting sessions retry automatically after a switch or reset. A deliberate profile change still redirects the retry.
 

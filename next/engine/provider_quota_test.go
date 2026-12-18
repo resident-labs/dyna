@@ -465,7 +465,7 @@ func TestAgyQuotaPendingNoticeAndBoundedChecks(t *testing.T) {
 				sqlExec(t, r.st, "INSERT INTO agy_limits(account,until) VALUES('agy_other',?)", now.Add(time.Hour).UnixMilli())
 			}
 			first := failACPQuota(t, r, contract.HarnessAgy)
-			for sec := 0; sec <= 360; sec += 10 {
+			for sec := 0; sec <= 910; sec += 10 {
 				*now = start.Add(time.Duration(sec) * time.Second)
 				if err := r.actions.checkQuota(r.ctx); err != nil {
 					t.Fatal(err)
@@ -483,9 +483,12 @@ func TestAgyQuotaPendingNoticeAndBoundedChecks(t *testing.T) {
 				if r.runtimes.names[first.Provider] != first {
 					t.Fatal("switched without an eligible pair")
 				}
-				remaining := rows(t, r.st, "SELECT count(*) FROM agy_limits WHERE account=?", id)
-				if (remaining == 0) != (sec >= 300 && state == "model-only") {
-					t.Fatal("wrong recovery at", sec)
+				if err := r.st.WakeModelRetries(r.ctx, *now); err != nil {
+					t.Fatal(err)
+				}
+				if rows(t, r.st, "SELECT count(*) FROM agy_limits WHERE account=?", id) != 1 || rows(t, r.st, `SELECT count(*) FROM model_retry_inputs m JOIN deliveries d ON d.seq=m.seq AND d.to_id=m.session
+ WHERE m.session='s1' AND m.due=? AND d.state='pending' AND d.wake=0`, start.Add(time.Hour).UnixMilli()) != 1 {
+					t.Fatalf("released the failed input before its reset at +%ds", sec)
 				}
 			}
 			want := "source\n"
@@ -495,10 +498,24 @@ func TestAgyQuotaPendingNoticeAndBoundedChecks(t *testing.T) {
 			if state == "no alternative" {
 				want = ""
 			}
-			if got := file(binary + ".reads"); got != strings.Repeat(want, 6) {
+			if got := file(binary + ".reads"); got != strings.Repeat(want, 8) {
 				t.Fatalf("unexpected probes: %q", got)
 			}
 		})
+	}
+}
+
+func TestAgyQuotaLateExhaustionAtFiveMinutes(t *testing.T) {
+	r, _, binary, now := agyQuotaRig(t)
+	first := failACPQuota(t, r, contract.HarnessAgy)
+	*now = now.Add(2 * time.Minute)
+	if err := r.actions.checkQuota(r.ctx); err != nil || r.runtimes.names[first.Provider] != first {
+		t.Fatal("switched on primary headroom", err)
+	}
+	writeFile(t, binary+".source.spent", "")
+	*now = now.Add(3 * time.Minute)
+	if err := r.actions.checkQuota(r.ctx); err != nil || r.runtimes.names[first.Provider].Account != "agy_other" {
+		t.Fatal("missed the late primary exhaustion", err)
 	}
 }
 
@@ -558,7 +575,11 @@ func TestAgyQuotaNoAlternativeDashboardRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	failACPQuota(t, r, contract.HarnessAgy)
+	writeFile(t, binary+".source.spent", "")
 	r.actions.AgyQuotas(r.ctx)
+	if err := os.Remove(binary + ".source.spent"); err != nil {
+		t.Fatal(err)
+	}
 	*now = now.Add(5*time.Minute - time.Second)
 	r.actions.AgyQuotas(r.ctx)
 	if file(binary+".reads") != "source\n" || rows(t, r.st, "SELECT count(*) FROM agy_limits WHERE account=?", id) != 1 {

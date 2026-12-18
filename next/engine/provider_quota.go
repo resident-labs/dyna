@@ -119,9 +119,6 @@ func (a *AccountActions) transferQuota(ctx context.Context, current private.Acti
 			return err
 		}
 		if candidate.ID == "" {
-			if reason == "" {
-				return nil
-			}
 			return a.pendingQuota(ctx, current, limit, checked, reason)
 		}
 		var problem *contract.Error
@@ -225,24 +222,18 @@ func (a *AccountActions) acpQuotaTarget(ctx context.Context, current private.Act
 	// First check, then bounded rechecks as usage catches up. Skip missed
 	// intervals. After that the normal five-minute cache applies again.
 	since := limit.DeniedAt
-	for _, after := range []time.Duration{10 * time.Second, 30 * time.Second, time.Minute, fastQuotaWindow} {
+	for _, after := range []time.Duration{10 * time.Second, 30 * time.Second, time.Minute, fastQuotaWindow, 5 * time.Minute} {
 		if now.Sub(limit.DeniedAt) >= after {
 			since = limit.DeniedAt.Add(after)
 		}
 	}
-	canRecover := !now.Before(limit.LastDenial.Add(agyRecoveryGrace))
-	if canRecover {
-		since = limit.LastDenial.Add(agyRecoveryGrace)
-	}
 	spent, available := a.geminiQuota(ctx, current.Account, since)
 	if !spent {
-		if !available {
-			return contract.Account{}, "source usage unavailable or inconclusive", nil
-		}
-		if !canRecover {
+		// Primary headroom alone says nothing about a model-specific reset.
+		if available {
 			return contract.Account{}, "source Gemini meter shows headroom", nil
 		}
-		return contract.Account{}, "", a.service.store.RecoverAgyLimit(ctx, current.Account, limit, a.service.now())
+		return contract.Account{}, "source usage unavailable or inconclusive", nil
 	}
 
 	reason := "alternative Gemini quota exhausted"
