@@ -37,13 +37,21 @@ func (b *Boxes) StartStatus(id contract.BoxID) *contract.BoxStartStatus {
 	return &s
 }
 
-func (b *Boxes) startStep(ctx context.Context, spec lifecycle.BoxSpec, step contract.StartStep, work func(context.Context) error) error {
+func (b *Boxes) SetStartStep(id contract.BoxID, host contract.HostName, step contract.StartStep) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if step == "" {
+		delete(b.starts, id)
+		return
+	}
 	if b.starts == nil {
 		b.starts = make(map[contract.BoxID]contract.BoxStartStatus)
 	}
-	b.starts[spec.Box] = contract.BoxStartStatus{Host: spec.Host, Step: step, StartedAt: time.Now()}
-	b.mu.Unlock()
+	b.starts[id] = contract.BoxStartStatus{Host: host, Step: step, StartedAt: time.Now()}
+}
+
+func (b *Boxes) startStep(ctx context.Context, spec lifecycle.BoxSpec, step contract.StartStep, work func(context.Context) error) error {
+	b.SetStartStep(spec.Box, spec.Host, step)
 	budget := box.StartStepBudget
 	if step == contract.StartImage || step == contract.StartInstructions {
 		budget = box.StartPreparationBudget

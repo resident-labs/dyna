@@ -2,6 +2,7 @@ import type { BoxStartStatus, StartStep } from "./contract.gen.ts";
 import { onHost } from "./hosts.ts";
 
 const steps: Record<StartStep, string> = {
+  repository: "preparing repository",
   instructions: "syncing instructions", binary: "updating Dyna on host", build_cache: "starting compiler cache",
   shared: "mounting shared folder", image: "preparing image", slice: "setting resource limits", forward: "forwarding socket",
   stack: "creating compose stack", container_create: "creating container", sidecars: "starting sidecars", container_start: "starting container", session_start: "loading conversation",

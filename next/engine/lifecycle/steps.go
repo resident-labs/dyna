@@ -123,7 +123,14 @@ func (r *Reconciler) step(ctx context.Context, row store.LifecycleBox) error {
 		var sources []contract.BoxRepo
 		if workErr == nil && repos != nil {
 			phase = contract.CreatePhaseRepository
+			progress, ok := r.boxes.(StartReporter)
+			if ok {
+				progress.SetStartStep(b.ID, b.Host, contract.StartRepository)
+			}
 			sources, workErr = repos.Get(createCtx, b.Session, b.Host, true)
+			if ok {
+				progress.SetStartStep(b.ID, b.Host, "")
+			}
 			steps.Done("repositories")
 		}
 		if workErr == nil {
