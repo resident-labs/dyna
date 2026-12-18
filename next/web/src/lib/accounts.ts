@@ -182,6 +182,10 @@ export function pasteFailure(flow: ConnectFlow, error: unknown): { text: string;
 // A status poll that failed to arrive: the Antigravity flow cannot be told to retry, as the sign-in may already have ended.
 export const pollFailure = (flow: ConnectFlow) => flow === "code" ? loginUnfinished : "Could not reach the service. Try again.";
 
+// Match engine/session_account.go (signedIn) and engine/provider_switch.go (pigPreflight quota_reached):
+// unchecked accounts ("unknown") stay eligible targets until a probe marks them signed out or failed.
+const signedInAccount = (account: Account) => account.state === "connected" || account.state === "unknown";
+
 // Only an existing provider activation gets a switch. A held provider may have an interrupted target, a previous
 // account, or neither (reserved for a first activation). Prefer the interrupted target when retrying.
 export function providerSwitch(row: ProviderActivation, items: AccountItem[], providers: AccountProviderInfo[]) {
@@ -190,11 +194,17 @@ export function providerSwitch(row: ProviderActivation, items: AccountItem[], pr
   const label = (id?: string) => members.find(each => each.account.id === id)?.name ?? id;
   const retry = row.target || row.account;
   const canSwitch = row.state === "held" ? !!retry : row.state === "active" && !!row.account;
-  const choices = members.filter(({ account }) => canSwitch && account.state === "connected" && !quotaHeld(account) && (row.state === "held" || account.id !== row.account))
+  const candidates = canSwitch ? members.filter(({ account }) => row.state === "held" || account.id !== row.account) : [];
+  const choices = candidates.filter(({ account }) => signedInAccount(account) && !quotaHeld(account))
     .map(({ account, name }) => ({ id: account.id, name: members.some(other => other.account.id !== account.id && other.name === name) ? `${name} (${account.id})` : name }));
   const initial = choices.find(choice => choice.id === retry) ?? choices.find(choice => choice.id === row.account) ?? choices[0];
-  const blockedByQuota = members.some(({ account }) => account.state === "connected" && quotaHeld(account));
-  return { row, name, choices, initial, blockedByQuota, current: label(row.account), target: label(row.target) };
+  const blockedByQuota = candidates.some(({ account }) => signedInAccount(account) && quotaHeld(account));
+  const hasOther = row.state === "active" && candidates.length > 0;
+  const unavailableReason = !canSwitch || choices.length > 0 || candidates.length === 0 ? undefined
+    : blockedByQuota ? (row.state === "held" ? "Clear a quota hold to retry" : "Clear a quota hold to switch")
+    : candidates.some(({ account }) => needsSignIn(account)) ? (row.state === "held" ? "Sign in to retry" : "Sign in to switch")
+    : row.state === "held" ? "No connected account" : "No other account ready";
+  return { row, name, choices, initial, blockedByQuota, hasOther, unavailableReason, current: label(row.account), target: label(row.target) };
 }
 export type ProviderSwitch = ReturnType<typeof providerSwitch>;
 

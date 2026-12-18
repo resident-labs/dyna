@@ -11,13 +11,14 @@
     onconfirm: (account: string, preview: AccountsActivateResponse) => Promise<void>;
   } = $props();
   let selected = $state("");
-  let account = $derived(selected || review.initial.id);
+  let account = $derived(selected || review.initial?.id || "");
   let retry = $derived(review.row.state === "held" && account === (review.row.target || review.row.account));
   let preview: AccountsActivateResponse | undefined = $state.raw(), checking = $state(false);
   let sessions = $derived(preview?.sessions ?? []);
   let waiting = $derived(sessions.filter(session => activationWarning(session)));
   $effect(() => {
     const id = account;
+    if (!id) return;
     let live = true;
     preview = undefined;
     void call("accounts.activate", { account: id }).then(result => {
