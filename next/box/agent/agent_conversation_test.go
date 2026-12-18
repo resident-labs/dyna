@@ -436,15 +436,177 @@ func TestAgentReportRetriesOnlyTransportFailure(t *testing.T) {
 				return nil, io.ErrUnexpectedEOF
 			})
 			client := newClient(&http.Client{Transport: links})
-			file, replaced, err := client.reportAgent(ctx, "session", contract.AgentEndedRequest{ID: "attempt", Final: "answer", Outcome: contract.TurnCompleted})
+			replaced, err := client.reportAgent(ctx, contract.AgentEndedRequest{ID: "attempt", Final: "answer", Outcome: contract.TurnCompleted})
 			if refused {
 				var api apiError
 				if calls != 1 || !errors.As(err, &api) || replaced != nil {
 					t.Fatalf("refused: calls=%d error=%v", calls, err)
 				}
-			} else if calls != 2 || err != nil || file != "session" || replaced != next {
-				t.Fatalf("calls=%d file=%s wrong link=%t error=%v", calls, file, replaced != next, err)
+			} else if calls != 2 || err != nil || replaced != next {
+				t.Fatalf("calls=%d wrong link=%t error=%v", calls, replaced != next, err)
 			}
 		})
+	}
+}
+
+func TestAgentReportWakesOnReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		links := &workflowLinks{replaced: make(chan struct{}), link: transportFunc(func(*http.Request) (*http.Response, error) {
+			return nil, io.ErrUnexpectedEOF
+		})}
+		next := make(chan struct{})
+		start := time.Now()
+		time.AfterFunc(4*time.Second, func() {
+			links.mu.Lock()
+			defer links.mu.Unlock()
+			close(links.replaced)
+			links.replaced = next
+			links.link = transportFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			})
+		})
+		client := newClient(&http.Client{Transport: links})
+		got, err := client.reportAgent(ctx, contract.AgentEndedRequest{ID: "A", Outcome: contract.TurnCompleted})
+		if err != nil || got != next || time.Since(start) != 4*time.Second {
+			t.Fatalf("report after %v, replacement=%t: %v", time.Since(start), got == next, err)
+		}
+	})
+}
+
+func TestAgentSuccessorAfterLostTerminalACK(t *testing.T) {
+	for _, mode := range []string{"retry in flight", "stale retry first", "late ack"} {
+		t.Run(mode, func(t *testing.T) {
+			home := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				hello := workerHello()
+				hello.Agent = true
+				var opened []contract.AgentID
+				committed := make(chan struct{})
+				swapped := make(chan struct{})
+				settled := make(chan struct{})
+				transport := func(id contract.AgentID) transportFunc {
+					return func(req *http.Request) (*http.Response, error) {
+						var body any = struct{}{}
+						switch req.URL.Path {
+						case "/v1/box/channel":
+							select {
+							case <-committed:
+								if id == "A" {
+									return nil, io.ErrUnexpectedEOF
+								}
+							default:
+							}
+							body = contract.BoxMessage{Body: contract.AgentTurn{ID: id, Persist: true, Tools: contract.AgentReadOnlyTools, Profile: contract.WorkflowProfile{Model: hello.Model}, Conversation: &contract.ConversationStart{Generation: hello.Generation}}}
+						case "/v1/agent.started":
+						case "/v1/transcript.append":
+							body = contract.TranscriptAppendResponse{AckedOffset: 1}
+						case "/v1/agent.ended":
+							var ended contract.AgentEndedRequest
+							if err := json.NewDecoder(req.Body).Decode(&ended); err != nil {
+								t.Error(err)
+							}
+							if id == "A" {
+								select {
+								case <-committed:
+								default:
+									close(committed)
+								}
+								if mode == "late ack" {
+									<-swapped
+									return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+								}
+								return nil, io.ErrUnexpectedEOF
+							}
+							if ended.ID == "A" {
+								if mode == "stale retry first" {
+									return &http.Response{StatusCode: http.StatusConflict, Body: http.NoBody}, nil
+								}
+								<-req.Context().Done()
+								return nil, req.Context().Err()
+							}
+							if ended.ID != "B" || ended.Fresh || ended.Outcome != contract.TurnCompleted {
+								t.Errorf("wrong successor result: %+v", ended)
+							}
+							close(settled)
+						default:
+							t.Errorf("unexpected call %s", req.URL.Path)
+						}
+						data, _ := json.Marshal(body)
+						return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
+					}
+				}
+				links := &workflowLinks{link: transport("A"), replaced: make(chan struct{})}
+				client := newClient(&http.Client{Transport: links})
+				go client.Run(ctx)
+				done := make(chan error, 1)
+				go func() {
+					done <- serveAgentTurns(ctx, client, hello, home, func(_ context.Context, turn contract.AgentTurn, dir, resume string, _ *jsonschema.Schema, _ func()) (agentSession, error) {
+						opened = append(opened, turn.ID)
+						file := filepath.Join(dir, "native.jsonl")
+						if turn.ID == "A" {
+							if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
+								return nil, err
+							}
+						} else if resume != file {
+							t.Errorf("lost settled file: %q", resume)
+						}
+						return unsettledAgent{file: file}, nil
+					})
+				}()
+				select {
+				case <-committed:
+				case err := <-done:
+					t.Fatalf("failed before A settled: %v", err)
+				}
+				time.Sleep(6 * time.Second) // longer than the abort and sync budget
+				links.mu.Lock()
+				close(links.replaced)
+				links.link, links.replaced = transport("B"), make(chan struct{})
+				links.mu.Unlock()
+				close(swapped)
+				select {
+				case <-settled:
+				case err := <-done:
+					t.Fatalf("worker exited before B settled: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				synctest.Wait()
+				cancel()
+				if err := <-done; err != nil || !slices.Equal(opened, []contract.AgentID{"A", "B"}) {
+					t.Fatalf("opened=%v err=%v", opened, err)
+				}
+			})
+		})
+	}
+}
+
+func TestAgentRejectsSuccessorDuringExecution(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	hello := workerHello()
+	var messages bytes.Buffer
+	for _, id := range []contract.AgentID{"A", "B"} {
+		turn := contract.AgentTurn{ID: id, Persist: true, Tools: contract.AgentReadOnlyTools, Profile: contract.WorkflowProfile{Model: hello.Model}, Conversation: &contract.ConversationStart{Generation: hello.Generation}}
+		if err := json.NewEncoder(&messages).Encode(contract.BoxMessage{Body: turn}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := newClient(&http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(&messages)}, nil
+	})})
+	err := serveAgentTurns(ctx, client, hello, t.TempDir(), func(ctx context.Context, turn contract.AgentTurn, _, _ string, _ *jsonschema.Schema, _ func()) (agentSession, error) {
+		if turn.ID != "A" {
+			t.Errorf("overlapping turn %s", turn.ID)
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	if err == nil || ctx.Err() != nil {
+		t.Fatalf("overlap: %v (ctx %v)", err, ctx.Err())
 	}
 }

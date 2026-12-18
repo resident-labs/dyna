@@ -170,7 +170,7 @@ func TestAgentDispatchSurvivesEngineRestart(t *testing.T) {
 }
 
 func TestAgentRestartRecovery(t *testing.T) {
-	for _, phase := range []string{"bound", "claimed", "lost", "dead-after-start", "held", "settled", "legacy", "legacy-running"} {
+	for _, phase := range []string{"bound", "claimed", "claimed-stop", "lost", "dead-after-start", "held", "settled", "legacy", "legacy-running"} {
 		t.Run(phase, func(t *testing.T) {
 			r, activation, turn := agyAgentRig(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -203,6 +203,24 @@ func TestAgentRestartRecovery(t *testing.T) {
 				}
 				if _, p := r.s.AgentDispatch(ctx, r.owner, req); p == nil || p.Code != contract.ErrConflict || host.resume.Load() != 0 || host.fresh.Load() != 0 {
 					t.Fatalf("accepted interrupted attempt: %v", p)
+				}
+				return
+			case "claimed-stop":
+				attempt, err := r.st.AgentAttempt(ctx, r.child, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				relay, _, p := r.s.relays.join(ctx, ctx, r.child, turn.ID, attempt)
+				if p != nil {
+					t.Fatal(p)
+				}
+				defer relay.cancel()
+				r.joinAgentCompute(ctx, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnStopped, Abandoned: true}, "ws")
+				if got := <-relay.ended; !got.Abandoned {
+					t.Fatal("assumed an inherited worker never saw this turn")
+				}
+				if _, err := r.st.AgentConversation(ctx, r.child, turn.Key()); !errors.Is(err, store.ErrNotFound) {
+					t.Fatalf("still bound: %v", err)
 				}
 				return
 			case "settled":
@@ -418,5 +436,68 @@ func TestOrphanedAgentSettlesAfterComputeLost(t *testing.T) {
 	}
 	if _, err := r.st.AgentConversation(ctx, r.child, turn.Key()); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("still bound: %v", err)
+	}
+}
+
+func TestAgentRestartQueuesNextTurnOnClaimedGeneration(t *testing.T) {
+	r, run := capacityRig(t, "")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	session, err := r.st.Session(ctx, r.child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := func(key string) (contract.AgentDispatchRequest, store.Conversation) {
+		t.Helper()
+		req := contract.AgentDispatchRequest{Workspace: "compute", Turn: capacityTurn(r, run, key)}
+		bound, p := r.s.admitAgent(ctx, session, req, key)
+		if p != nil {
+			t.Fatal(p)
+		}
+		return req, bound
+	}
+	first, a := bind("first")
+	if _, err := r.st.ClaimWorker(ctx, r.s.runtimeTarget(session, first.Turn.Key(), a).binding, a.Turn); err != nil {
+		t.Fatal(err)
+	}
+	r.joinAgentCompute(ctx, contract.AgentEndedRequest{ID: first.Turn.ID, Outcome: contract.TurnCompleted}, "compute")
+	r.nodeEnd(run, "first", contract.Workflow2NodeDone, `"ok"`)
+	second, b := bind("second")
+	if a.Generation != b.Generation {
+		t.Fatal("did not reuse the worker")
+	}
+	host := &fullAgentHost{fixtureRuntime: fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}}
+	host.full.Store(true)
+	r.s.SetRuntime(ctx, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+		return fixtureStream{messages: m, lost: lost}
+	})
+	done := make(chan *contract.AgentEndedRequest, 1)
+	go func() {
+		got, p := r.s.AgentDispatch(ctx, r.owner, second)
+		if p != nil {
+			t.Error(p)
+		}
+		done <- got.Result
+	}()
+	waitFor(t, func() bool { return host.resume.Load() == 1 })
+	host.full.Store(false)
+	select {
+	case m := <-host.messages:
+		if got := m.Body.(contract.AgentTurn); got.ID != second.Turn.ID || got.Conversation.Generation != a.Generation {
+			t.Fatalf("wrong attempt: %+v", got)
+		}
+	case <-r.channel.ComputeWake():
+		t.Fatal("abandoned second turn after capacity refusal")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	r.joinAgentCompute(ctx, contract.AgentEndedRequest{ID: second.Turn.ID, Outcome: contract.TurnCompleted}, "compute")
+	select {
+	case host.disconnect <- struct{}{}:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if got := <-done; got == nil || got.Outcome != contract.TurnCompleted || host.fresh.Load() != 0 || host.resume.Load() != 2 {
+		t.Fatalf("outcome %+v starts=%d resumes=%d", got, host.fresh.Load(), host.resume.Load())
 	}
 }

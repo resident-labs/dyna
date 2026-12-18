@@ -33,9 +33,10 @@ type response struct {
 }
 
 type apiError struct {
-	status  string
-	code    contract.ErrorCode
-	message string // the engine's reason, which may be empty
+	httpStatus int
+	status     string
+	code       contract.ErrorCode
+	message    string // the engine's reason, which may be empty
 }
 
 func (e apiError) Error() string {
@@ -48,7 +49,7 @@ func (e apiError) Error() string {
 // refusal is the error of a call the engine refused, and it carries the engine's reason. The queue does not retry one.
 func refusal(call string, resp *http.Response) apiError {
 	problem := contract.ReadError(resp.Body)
-	return apiError{status: call + ": " + resp.Status, code: problem.Code, message: problem.Message}
+	return apiError{httpStatus: resp.StatusCode, status: call + ": " + resp.Status, code: problem.Code, message: problem.Message}
 }
 
 // Client owns the box socket and a bounded outgoing buffer.
@@ -82,7 +83,9 @@ func newClient(client *http.Client) *Client {
 type backoff struct{ delay time.Duration }
 
 // wait sleeps for the next delay, and reports false when ctx ends first.
-func (b *backoff) wait(ctx context.Context) bool {
+func (b *backoff) wait(ctx context.Context) bool { return b.waitOr(ctx, nil) }
+
+func (b *backoff) waitOr(ctx context.Context, wake <-chan struct{}) bool {
 	if b.delay == 0 {
 		b.delay = 500 * time.Millisecond
 	}
@@ -92,6 +95,8 @@ func (b *backoff) wait(ctx context.Context) bool {
 	select {
 	case <-timer.C:
 		return true
+	case <-wake:
+		return ctx.Err() == nil
 	case <-ctx.Done():
 		return false
 	}

@@ -88,6 +88,7 @@ type agentRelay struct {
 	session         contract.SessionID
 	digest          [32]byte
 	rejoin, started bool
+	claimed         bool // inherited generation claim, not proof this turn was admitted
 	ctx             context.Context
 	cancel          context.CancelFunc
 	messages        chan contract.BoxMessage
@@ -107,8 +108,8 @@ type agentRelay struct {
 	waiters int
 	ready   bool
 	expiry  *time.Timer
-	// False from registration until the first launch decision. Only an
-	// uninterrupted sequence of explicit refusals restores that proof.
+	// Launch decision for this turn. An inherited generation claim alone
+	// does not admit a queued turn, nor can we rule out an earlier start.
 	launched bool
 }
 
@@ -164,7 +165,7 @@ func (r *agentRelays) join(admission, links context.Context, session contract.Se
 	retries, stopRetries := context.WithCancel(admission)
 	cancel := func() { stopRetries(); closeLink() }
 	relay := &agentRelay{id: id, session: session, digest: attempt.Digest, rejoin: attempt.Dispatched, started: attempt.Started,
-		provider: attempt.Dispatched, launched: attempt.Claimed || attempt.Started, ctx: ctx, cancel: cancel, waiters: 1,
+		provider: attempt.Dispatched, claimed: attempt.Claimed, launched: attempt.Started, ctx: ctx, cancel: cancel, waiters: 1,
 		retries: retries, stopRetries: stopRetries, gone: make(chan struct{}),
 		messages: make(chan contract.BoxMessage, 18), ended: make(chan contract.AgentEndedRequest, 1), done: make(chan struct{})}
 	r.remote[id] = relay
@@ -297,10 +298,15 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 		} else if admission.Err() != nil || !relay.ready {
 			relay.ready = false
 			s.relays.mu.Unlock()
+			// Even a refusal now cannot prove what the previous engine ran.
+			end := &contract.AgentEndedRequest{ID: relay.id, Outcome: contract.TurnStopped, Abandoned: relay.claimed}
 			if errors.Is(admission.Err(), context.DeadlineExceeded) {
-				return &contract.AgentEndedRequest{ID: relay.id, Outcome: contract.TurnFailed, Error: "provider admission timed out; this agent did not start"}
+				end.Outcome, end.Error = contract.TurnFailed, "provider admission timed out; this agent did not start"
+				if relay.claimed {
+					end.Error = "provider admission timed out; this agent's result is unknown"
+				}
 			}
-			return &contract.AgentEndedRequest{ID: relay.id, Outcome: contract.TurnStopped}
+			return end
 		}
 		relay.launched = true
 		s.relays.mu.Unlock()

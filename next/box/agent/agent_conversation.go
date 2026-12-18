@@ -46,6 +46,7 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 	}
 	var mu sync.Mutex
 	var active *agentRunning
+	var reporting context.CancelFunc
 	var last contract.AgentID
 	var parked bool
 	provider.SetIdleCheck(ctx, conversationIdle(hello.Harness), func() bool {
@@ -53,7 +54,7 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 			return false
 		}
 		defer mu.Unlock()
-		parked = active == nil && resume != "" && transcript.checkpoint(hello, resume)
+		parked = active == nil && reporting == nil && resume != "" && transcript.checkpoint(hello, resume)
 		return parked
 	})
 	for ctx.Err() == nil {
@@ -83,6 +84,15 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 					return errors.New("agent turn overlaps a running turn")
 				}
 				last = m.ID
+				if reporting != nil {
+					// A successor on this generation proves the previous result
+					// committed. Stop its redundant POST, not this new reader.
+					reporting()
+					mu.Unlock()
+					turns.Wait()
+					mu.Lock()
+					reporting = nil
+				}
 				turnCtx, stop := agentContext(ctx, m)
 				run := &agentRunning{turn: m, cancel: stop}
 				if hello.Harness != contract.HarnessPig {
@@ -93,17 +103,41 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 				go func() {
 					defer turns.Done()
 					defer stop()
-					file, next, err := run.serveBound(turnCtx, client, hello, transcript, resume, open)
+					file, ended, err := run.serveBound(turnCtx, client, hello, transcript, resume, open)
+					mu.Lock()
+					defer mu.Unlock()
+					if err == nil {
+						report, stopReport := context.WithTimeout(ctx, socketWait)
+						if !ended.Abandoned {
+							active, resume, reporting = nil, file, stopReport
+						}
+						mu.Unlock()
+						next, reportErr := client.reportAgent(report, *ended)
+						stopReport()
+						mu.Lock()
+						if last != m.ID {
+							return
+						}
+						reporting = nil
+						if m.Persist && !ended.Abandoned {
+							// A stale retry or late ACK must not detach a reader
+							// already delivering the next turn on a newer link.
+							if errors.Is(reportErr, errAgentReportStale) {
+								return
+							}
+							select {
+							case <-next:
+								return
+							default:
+							}
+						}
+						replaced, err = next, reportErr
+					}
 					if err == provider.ErrStateLost {
 						transcript.forgetConversation()
 					}
-					mu.Lock()
-					resume, replaced = file, next
-					active = nil
-					failed = err
-					// Detach only after the engine has acknowledged our terminal result.
+					active, failed = nil, err
 					detach()
-					mu.Unlock()
 				}()
 			case contract.AgentStop:
 				if active != nil && active.turn.ID == m.ID {
@@ -139,7 +173,7 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 	return nil
 }
 
-func (run *agentRunning) serveBound(ctx context.Context, client *Client, hello contract.RuntimeHello, t *Transcript, resume string, open openBoundAgent) (string, <-chan struct{}, error) {
+func (run *agentRunning) serveBound(ctx context.Context, client *Client, hello contract.RuntimeHello, t *Transcript, resume string, open openBoundAgent) (string, *contract.AgentEndedRequest, error) {
 	turn := run.turn
 	var schema *jsonschema.Schema
 	if len(turn.Schema) > 0 {
@@ -155,9 +189,7 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, hello c
 	var calls atomic.Int32
 	session, err := open(ctx, turn, t.dir, resume, schema, func() { calls.Add(1) })
 	if err == errAgentSetup {
-		report, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentSettle)
-		defer cancel()
-		return client.reportAgent(report, resume, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Error: err.Error(), Fresh: resume == ""})
+		return resume, &contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Error: err.Error(), Fresh: resume == ""}, nil
 	}
 	if err != nil {
 		return "", nil, err
@@ -198,25 +230,28 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, hello c
 		return "", nil, errors.New("agent did not settle after abort")
 	}
 	// Deliver the last bytes before the terminal result can retire the worker.
-	report, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentSettle)
+	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentSettle)
 	defer cancel()
-	if err := t.Sync(report, file); err != nil {
+	if err := t.Sync(syncCtx, file); err != nil {
 		return "", nil, err
 	}
 	if !t.agentFileSettled(file) {
 		return "", nil, errors.New("agent transcript did not settle")
 	}
-	return client.reportAgent(report, file, ended)
+	return file, &ended, nil
 }
 
-func (client *Client) reportAgent(report context.Context, file string, ended contract.AgentEndedRequest) (string, <-chan struct{}, error) {
+var errAgentReportStale = errors.New("agent report conflicts with the replacement link")
+
+func (client *Client) reportAgent(report context.Context, ended contract.AgentEndedRequest) (<-chan struct{}, error) {
 	body, err := json.Marshal(ended)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	// Channel may have reconnected during this turn. Wait on the link that
 	// actually carries the terminal POST, not the one that delivered the turn
 	// or a successor that may already be connected when the POST returns.
+	var first <-chan struct{}
 	for delay := (backoff{}); ; {
 		terminal := *client.http
 		var replaced <-chan struct{}
@@ -224,18 +259,28 @@ func (client *Client) reportAgent(report context.Context, file string, ended con
 			CurrentLink() (http.RoundTripper, <-chan struct{})
 		}); ok {
 			terminal.Transport, replaced = links.CurrentLink()
+			if first == nil {
+				first = replaced
+			}
 		}
 		if _, err := postPinned(report, &terminal, contract.MethodAgentEnded, body, ""); err != nil {
 			var rejected apiError
-			if errors.As(err, &rejected) || !delay.wait(report) {
-				return "", nil, err
+			if errors.As(err, &rejected) {
+				// A's retry can beat delivery of B's prompt on B's link.
+				if replaced != first && rejected.httpStatus == http.StatusConflict {
+					return nil, errors.Join(errAgentReportStale, err)
+				}
+				return nil, err
+			}
+			if !delay.waitOr(report, replaced) {
+				return nil, err
 			}
 			continue
 		}
 		if ended.Abandoned {
-			return "", nil, provider.ErrStateLost
+			return nil, provider.ErrStateLost
 		}
-		return file, replaced, nil
+		return replaced, nil
 	}
 }
 

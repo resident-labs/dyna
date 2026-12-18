@@ -215,8 +215,8 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	var pending <-chan struct{}
 	s.relays.mu.Lock()
 	relay := s.relays.remote[req.ID]
-	unstarted := relay != nil && !relay.launched
-	if relay != nil && (req.Abandoned || unstarted) {
+	unstarted := relay != nil && !relay.claimed && !relay.launched
+	if relay != nil && (req.Abandoned || !relay.launched) {
 		relay.ready = false
 		relay.stopRetries()
 		if relay.launched && agent.Transcript == "" {
@@ -290,7 +290,7 @@ func (s *Service) commitAgentEnd(ctx context.Context, caller contract.Principal,
 		// A compute cancellation can only preserve a named binding when
 		// this relay positively identified it as remote and never launched.
 		s.relays.mu.Lock()
-		if relay.provider && !relay.launched {
+		if relay.provider && !relay.claimed && !relay.launched {
 			req.Abandoned = false
 		}
 		s.relays.mu.Unlock()
