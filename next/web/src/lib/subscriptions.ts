@@ -90,6 +90,12 @@ const failing = (info: SubscriptionInfo) => !info.disabled && (!!info.failures |
 // nothing and has nothing to tell, but a paused feed or a v1 subscription the switch disabled is something root should see.
 const listed = ({ subscription, disabled }: SubscriptionInfo) => !!(subscription.run || subscription.inbox || subscription.workflow) || !disabled;
 
+// Subscriptions visible in a session's About panel: root's panel is the room's, while a non-root session shows
+// subscriptions scoped to it or waking it.
+export function sessionSubscriptions(list: readonly SubscriptionInfo[], session: string, isRoot: boolean): SubscriptionInfo[] {
+  return isRoot ? [...list] : list.filter(({ subscription }) => subscription.session === session || subscription.wake === session);
+}
+
 // The room's subscriptions as one line, "Hooks 11", then how they stand. The count is the rows the list shows, so it
 // never disagrees with them. Hooks are the ones that run something, so only those can pass or fail, and a disabled one
 // counts for nothing there. A failure is never folded away, and a hook that has not run yet stops the line from claiming
