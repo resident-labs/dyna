@@ -107,7 +107,8 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 					mu.Lock()
 					defer mu.Unlock()
 					if err == nil {
-						report, stopReport := context.WithTimeout(ctx, socketWait)
+						// The worker can stop while its terminal ACK is in flight.
+						report, stopReport := context.WithTimeout(context.WithoutCancel(ctx), socketWait)
 						if !ended.Abandoned {
 							active, resume, reporting = nil, file, stopReport
 						}
