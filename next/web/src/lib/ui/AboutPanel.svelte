@@ -15,7 +15,7 @@
   import { confirmClear, confirmClose } from "../session-confirms.ts";
   import { serviceSummary } from "../services.ts";
   import { descendants, holdRows } from "../session-tree.ts";
-  import { subscriptionSummary } from "../subscriptions.ts";
+  import { sessionSubscriptions, subscriptionSummary } from "../subscriptions.ts";
   import type { RoomStore } from "../room.svelte.ts";
   import type { DiscordRoute, Responsibility, ResponsibilityKind, Service, SessionAccountResponse, SubscriptionInfo } from "../contract.gen.ts";
   // What a DM's session is, in the order the owner asks: who it is, the box it runs in, then what it holds. The goal folds to
@@ -45,14 +45,23 @@
     void call("session.account", { session: asked }).then(answer => { if (asked === session) account = answer; }, () => { if (asked === session) account = undefined; });
   }
   $effect(() => { void open?.profile; loadAccount(); });
-  // Root's panel is the room's, so it shows what the room is subscribed to. A list that cannot load shows nothing.
+  // Root's panel is the room's, so it shows all room subscriptions; a non-root session shows those scoped to or waking it.
+  // A list that cannot load shows nothing.
   let isRoot = $derived(open !== undefined && !open.parent);
   let subscriptions: SubscriptionInfo[] = $state([]);
+  let subscriptionsRoom = "";
   $effect(() => {
-    if (!isRoot) { subscriptions = []; return; }
+    if (!open) { subscriptions = []; subscriptionsRoom = ""; return; }
     if (!shown) return;
-    const asked = room;
-    void call("subscription.list", { room: asked }).then(answer => { if (asked === room) subscriptions = answer.subscriptions ?? []; }, () => { if (asked === room) subscriptions = []; });
+    const askedRoom = room, askedSession = session;
+    void open.lastTurnAt;
+    if (subscriptionsRoom !== askedRoom) { subscriptions = []; subscriptionsRoom = ""; }
+    let active = true;
+    void call("subscription.list", { room: askedRoom }).then(
+      answer => { if (active && askedRoom === room && askedSession === session) { subscriptions = answer.subscriptions ?? []; subscriptionsRoom = askedRoom; } },
+      () => { if (active && askedRoom === room && askedSession === session) { subscriptions = []; subscriptionsRoom = ""; } },
+    );
+    return () => { active = false; };
   });
   let services: Service[] = $state([]);
   let discord: DiscordRoute[] = $state([]);
@@ -88,10 +97,11 @@
     const child = childOf(name);
     return child && `/r/${encodeURIComponent(room)}/s/${encodeURIComponent(child.session)}`;
   }));
-  let subs = $derived(subscriptionSummary(subscriptions));
+  let visibleSubscriptions = $derived(sessionSubscriptions(subscriptions, session, isRoot));
+  let subs = $derived(subscriptionSummary(visibleSubscriptions));
   let svcs = $derived(serviceSummary(services, discord));
   const holdIcons: Partial<Record<ResponsibilityKind, IconName>> = { pr: "pr", issue: "issue", child: "people", terminal: "terminal", workflow: "list", question: "chat" };
-  // Each hold, and the room's subscriptions and services, is one line here; the full list opens in a modal.
+  // Each hold, and the session's subscriptions and room's services, is one line here; the full list opens in a modal.
   let showing: ResponsibilityKind | "subscriptions" | "services" | "todo" | undefined = $state();
   $effect(() => { void session; showing = undefined; });
   let shownHold = $derived(held.find(row => row.kind === showing && row.opens));
@@ -184,7 +194,7 @@
   </Modal>
 {:else if showing === "subscriptions" && subs.count}
   <Modal title="Subscriptions" count={subs.count} onclose={() => { showing = undefined; }}>
-    <SubscriptionsList {subscriptions} name={id => store.names.get(id) ?? id} />
+    <SubscriptionsList subscriptions={visibleSubscriptions} name={id => store.names.get(id) ?? id} />
   </Modal>
 {:else if showing === "services" && svcs.count}
   <Modal title="Services" count={svcs.count} onclose={() => { showing = undefined; }}>

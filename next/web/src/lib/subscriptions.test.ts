@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { SubscriptionInfo } from "./contract.gen.ts";
-import { hookName, subscriptionAction, subscriptionKind, subscriptionRows, subscriptionState, subscriptionSummary, subscriptionWhen } from "./subscriptions.ts";
+import { hookName, sessionSubscriptions, subscriptionAction, subscriptionKind, subscriptionRows, subscriptionState, subscriptionSummary, subscriptionWhen } from "./subscriptions.ts";
 
 const run = { command: ["bash", "watch.sh"], image: "base", size: "small" as const };
 const info = (subscription: Partial<SubscriptionInfo["subscription"]>, rest: Partial<SubscriptionInfo> = {}): SubscriptionInfo =>
@@ -142,4 +142,32 @@ test("each subscription is tagged by kind: on event, schedule, or digest", () =>
     ["sub_1", "on event"],
     ["sub_3", "digest · 20 min"],
   ]);
+});
+
+test("sessionSubscriptions gives root every room subscription and filters non-root sessions to their own", () => {
+  const roomHook = info({ id: "sub_hook", scope: "room", every: "15m", run });
+  const roomInbox = info({ id: "sub_inbox", scope: "room", on: ["github.pr.changed"], inbox: "pr-review" });
+  const rootWake = info({ id: "sub_root_wake", scope: "room", on: ["notice.posted"], wake: "ses_root" });
+  const childRoomWake = info({ id: "sub_child_room_wake", scope: "room", on: ["service.message"], wake: "ses_child" });
+  const childSelfWake = info({ id: "sub_child_self", scope: "session", session: "ses_child", wake: "ses_child", every: "15m" });
+  const childScopedParentWake = info({ id: "sub_child_to_parent", scope: "session", session: "ses_child", wake: "ses_root", on: ["notice.posted"] });
+  const otherChildWake = info({ id: "sub_other_child", scope: "session", session: "ses_other", wake: "ses_other", every: "30m" });
+  const list = [roomHook, roomInbox, rootWake, childRoomWake, childSelfWake, childScopedParentWake, otherChildWake];
+
+  assert.deepEqual(sessionSubscriptions(list, "ses_root", true).map(s => s.subscription.id), list.map(s => s.subscription.id));
+  assert.deepEqual(
+    sessionSubscriptions(list, "ses_child", false).map(s => s.subscription.id),
+    ["sub_child_room_wake", "sub_child_self", "sub_child_to_parent"],
+  );
+  assert.deepEqual(
+    sessionSubscriptions(list, "ses_other", false).map(s => s.subscription.id),
+    ["sub_other_child"],
+  );
+
+  const empty = sessionSubscriptions([roomHook, roomInbox, rootWake, otherChildWake], "ses_child", false);
+  assert.deepEqual(empty, []);
+  assert.equal(subscriptionSummary(empty).count, 0);
+
+  const onlyDisabledWake = sessionSubscriptions([info({ id: "sub_off", scope: "session", session: "ses_child", wake: "ses_child", every: "15m" }, { disabled: true })], "ses_child", false);
+  assert.equal(subscriptionSummary(onlyDisabledWake).count, 0);
 });

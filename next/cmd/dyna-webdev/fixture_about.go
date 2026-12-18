@@ -103,5 +103,11 @@ func (d devService) SubscriptionList(ctx context.Context, p contract.Principal, 
 	list.Subscriptions = append(list.Subscriptions, hook("sub_upstream", 30, "bash", "upstream-watch.sh"), hook("sub_mention", 15, "bash", "mention-watch.sh"),
 		hook("sub_author_a", 15, "bash", "author-watch.sh", "mira-chen", "3"), hook("sub_author_b", 15, "bash", "author-watch.sh", "tobias"),
 		hook("sub_release", 15, "bash", "release-watch.sh"), hook("sub_sample", 15, "bash", "sample-repo-watch.sh"), retired)
+	if fixtureHolding != "" {
+		list.Subscriptions = append(list.Subscriptions, contract.SubscriptionInfo{Subscription: contract.Subscription{
+			ID: "sub_holding_wake", Scope: contract.ScopeSession, Room: req.Room, Session: fixtureHolding, Wake: fixtureHolding,
+			Every: contract.DurationOf(15 * time.Minute),
+		}})
+	}
 	return list, nil
 }
