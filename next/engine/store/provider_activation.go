@@ -161,6 +161,9 @@ func (s *Store) RecoverProviderSwitches(ctx context.Context, now time.Time) ([]p
 			if _, err := tx.ExecContext(ctx, "UPDATE provider_activations SET state=?,detail=?,updated_at=? WHERE provider=?", contract.ProviderHeld, "the engine stopped during the switch; run it again to finish it", now.UnixMilli(), row.Provider); err != nil {
 				return err
 			}
+			if err := s.notifyQuotaSwitchHeld(ctx, tx, row.Attempt, now); err != nil {
+				return err
+			}
 		}
 		if len(retry) != len(rows) {
 			_, err = bumpActivation(ctx, tx, false)
@@ -293,14 +296,17 @@ func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, pr
 		if exhausted != nil && (row.State != contract.ProviderActive || row.Activation != *exhausted) {
 			return ErrAdmissionStale
 		}
+		var quotaRoom sql.NullString
 		if exhausted != nil && (provider == contract.ProviderAgy || provider == contract.ProviderVibe) {
-			var eligible bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agy_limits WHERE account=?1 AND until>?3 AND denied_at=?4)
- AND NOT EXISTS(SELECT 1 FROM agy_limits WHERE account=?2 AND until>?3)`, exhausted.Account, account, now.UnixMilli(), millis(deniedAt)).Scan(&eligible); err != nil {
-				return err
-			}
-			if !eligible {
+			// The switch takes over from the waiting notice, even if the room
+			// already received it. Keep the room on this exact attempt.
+			err := tx.QueryRowContext(ctx, `UPDATE agy_limits SET notice_sent=1 WHERE account=?1 AND until>?3 AND denied_at=?4
+ AND NOT EXISTS(SELECT 1 FROM agy_limits WHERE account=?2 AND until>?3) RETURNING notice_room`, exhausted.Account, account, now.UnixMilli(), millis(deniedAt)).Scan(&quotaRoom)
+			if err == sql.ErrNoRows {
 				return ErrAdmissionStale
+			}
+			if err != nil {
+				return err
 			}
 		}
 		if legacy.ExpectedProxyID != "" {
@@ -346,7 +352,7 @@ func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, pr
 		}
 		attempt = private.Activation{Provider: provider, Account: account, Generation: generation}
 		_, err = tx.ExecContext(ctx, `INSERT INTO provider_activations(provider,account,generation,state,target,attempt,live_account,live_generation,detail,updated_at) VALUES(?1,'',0,?2,?3,?4,'',0,'',?5)
-	ON CONFLICT(provider) DO UPDATE SET state=?2,target=?3,attempt=?4,detail='',updated_at=?5`, provider, state, account, generation, now.UnixMilli())
+	ON CONFLICT(provider) DO UPDATE SET state=?2,target=?3,attempt=?4,detail='',updated_at=?5,quota_room=?6`, provider, state, account, generation, now.UnixMilli(), quotaRoom)
 		return err
 	})
 	return before, attempt, err
@@ -396,8 +402,11 @@ func (s *Store) ProviderRuntimeStarting(ctx context.Context, attempt private.Act
 // recorded. Nothing serves the provider until a run of the switch finishes it.
 func (s *Store) HoldProviderSwitch(ctx context.Context, attempt private.Activation, detail string, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		return switchStep(ctx, tx, attempt, "state IN (:draining,:switching)", "state=:held,detail=:detail,updated_at=:now",
-			sql.Named("draining", contract.ProviderDraining), sql.Named("switching", contract.ProviderSwitching), sql.Named("held", contract.ProviderHeld), sql.Named("detail", detail), sql.Named("now", now.UnixMilli()))
+		if err := switchStep(ctx, tx, attempt, "state IN (:draining,:switching)", "state=:held,detail=:detail,updated_at=:now",
+			sql.Named("draining", contract.ProviderDraining), sql.Named("switching", contract.ProviderSwitching), sql.Named("held", contract.ProviderHeld), sql.Named("detail", detail), sql.Named("now", now.UnixMilli())); err != nil {
+			return err
+		}
+		return s.notifyQuotaSwitchHeld(ctx, tx, attempt, now)
 	})
 }
 
@@ -429,7 +438,7 @@ func (s *Store) PublishProviderReplacement(ctx context.Context, attempt private.
 			return ErrSwitchLost
 		}
 		if err := switchStep(ctx, tx, attempt, "state=:switching AND live_account=:target AND live_generation=:attempt",
-			"account=:target,generation=:attempt,state=:active,target='',attempt=0,detail='',updated_at=:now",
+			"account=:target,generation=:attempt,state=:active,target='',attempt=0,detail='',updated_at=:now,quota_room=NULL",
 			sql.Named("switching", contract.ProviderSwitching), sql.Named("active", contract.ProviderActive), sql.Named("now", now.UnixMilli())); err != nil {
 			return err
 		}

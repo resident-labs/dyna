@@ -66,9 +66,9 @@ For a failed box, read `box.changed` first. Restart discards its volume, includi
 | `host_lost` | its host was removed as gone for good: `dyna session restart SESSION` gives a new, empty box elsewhere |
 | `nested_device_missing`, `kvm_device_missing` | the host lacks the device: start the work again with `dyna session start --name NAME --profile PROFILE --host HOST` on another host |
 
-For a failed turn, read `cause` in `turn.ended`.
-
-**A quota notice is not a terminal failure.** Dyna checks for another eligible account with the same provider. Antigravity usage can lag, so Dyna rechecks before notifying the room. Waiting sessions retry automatically on a switch or reset. Leave their profiles alone on a quota notice. A profile change can send the retry to a different model or provider even if the original provider recovers seconds later.
+For a failed turn, read `cause` in `turn.ended`. Distinguish the two quota notices:
+- **Quota reached.** Dyna checks for another eligible account with the same provider and rechecks if Antigravity usage lags. Waiting sessions retry automatically after a switch or reset. Leave their profiles unchanged. Changing profiles can redirect a retry to another model or provider even if the original one recovers seconds later.
+- **Automatic switch failed, provider held.** Tell the owner to check `dyna account list --runtimes` and recover the provider. A quota reset will not fix a held runtime.
 
 | Cause | Do |
 |---|---|

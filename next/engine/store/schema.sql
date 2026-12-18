@@ -176,7 +176,7 @@ CREATE TRIGGER runtime_tool_claims_turn_end AFTER UPDATE OF ended_at ON turns WH
 CREATE TRIGGER runtime_tool_claims_agent_end AFTER UPDATE OF state ON agents WHEN new.state<>'running' BEGIN DELETE FROM runtime_tool_claims WHERE turn=new.id; END;
 CREATE TRIGGER runtime_tool_claims_agent_delete AFTER DELETE ON agents BEGIN DELETE FROM runtime_tool_claims WHERE turn=old.id; END;
 CREATE TABLE browsers (name TEXT PRIMARY KEY);
-CREATE TABLE agy_limits (account TEXT PRIMARY KEY, until INTEGER NOT NULL, denied_at INTEGER NOT NULL DEFAULT 0, last_denial INTEGER NOT NULL DEFAULT 0, notice_room TEXT REFERENCES rooms(id) ON DELETE SET NULL);
+CREATE TABLE agy_limits (account TEXT PRIMARY KEY, until INTEGER NOT NULL, denied_at INTEGER NOT NULL DEFAULT 0, last_denial INTEGER NOT NULL DEFAULT 0, notice_room TEXT REFERENCES rooms(id) ON DELETE SET NULL, notice_sent INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE vibe_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE agy_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE agy_account (one INTEGER PRIMARY KEY CHECK (one=1), active TEXT NOT NULL DEFAULT '', held INTEGER NOT NULL DEFAULT 0, target TEXT NOT NULL DEFAULT '', stuck_host TEXT NOT NULL DEFAULT '');
@@ -195,7 +195,7 @@ CREATE TABLE wf_inbox_subscriptions (sub TEXT PRIMARY KEY REFERENCES subscriptio
 CREATE TABLE wf_node_steers (id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL REFERENCES wf_runs(id), node TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX wf_node_steers_node ON wf_node_steers(run, node);
 CREATE TABLE provider_refreshes (generation INTEGER PRIMARY KEY, provider TEXT NOT NULL, account TEXT NOT NULL, workers BLOB);
-CREATE TABLE provider_activations (provider TEXT PRIMARY KEY, account TEXT NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL, target TEXT NOT NULL, attempt INTEGER NOT NULL, live_account TEXT NOT NULL, live_generation INTEGER NOT NULL, detail TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE provider_activations (provider TEXT PRIMARY KEY, account TEXT NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL, target TEXT NOT NULL, attempt INTEGER NOT NULL, live_account TEXT NOT NULL, live_generation INTEGER NOT NULL, detail TEXT NOT NULL, updated_at INTEGER NOT NULL, quota_room TEXT REFERENCES rooms(id) ON DELETE SET NULL);
 CREATE TABLE provider_activation_seq (one INTEGER PRIMARY KEY CHECK (one=1), generation INTEGER NOT NULL, revision INTEGER NOT NULL);
 CREATE TABLE agy_cutover (one INTEGER PRIMARY KEY CHECK (one=1), id TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, verified_at INTEGER NOT NULL, begin_ledger INTEGER);
 CREATE TABLE agy_cutover_hosts (cutover TEXT NOT NULL, registration INTEGER NOT NULL, host TEXT NOT NULL, verified INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL, exec_identity BLOB CHECK(exec_identity IS NULL OR (verified=0 AND length(exec_identity)=32)), PRIMARY KEY(cutover, registration));

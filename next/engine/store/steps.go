@@ -19,6 +19,8 @@ var steps = map[int][]string{
 		`ALTER TABLE agy_limits ADD COLUMN denied_at INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE agy_limits ADD COLUMN last_denial INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE agy_limits ADD COLUMN notice_room TEXT REFERENCES rooms(id) ON DELETE SET NULL`,
+		`ALTER TABLE agy_limits ADD COLUMN notice_sent INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE provider_activations ADD COLUMN quota_room TEXT REFERENCES rooms(id) ON DELETE SET NULL`,
 	},
 	162: {`CREATE TABLE IF NOT EXISTS provider_refreshes (generation INTEGER PRIMARY KEY, provider TEXT NOT NULL, account TEXT NOT NULL, workers BLOB)`},
 	161: {`CREATE TABLE IF NOT EXISTS runtime_checkpoints (session TEXT NOT NULL REFERENCES sessions(id), agent TEXT NOT NULL, generation TEXT NOT NULL, profile TEXT NOT NULL, target INTEGER NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(session,agent))`},

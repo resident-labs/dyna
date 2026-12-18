@@ -208,11 +208,12 @@ func TestGeminiQuota(t *testing.T) {
 	if spent, _ := GeminiQuota([]contract.UsageWindow{{Name: "gemini-5h", UsedPercent: 99.99, ResetsAt: future}}, now); spent {
 		t.Error("rounded up")
 	}
-	// Past reset on an old exhausted bucket still counts as headroom.
-	if _, available := GeminiQuota([]contract.UsageWindow{
+	// Neither elapsed time nor a different bucket proves this one recovered.
+	if spent, available := GeminiQuota([]contract.UsageWindow{
 		{Name: "gemini-5h", UsedPercent: 100, ResetsAt: past},
-	}, now); !available {
-		t.Fatal("expected headroom when exhausted bucket reset is in the past")
+		{Name: "gemini-weekly", UsedPercent: 20, ResetsAt: future},
+	}, now); spent || available {
+		t.Fatal("counted elapsed exhaustion as current usage evidence")
 	}
 }
 

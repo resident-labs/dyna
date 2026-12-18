@@ -336,7 +336,8 @@ func parseUsageJSON(raw []byte) ([]contract.UsageWindow, bool) {
 }
 
 // GeminiQuota ignores third-party and model-specific meters. A full
-// primary bucket with no known reset proves neither a transfer nor headroom.
+// primary bucket with a missing or elapsed reset proves neither exhaustion
+// nor headroom. Only a later reading can show that capacity has returned.
 func GeminiQuota(windows []contract.UsageWindow, now time.Time) (spent, available bool) {
 	var unknown bool
 	for _, w := range windows {
@@ -347,9 +348,7 @@ func GeminiQuota(windows []contract.UsageWindow, now time.Time) (spent, availabl
 			if w.ResetsAt.After(now) {
 				return true, false
 			}
-			if w.ResetsAt.IsZero() {
-				unknown = true
-			}
+			unknown = true
 		}
 		available = true
 	}

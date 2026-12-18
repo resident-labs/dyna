@@ -40,6 +40,7 @@ func (s *Store) recordACPLimit(ctx context.Context, tx *sql.Tx, served private.A
  VALUES(?1,?2,?3,?3,(SELECT ?4 FROM provider_activations WHERE provider=?5 AND account=?1 AND generation=?6))
  ON CONFLICT(account) DO UPDATE SET until=MAX(until,excluded.until),last_denial=MAX(last_denial,excluded.last_denial),
  denied_at=CASE WHEN until<=?3 THEN ?3 ELSE denied_at END,
+ notice_sent=CASE WHEN until<=?3 THEN 0 ELSE notice_sent END,
  notice_room=CASE WHEN until<=?3 THEN excluded.notice_room ELSE notice_room END`, served.Account, until.UnixMilli(), now.UnixMilli(), room, served.Provider, served.Generation)
 	return err
 }
@@ -50,7 +51,7 @@ func (s *Store) NotifyACPLimit(ctx context.Context, current private.Activation, 
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		var room contract.RoomID
 		var reset int64
-		err := tx.QueryRowContext(ctx, `SELECT notice_room,until FROM agy_limits WHERE account=?1 AND denied_at=?2 AND until>?3 AND notice_room IS NOT NULL
+		err := tx.QueryRowContext(ctx, `SELECT notice_room,until FROM agy_limits WHERE account=?1 AND denied_at=?2 AND until>?3 AND notice_room IS NOT NULL AND NOT notice_sent
  AND EXISTS (SELECT 1 FROM provider_activations WHERE provider=?4 AND generation=?5 AND account=?1 AND state=?6)`, current.Account, millis(deniedAt), now.UnixMilli(), current.Provider, current.Generation, contract.ProviderActive).Scan(&room, &reset)
 		if err == sql.ErrNoRows {
 			return nil
@@ -58,26 +59,45 @@ func (s *Store) NotifyACPLimit(ctx context.Context, current private.Activation, 
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE agy_limits SET notice_room=NULL WHERE account=?", current.Account); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE agy_limits SET notice_sent=1 WHERE account=?", current.Account); err != nil {
 			return err
 		}
 		until := time.UnixMilli(reset)
-		var id [16]byte
-		if _, err := rand.Read(id[:]); err != nil {
-			return err
-		}
 		format := "15:04"
 		if until.UTC().Format("2006-01-02") != now.UTC().Format("2006-01-02") {
 			format = "Jan 2, 15:04"
 		}
-		name := "Antigravity"
-		if current.Provider == contract.ProviderVibe {
-			name = "Vibe"
-		}
-		notice := contract.NoticePosted{Text: fmt.Sprintf("%s quota reached. This account resets at %s UTC. Dyna is still checking for another eligible account with the same provider. Waiting sessions retry automatically after a switch or reset. Leave their profiles unchanged unless you intend to move them.", name, until.UTC().Format(format))}
-		_, err = s.AppendEvent(tx, contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(id[:])), Room: room, Time: now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: notice})
-		return err
+		return s.acpNotice(tx, room, current.Provider, now, fmt.Sprintf("quota reached. This account resets at %s UTC. Dyna is still checking for another eligible account with the same provider. Waiting sessions retry automatically after a switch or reset. Leave their profiles unchanged unless you intend to move them.", until.UTC().Format(format)))
 	})
+}
+
+// The attempt owns its alert even if the old quota expires during the drain.
+// Both failure and restart recovery enter Held once. Never copy runtime errors,
+// account names or other private switch details into the room.
+func (s *Store) notifyQuotaSwitchHeld(ctx context.Context, tx *sql.Tx, attempt private.Activation, now time.Time) error {
+	var room contract.RoomID
+	err := tx.QueryRowContext(ctx, `SELECT quota_room FROM provider_activations WHERE provider=? AND attempt=? AND quota_room IS NOT NULL`, attempt.Provider, attempt.Generation).Scan(&room)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.acpNotice(tx, room, attempt.Provider, now, "automatic account switch failed after a quota denial. The provider is held and cannot serve work. Ask the owner to check `dyna account list --runtimes`, fix the cause and retry activation with `dyna account activate ACCOUNT --confirm`.")
+}
+
+func (s *Store) acpNotice(tx *sql.Tx, room contract.RoomID, provider contract.AccountProvider, now time.Time, text string) error {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return err
+	}
+	name := "Antigravity"
+	if provider == contract.ProviderVibe {
+		name = "Vibe"
+	}
+	notice := contract.NoticePosted{Text: name + " " + text}
+	_, err := s.AppendEvent(tx, contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(id[:])), Room: room, Time: now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: notice})
+	return err
 }
 
 func acpLimited(ctx context.Context, tx *sql.Tx, a private.Activation, now time.Time) (bool, error) {
@@ -115,7 +135,7 @@ type ACPLimit struct {
 
 // ACPLimits returns every ACP account whose remembered usage limit has not yet passed.
 func (s *Store) ACPLimits(ctx context.Context, now time.Time) (map[contract.AccountID]ACPLimit, error) {
-	rows, err := s.read.QueryContext(ctx, "SELECT account,until,denied_at,last_denial,notice_room IS NOT NULL FROM agy_limits WHERE until>?", now.UnixMilli())
+	rows, err := s.read.QueryContext(ctx, "SELECT account,until,denied_at,last_denial,notice_room IS NOT NULL AND NOT notice_sent FROM agy_limits WHERE until>?", now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}

@@ -280,10 +280,12 @@ if grep -q SENTINEL "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"; the
 echo $account >> "$0.reads"
 if test -e "$0.$account.unavailable"; then exit 1; fi
 weekly=0.75
+reset=2099-01-01T00:00:00Z
 if test -e "$0.$account.spent"; then weekly=0; fi
+if test -e "$0.$account.reset"; then reset=$(cat "$0.$account.reset"); fi
 cat <<EOF
 {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[
- {"id":"gemini-weekly","window":"weekly","remaining_fraction":$weekly,"reset_time":"2099-01-01T00:00:00Z"},
+ {"id":"gemini-weekly","window":"weekly","remaining_fraction":$weekly,"reset_time":"$reset"},
  {"id":"gemini-5h","window":"5h","remaining_fraction":0.652,"reset_time":"2099-01-01T00:00:00Z"},
  {"id":"3p-5h","window":"5h","remaining_fraction":0,"reset_time":"2099-01-01T00:00:00Z"}
 ]}]}}}
@@ -592,5 +594,119 @@ func TestAgyQuotaNoAlternativeDashboardRecovery(t *testing.T) {
 	r.actions.AgyQuotas(r.ctx)
 	if file(binary+".reads") != "source\nsource\n" || rows(t, r.st, "SELECT count(*) FROM agy_limits WHERE account=?", id) != 0 || rows(t, r.st, "SELECT count(*) FROM model_retry_inputs WHERE due<=?", now.UnixMilli()) != 1 || len(r.runtimes.calls) != 1 {
 		t.Fatal("fresh headroom didn't release the waiting session in place")
+	}
+}
+
+func TestAgyQuotaHeldSwitchNotifiesOriginalRoom(t *testing.T) {
+	for _, mode := range []string{"start failed", "already waiting", "restart", "manual"} {
+		t.Run(mode, func(t *testing.T) {
+			r, _, binary, now := agyQuotaRig(t)
+			current := failACPQuota(t, r, contract.HarnessAgy)
+			want := 1
+			if mode == "already waiting" {
+				*now = now.Add(2 * time.Minute)
+				if err := r.actions.checkQuota(r.ctx); err != nil {
+					t.Fatal(err)
+				}
+				*now = now.Add(3 * time.Minute)
+				want++
+			}
+			writeFile(t, binary+".source.spent", "")
+			switch mode {
+			case "restart":
+				r.runtimes.crashAt = "before start agy_other"
+				done := make(chan struct{})
+				go func() { defer close(done); r.actions.checkQuota(r.ctx) }()
+				<-done
+				if !r.runtimes.crashed {
+					t.Fatal("missed simulated crash")
+				}
+				// Recovery must still identify the attempt if the limit has expired.
+				*now = now.Add(2 * time.Hour)
+				if err := r.st.WakeModelRetries(r.ctx, *now); err != nil {
+					t.Fatal(err)
+				}
+			case "manual":
+				r.runtimes.failStart = true
+				if _, p := r.activate("agy_other"); p == nil {
+					t.Fatal("expected manual failure")
+				}
+				want = 0
+			default:
+				r.runtimes.failStart = true
+				if err := r.actions.checkQuota(r.ctx); err == nil {
+					t.Fatal("expected automatic switch failure")
+				}
+			}
+			if mode == "start failed" {
+				// A later, unrelated manual attempt is not another automatic failure.
+				if _, p := r.activate("agy_other"); p == nil {
+					t.Fatal("expected manual failure after the automatic failure")
+				}
+			}
+			for range 2 {
+				if _, err := r.actions.RecoverProviderSwitches(r.ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.actions.checkQuota(r.ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.st.DispatchEvents(r.ctx, 100); err != nil {
+					t.Fatal(err)
+				}
+			}
+			snap, err := r.st.ProviderActivations(r.ctx)
+			if err != nil || snap.Providers[current.Provider].State != contract.ProviderHeld {
+				t.Fatal("wrong switch state", snap, err)
+			}
+			if got := rows(t, r.st, "SELECT count(*) FROM deliveries WHERE to_id='s3' AND wake=1"); got != want {
+				t.Fatalf("got %d wakes, want %d", got, want)
+			}
+			if want > 0 {
+				limits, err := r.st.ACPLimits(r.ctx, *now)
+				if err != nil || limits[current.Account].NoticePending {
+					t.Fatal("left a waiting notice behind", limits, err)
+				}
+				var text string
+				if err := r.st.Read().QueryRow(`SELECT json_extract(body,'$.text') FROM events WHERE type='notice.posted' ORDER BY seq DESC LIMIT 1`).Scan(&text); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(text, "Antigravity") || !strings.Contains(text, "held") || !strings.Contains(text, "dyna account list --runtimes") || strings.Contains(text, "retry automatically") || strings.Contains(text, "agy_other") || strings.Contains(text, "fixture") {
+					t.Fatal("unsafe or unhelpful notice", text)
+				}
+			}
+		})
+	}
+}
+
+func TestAgyQuotaTargetResetNeedsObservedHeadroom(t *testing.T) {
+	r, _, binary, now := agyQuotaRig(t)
+	first := failACPQuota(t, r, contract.HarnessAgy)
+	writeFile(t, binary+".source.spent", "")
+	writeFile(t, binary+".target.spent", "")
+	*now = now.Add(30 * time.Second)
+	writeFile(t, binary+".target.reset", now.Add(5*time.Second).Format(time.RFC3339))
+	for _, step := range []time.Duration{0, 10 * time.Second} {
+		*now = now.Add(step)
+		if err := r.actions.checkQuota(r.ctx); err != nil || r.runtimes.names[first.Provider] != first {
+			t.Fatal("a reset alone cannot prove headroom", err)
+		}
+	}
+	if got := file(binary + ".reads"); got != "source\ntarget\n" {
+		t.Fatal("additional probes between rechecks", got)
+	}
+	if err := os.Remove(binary + ".target.reset"); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(20 * time.Second)
+	if err := r.actions.checkQuota(r.ctx); err != nil || r.runtimes.names[first.Provider] != first {
+		t.Fatal("replacement is still spent after reset", err)
+	}
+	if err := os.Remove(binary + ".target.spent"); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(time.Minute)
+	if err := r.actions.checkQuota(r.ctx); err != nil || r.runtimes.names[first.Provider].Account != "agy_other" {
+		t.Fatal("fresh target headroom didn't switch", err)
 	}
 }
