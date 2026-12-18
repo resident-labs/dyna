@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
 	boxhostexec "github.com/resident-labs/dyna/box/hostexec"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/approve"
 	"github.com/resident-labs/dyna/engine/hostexec"
 	"github.com/resident-labs/dyna/engine/store"
-	"strings"
-	"time"
 )
 
 type HostexecRunner interface {
@@ -29,6 +31,8 @@ func (s *Service) matchHostexec(ctx context.Context, room contract.RoomID, who c
 	}
 	return hostexec.Match(grants, host, s.now())
 }
+
+var hostJobID = regexp.MustCompile(`^job_[0-9a-f]{12}$`)
 
 func (s *Service) HostexecRun(ctx context.Context, who contract.Principal, req contract.HostexecRunRequest) (contract.HostexecRunResponse, *contract.Error) {
 	if who.Kind != contract.PrincipalSession {
@@ -47,6 +51,12 @@ func (s *Service) HostexecRun(ctx context.Context, who contract.Principal, req c
 	if req.Host == "" || strings.TrimSpace(req.Command) == "" || req.Timeout < 0 || req.Timeout > contract.DurationMS((2*time.Hour).Milliseconds()) {
 		return contract.HostexecRunResponse{}, invalid("invalid host, command or timeout")
 	}
+	if req.Job != "" && !hostJobID.MatchString(string(req.Job)) {
+		return contract.HostexecRunResponse{}, invalid("invalid shell job ID")
+	}
+	if len(req.Description) > 1024 {
+		return contract.HostexecRunResponse{}, invalid("description is at most 1024 bytes")
+	}
 	if len(req.ClientID) > 64 {
 		return contract.HostexecRunResponse{}, invalid("client_id is at most 64 characters")
 	}
@@ -64,7 +74,7 @@ func (s *Service) HostexecRun(ctx context.Context, who contract.Principal, req c
 	if err != nil {
 		return contract.HostexecRunResponse{}, failure(err)
 	}
-	a := contract.HostexecRunArgs{Room: session.Room, Host: req.Host, Argv: []string{"bash", "-c", req.Command}, Cwd: req.Cwd, Timeout: req.Timeout, Grant: grant.ID}
+	a := contract.HostexecRunArgs{Job: req.Job, Description: req.Description, Room: session.Room, Host: req.Host, Argv: []string{"bash", "-c", req.Command}, Cwd: req.Cwd, Timeout: req.Timeout, Grant: grant.ID}
 	op, err := s.approvals.SubmitWithClientID(ctx, who, contract.Operation{Room: session.Room, Kind: a.OpKind(), Args: a}, req.ClientID)
 	if err != nil {
 		return contract.HostexecRunResponse{}, failure(err)
@@ -78,7 +88,16 @@ func (s *Service) HostexecRun(ctx context.Context, who contract.Principal, req c
 		waited.Args = op.Args
 		op = waited
 	}
-	return contract.HostexecRunResponse{Operation: op}, nil
+	// The operation can finish before either submit or Wait sees it. Only
+	// a delivery committed with the result replaces the shell job wake.
+	answer := contract.HostexecRunResponse{Operation: op}
+	if req.ClientID != "" && op.Result != nil && ctx.Err() == nil {
+		answer.Notified, err = s.store.OperationNotified(ctx, session.Room, op.ID)
+		if err != nil {
+			return contract.HostexecRunResponse{}, failure(err)
+		}
+	}
+	return answer, nil
 }
 
 // hostexecStopWait is how long a stop waits for a run that has been submitted but not started.

@@ -172,6 +172,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	jobs := shell.New(shell.Config{After: time.After, Report: func(r contract.ShellJobEndedRequest) error { return client.ShellJobEnded(ctx, r) }, Running: func(r contract.ShellJobRunningRequest) error { return client.ShellJobRunning(ctx, r) }, Host: client.HostRun, HostStop: client.HostStop})
 	defer jobs.Close()
 	client.shellJobs = jobs.Running
+	jobs.RestoreHostJobs(hello.HostJobs)
 	// Every harness runs read, write, edit, bash and job through the executor. The session's calls belong to the runner's turn.
 	tools := compute.New(jobs)
 	completed := &taskCompletedTracker{}

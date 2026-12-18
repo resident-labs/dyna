@@ -382,3 +382,16 @@ func TestStandingTaskCannotReceiveHostGrantsOrRunHostJobs(t *testing.T) {
 		t.Fatalf("ordinary session: %+v %v", got, p)
 	}
 }
+
+func TestHostexecRunValidatesJobMetadata(t *testing.T) {
+	s, _, root, ctx := setupRoot(t)
+	who := contract.Principal{Kind: contract.PrincipalSession, Session: root}
+	for _, bad := range []contract.HostexecRunRequest{
+		{Job: "job_123456789ab"}, {Job: "job_123456789abc0"}, {Job: "job_123456789abC"}, {Job: "job_123456789abg"}, {Job: "not_123456789abc"}, {Description: strings.Repeat("é", 513)},
+	} {
+		bad.Host, bad.Command = "host", "true"
+		if _, problem := s.HostexecRun(ctx, who, bad); problem == nil || problem.Code != contract.ErrInvalid {
+			t.Fatalf("invalid job metadata accepted: %v", problem)
+		}
+	}
+}

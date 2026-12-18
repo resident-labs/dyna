@@ -6,6 +6,16 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
+func TestHostJobIsNamedButDoesNotDelayAnUpdate(t *testing.T) {
+	job := contract.Responsibility{Kind: contract.ResponsibilityHostJob, ID: "job_a"}
+	if name := ResponsibilityName(job); name != "host job job_a" {
+		t.Fatalf("name: %q", name)
+	}
+	if notice := BoxUpdateNotice([]contract.Responsibility{job}); notice != "" {
+		t.Fatalf("unexpected notice: %q", notice)
+	}
+}
+
 func TestBoxUpdateNoticeNamesWhatOutlastsTheTurn(t *testing.T) {
 	turn := contract.Responsibility{Kind: contract.ResponsibilityTurn, ID: "turn_a"}
 	job := contract.Responsibility{Kind: contract.ResponsibilityShellJob, ID: "job_7f3b"}

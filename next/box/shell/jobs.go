@@ -126,6 +126,7 @@ type hostProcess struct {
 	stopOnce sync.Once
 	stopped  chan struct{} // the explicit stop call returned, or none was needed
 	code     int
+	notified bool            // the engine already told the session about the result
 	refused  *contract.Error // the engine ran nothing
 	canceled bool            // the call ended without a result
 }
@@ -289,15 +290,16 @@ func (j *job) elapsedSeconds() int {
 
 // Run is one bash call.
 type Run struct {
-	Command     string            `json:"command"`
-	Description string            `json:"description"`
-	Cwd         string            `json:"cwd"` // absolute in the box; on a host, from its login folder
-	CallID      string            `json:"callId"`
-	Host        contract.HostName `json:"host"`    // empty: this box
-	Timeout     int               `json:"timeout"` // seconds; 0: none in the box, the engine's default on a host
-	ClientID    string            `json:"-"`       // set by the job server for a host run, which HostStop names
-	Env         []string          `json:"-"`       // extra environment variables injected by compute (never model input)
-	OnExit      func()            `json:"-"`       // called once when the process finishes or fails to start
+	Command     string              `json:"command"`
+	Description string              `json:"description"`
+	Cwd         string              `json:"cwd"` // absolute in the box; on a host, from its login folder
+	CallID      string              `json:"callId"`
+	Host        contract.HostName   `json:"host"`    // empty: this box
+	Timeout     int                 `json:"timeout"` // seconds; 0: none in the box, the engine's default on a host
+	Job         contract.ShellJobID `json:"-"`       // the job server owns the handle, including on reattach
+	ClientID    string              `json:"-"`       // set by the job server for a host run, which HostStop names
+	Env         []string            `json:"-"`       // extra environment variables injected by compute (never model input)
+	OnExit      func()              `json:"-"`       // called once when the process finishes or fails to start
 }
 
 func timeoutNote(seconds int) string { return fmt.Sprintf("stopped after its %d s timeout", seconds) }
@@ -309,9 +311,9 @@ type Config struct {
 	// Running is called at each mark of a background job's running time, and once when it goes idle. A failed call is not
 	// retried: the next one says more.
 	Running func(contract.ShellJobRunningRequest) error
-	// Host runs a command on a host through the engine and returns its exit code. All its output comes as the run ends.
-	// Ending the context ends only the call.
-	Host func(context.Context, Run, io.Writer) (int, *contract.Error)
+	// Host runs a command through the engine or rejoins it by client ID. All output comes as the run ends.
+	// Ending the context ends only the call. Notified means the engine already sent the end notice.
+	Host func(context.Context, Run, io.Writer) (code int, notified bool, problem *contract.Error)
 	// HostStop asks the engine to stop the run that Host started with that client ID.
 	HostStop func(ctx context.Context, clientID string) error
 
@@ -372,6 +374,10 @@ func (s *Server) StepAside(sender contract.Interrupt) {
 func (s *Server) find(id contract.ShellJobID) (*job, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.findLocked(id)
+}
+
+func (s *Server) findLocked(id contract.ShellJobID) (*job, bool) {
 	for _, j := range s.jobs {
 		if j.id == id {
 			return j, true
@@ -382,9 +388,11 @@ func (s *Server) find(id contract.ShellJobID) (*job, bool) {
 
 // startHost hands a command to the engine. A refusal also goes in the output, in case the call has moved to the background.
 func (s *Server) startHost(r Run, out io.Writer) *hostProcess {
-	var id [16]byte
-	_, _ = rand.Read(id[:])
-	r.ClientID = hex.EncodeToString(id[:])
+	if r.ClientID == "" {
+		var id [16]byte
+		_, _ = rand.Read(id[:])
+		r.ClientID = hex.EncodeToString(id[:])
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &hostProcess{done: make(chan struct{}), cancel: cancel, stopped: make(chan struct{})}
 	p.stop = func() {
@@ -397,7 +405,7 @@ func (s *Server) startHost(r Run, out io.Writer) *hostProcess {
 	go func() {
 		defer close(p.done)
 		defer cancel()
-		p.code, p.refused = s.cfg.Host(ctx, r, out)
+		p.code, p.notified, p.refused = s.cfg.Host(ctx, r, out)
 		if p.refused != nil && ctx.Err() != nil {
 			// The box stopped waiting; the engine refused nothing.
 			p.code, p.refused, p.canceled = -1, nil, true
@@ -411,27 +419,52 @@ func (s *Server) startHost(r Run, out io.Writer) *hostProcess {
 	return p
 }
 
+func (s *Server) newJob(r Run, started time.Time) *job {
+	timeout := r.Timeout
+	if r.Host != "" && timeout == 0 {
+		timeout = defaultHostTimeout
+	}
+	return &job{id: r.Job, command: r.Command, description: r.Description, host: r.Host, timeout: timeout,
+		started: started, now: s.cfg.now, owner: -1, done: make(chan struct{})}
+}
+
+// RestoreHostJobs rejoins the engine's host runs in the background before the workspace accepts tool calls.
+func (s *Server) RestoreHostJobs(jobs []contract.BoxHostJob) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, h := range jobs {
+		if _, ok := s.findLocked(h.Job); ok {
+			continue
+		}
+		r := Run{Job: h.Job, ClientID: h.ClientID, Host: h.Host, Command: h.Command, Description: h.Description, Cwd: h.Cwd, Timeout: h.Timeout}
+		j := s.newJob(r, h.Started)
+		j.background = true
+		j.proc = s.startHost(r, j)
+		s.jobs = append(s.jobs, j)
+		go s.wait(j, nil)
+		if s.cfg.Running != nil {
+			go s.watch(j)
+		}
+	}
+}
+
 // run starts a command and waits up to the foreground limit, or until a message arrives. A job still running then continues
 // in the background.
 func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 	s.mu.Lock()
 	aside := s.aside
 	s.mu.Unlock()
-	timeout := r.Timeout
-	if r.Host != "" && timeout == 0 {
-		timeout = defaultHostTimeout
-	}
-	j := &job{id: s.cfg.newID(), command: r.Command, host: r.Host, timeout: timeout, started: s.cfg.now(), now: s.cfg.now, owner: -1, done: make(chan struct{})}
-	j.description = Mask(r.Description)
-	var proc process
+	r.Job = s.cfg.newID()
+	r.Description = Mask(r.Description)
+	j := s.newJob(r, s.cfg.now())
 	if r.Host != "" {
-		proc = s.startHost(r, j)
+		j.proc = s.startHost(r, j)
 	} else {
 		var err error
 		if len(r.Env) > 0 && s.cfg.customStart == false {
-			proc, err = startBashEnv(r.Command, r.Cwd, r.CallID, r.Env, j)
+			j.proc, err = startBashEnv(r.Command, r.Cwd, r.CallID, r.Env, j)
 		} else {
-			proc, err = s.cfg.start(r.Command, r.Cwd, r.CallID, j)
+			j.proc, err = s.cfg.start(r.Command, r.Cwd, r.CallID, j)
 		}
 		if err != nil {
 			if r.OnExit != nil {
@@ -440,40 +473,17 @@ func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 			return nil, err
 		}
 	}
-	j.proc = proc
 	s.mu.Lock()
 	s.jobs = append(s.dropOldFinished(), j)
 	s.mu.Unlock()
-	go func() {
-		code, signal := proc.Wait()
-		if r.OnExit != nil {
-			r.OnExit()
-		}
-		j.mu.Lock()
-		j.exit, j.finished, j.ended = code, true, s.cfg.now()
-		j.end = &contract.ShellJobEnd{Kind: contract.ShellJobExited, Code: code}
-		if signal != "" {
-			j.end = &contract.ShellJobEnd{Kind: contract.ShellJobSignaled, Signal: signal}
-		}
-		if j.stopped {
-			j.end = &contract.ShellJobEnd{Kind: contract.ShellJobStopped}
-		}
-		// An explicit stop is reported silently: the engine drops the job from what the session holds and sends no wake.
-		// A timeout wakes, as the agent did not see it.
-		report := j.background
-		j.mu.Unlock()
-		close(j.done)
-		if report {
-			s.report(j)
-		}
-	}()
+	go s.wait(j, r.OnExit)
 	if r.Host == "" && r.Timeout > 0 {
 		go s.expire(j, r.Timeout) // the engine ends a host run at its timeout
 	}
 	stepped := false
 	select {
 	case <-j.done:
-		if host, ok := proc.(*hostProcess); ok && host.refused != nil {
+		if host, ok := j.proc.(*hostProcess); ok && host.refused != nil {
 			s.forget(j)
 			return nil, refusal{*host.refused}
 		}
@@ -495,6 +505,28 @@ func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 		go s.watch(j)
 	}
 	return j, nil
+}
+
+func (s *Server) wait(j *job, onExit func()) {
+	code, signal := j.proc.Wait()
+	if onExit != nil {
+		onExit()
+	}
+	j.mu.Lock()
+	j.exit, j.finished, j.ended = code, true, s.cfg.now()
+	j.end = &contract.ShellJobEnd{Kind: contract.ShellJobExited, Code: code}
+	if signal != "" {
+		j.end = &contract.ShellJobEnd{Kind: contract.ShellJobSignaled, Signal: signal}
+	}
+	if j.stopped {
+		j.end = &contract.ShellJobEnd{Kind: contract.ShellJobStopped}
+	}
+	report := j.background
+	j.mu.Unlock()
+	close(j.done)
+	if report {
+		s.report(j)
+	}
 }
 
 // expire stops a job at its timeout, in the foreground or the background, as job stop would.
@@ -599,7 +631,8 @@ func (s *Server) dropOldFinished() []*job {
 }
 
 func (s *Server) report(j *job) {
-	if host, ok := j.proc.(*hostProcess); ok && host.canceled {
+	host, _ := j.proc.(*hostProcess)
+	if host != nil && host.canceled {
 		select {
 		case <-s.closed:
 			return // The engine reports a detached host run's result.
@@ -615,7 +648,9 @@ func (s *Server) report(j *job) {
 		}
 		tail += "[" + timeoutNote(j.timedOut) + "]"
 	}
-	req := contract.ShellJobEndedRequest{Job: j.id, Description: j.description, End: j.end, ExitCode: j.exit, Tail: tail, Silent: j.stopped && j.timedOut == 0}
+	// Clear the job without a second wake if the agent stopped it or the engine already sent the result.
+	silent := j.stopped && j.timedOut == 0 || host != nil && host.notified
+	req := contract.ShellJobEndedRequest{Job: j.id, Description: j.description, End: j.end, ExitCode: j.exit, Tail: tail, Silent: silent}
 	j.mu.Unlock()
 	for delay := retryStart; s.cfg.Report(req) != nil; delay = min(delay*2, retryMax) {
 		select {

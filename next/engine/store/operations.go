@@ -74,6 +74,17 @@ func (s *Store) InsertOperationReplay(tx *sql.Tx, caller contract.Principal, cli
 	return err
 }
 
+// OperationNotified reports whether the engine delivered the result to the caller
+// when no live waiter remained. A delivery still counts after the caller reads it.
+func (s *Store) OperationNotified(ctx context.Context, room contract.RoomID, id contract.OpID) (bool, error) {
+	var notified bool
+	err := s.read.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM deliveries
+ WHERE to_kind='session' AND to_id=(SELECT by_id FROM operations WHERE id=?2) AND seq=(
+   SELECT seq FROM events WHERE room=?1 AND from_kind='engine' AND from_id='' AND type='op.ran'
+   AND json_extract(CAST(body AS TEXT),'$.id')=?2 ORDER BY seq DESC LIMIT 1))`, room, id).Scan(&notified)
+	return notified, err
+}
+
 // Operations lists records in a state. A nonzero due time limits expiry to that time.
 func (s *Store) Operations(ctx context.Context, room contract.RoomID, state contract.OpState, due time.Time) ([]StoredOperation, error) {
 	query := "SELECT " + operationColumns + " FROM operations"

@@ -2,10 +2,15 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"github.com/resident-labs/dyna/contract"
+	"strings"
 	"time"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
 var ErrGrantInactive = errors.New("grant no longer active")
@@ -45,6 +50,40 @@ type HostexecRun struct {
 	Timeout contract.DurationMS
 	Stopped HostexecStop
 	Started time.Time
+}
+
+// RunningHostJobs returns only runs that this session can rejoin by client ID.
+// Without a replay key, asking to wait would start a second command.
+func (s *Store) RunningHostJobs(ctx context.Context, session contract.SessionID) ([]contract.BoxHostJob, error) {
+	return queryAll(ctx, s.read, func(row scanner) (contract.BoxHostJob, error) {
+		var job contract.BoxHostJob
+		var op contract.OpID
+		var raw []byte
+		var started int64
+		if err := row.Scan(&op, &raw, &job.ClientID, &started); err != nil {
+			return job, err
+		}
+		var args contract.HostexecRunArgs
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return job, err
+		}
+		job.Job = args.Job
+		if job.Job == "" {
+			// A pre-upgrade run stored no shell handle. Give it the same one on every hello.
+			hash := sha256.Sum256([]byte(op))
+			job.Job = contract.ShellJobID("job_" + hex.EncodeToString(hash[:6]))
+		}
+		job.Host, job.Description, job.Cwd = args.Host, args.Description, args.Cwd
+		job.Started, job.Timeout = time.UnixMilli(started).UTC(), int(args.Timeout/1000)
+		if len(args.Argv) == 3 && args.Argv[0] == "bash" && args.Argv[1] == "-c" {
+			job.Command = args.Argv[2]
+		} else {
+			job.Command = strings.Join(args.Argv, " ")
+		}
+		return job, nil
+	}, `SELECT o.id,o.args,r.client_id,h.started_at FROM operations o JOIN hostexec_runs h ON h.op=o.id
+ JOIN client_replays r ON r.ref=o.id AND r.method=? AND r.caller_kind=o.by_kind AND r.caller_id=o.by_id
+ WHERE o.by_id=? AND r.client_id!='' AND `+activeHostJob+` ORDER BY h.started_at,h.op`, contract.MethodOpSubmit, session)
 }
 
 // StartHostexec serializes the last grant check with session close and task end.
