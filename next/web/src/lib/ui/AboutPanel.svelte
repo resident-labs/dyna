@@ -56,10 +56,12 @@
     const askedRoom = room, askedSession = session;
     void open.lastTurnAt;
     if (subscriptionsRoom !== askedRoom) { subscriptions = []; subscriptionsRoom = ""; }
+    let active = true;
     void call("subscription.list", { room: askedRoom }).then(
-      answer => { if (askedRoom === room && askedSession === session) { subscriptions = answer.subscriptions ?? []; subscriptionsRoom = askedRoom; } },
-      () => { if (askedRoom === room && askedSession === session) { subscriptions = []; subscriptionsRoom = ""; } },
+      answer => { if (active && askedRoom === room && askedSession === session) { subscriptions = answer.subscriptions ?? []; subscriptionsRoom = askedRoom; } },
+      () => { if (active && askedRoom === room && askedSession === session) { subscriptions = []; subscriptionsRoom = ""; } },
     );
+    return () => { active = false; };
   });
   let services: Service[] = $state([]);
   let discord: DiscordRoute[] = $state([]);

@@ -40,6 +40,22 @@ test("identical reads in flight at once share one request, each with its own cop
   } finally { globalThis.fetch = original; }
 });
 
+test("subscription.list reads are not coalesced so refreshes get a fresh snapshot", async () => {
+  const original = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async () => {
+    const n = ++requests;
+    await new Promise(resolve => setTimeout(resolve, n === 1 ? 20 : 0));
+    return Response.json({ subscriptions: [{ waiting: 0, subscription: { id: `sub_${n}`, scope: "room" } }] });
+  };
+  try {
+    const [first, second] = await Promise.all([call("subscription.list", { room: "r" }), call("subscription.list", { room: "r" })]);
+    assert.equal(requests, 2);
+    assert.equal(first.subscriptions?.[0]?.subscription.id, "sub_1");
+    assert.equal(second.subscriptions?.[0]?.subscription.id, "sub_2");
+  } finally { globalThis.fetch = original; }
+});
+
 test("Connect refusals map to sign-in states", () => {
   assert.equal(blockedBy(new APIError({ code: "connect-ended", message: "ended" })), "signed-out");
   assert.equal(blockedBy(new APIError({ code: "connect-unavailable", message: "offline" })), "sign-in-unavailable");
