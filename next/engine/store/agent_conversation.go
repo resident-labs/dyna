@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -48,15 +50,17 @@ func (s *Store) AgentComputeWorkspace(ctx context.Context, session contract.Sess
 }
 
 // The node can still be waiting for delivery of an already settled answer.
-const currentAgent = ` FROM agents a JOIN sessions s ON s.id=a.session
+const agentJoins = ` FROM agents a JOIN sessions s ON s.id=a.session
  JOIN boxes b ON b.session=s.id JOIN box_workspaces w ON w.box=b.id
  JOIN wf_runs r ON r.id=a.run AND r.session=a.session
  JOIN wf_nodes n ON n.run=r.id AND n.key=a.node AND n.agent=a.id
- WHERE a.session=? AND a.id=? AND s.state='open'
+ JOIN agent_grants g ON g.agent=a.id`
+
+const currentAgentWhere = ` WHERE a.session=? AND a.id=? AND s.state='open'
  AND b.state='ready' AND w.generation=? AND w.generation<>''
  AND r.state IN ('running','idle') AND n.kind='agent' AND n.state='running'`
 
-const activeAgent = currentAgent + ` AND a.state='running'`
+const activeAgent = agentJoins + currentAgentWhere + ` AND a.state='running'`
 
 // CheckSessionWorkspace verifies that session is open and workspace is its current ready box generation.
 func (s *Store) CheckSessionWorkspace(ctx context.Context, session contract.SessionID, workspace string) (Session, bool, error) {
@@ -101,15 +105,85 @@ func (s *Store) CheckMCPAgent(ctx context.Context, session contract.SessionID, i
 	return readOnly, err == nil, err
 }
 
-// AgentDispatched checks the current attempt and workspace even for a retry
-// that will only read a cached result. A local binding can be read again;
-// a provider binding without its in-memory relay must not be replayed.
-func (s *Store) AgentDispatched(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest) (bool, error) {
-	var dispatched bool
-	err := s.Read().QueryRowContext(ctx, `SELECT a.state!='running' OR EXISTS(
- SELECT 1 FROM agent_conversations c WHERE c.session=a.session AND c.agent=a.id AND c.provider<>'')`+currentAgent+`
- AND r.id=? AND n.key=?`, session, req.Turn.ID, req.Workspace, req.Turn.Run, req.Turn.Node).Scan(&dispatched)
-	return dispatched, err
+// AgentAttempt distinguishes a new dispatch, an existing provider binding and
+// a settled answer. Claims belong to a generation, starts to a single turn.
+type AgentAttempt struct {
+	Digest           [32]byte
+	Dispatched       bool
+	Conversation     Conversation
+	Claimed, Started bool
+	Result           *contract.AgentEndedRequest
+}
+
+// A fresh generation can carry recovery text into the first prompt. Keep it
+// with the binding in case the engine exits before the worker receives it.
+type agentBinding struct {
+	ConversationBinding
+	Recovery string `json:",omitempty"`
+}
+
+func matchesAgentGrant(turn contract.AgentTurn, name, dir string, readOnly bool) bool {
+	if turn.Persist != (name != "") || !turn.Post || turn.Delivery != 0 || turn.Conversation != nil {
+		return false
+	}
+	if name == "" {
+		name = "node-" + turn.Node[:min(16, len(turn.Node))]
+	}
+	tools := contract.AgentTools
+	if readOnly {
+		tools = contract.AgentReadOnlyTools
+	}
+	return name == turn.Name && turn.Dir == dir && slices.Equal(turn.Tools, tools)
+}
+
+func agentDigest(req contract.AgentDispatchRequest) ([32]byte, error) {
+	body, err := json.Marshal(req)
+	return sha256.Sum256(body), err
+}
+
+// Check ownership even for settled results whose one-shot binding is gone.
+// The digest covers the original prompt and grants, without storing a copy.
+func (s *Store) AgentAttempt(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest) (AgentAttempt, error) {
+	var a AgentAttempt
+	var raw, saved []byte
+	var settled, readOnly bool
+	var result, name, dir string
+	turn := req.Turn
+	var err error
+	a.Digest, err = agentDigest(req)
+	if err != nil {
+		return a, err
+	}
+	err = s.Read().QueryRowContext(ctx, `SELECT a.state!='running',a.transcript!='',a.result,a.dispatch_digest,
+ COALESCE(c.generation,''),c.binding,rw.generation IS NOT NULL,n.name,g.dir,g.read_only`+agentJoins+`
+ LEFT JOIN agent_conversations c ON c.session=a.session AND c.agent=a.id AND c.provider<>''
+ LEFT JOIN runtime_workers rw ON rw.session=c.session AND rw.agent=c.name AND rw.generation=c.generation`+currentAgentWhere+`
+ AND r.id=? AND n.key=? AND n.profile=? AND a.turn=? AND (c.agent IS NULL OR (c.name=? AND c.workspace=w.generation))`,
+		session, turn.ID, req.Workspace, turn.Run, turn.Node, turn.Profile.Name, turn.Turn, turn.Key()).Scan(
+		&settled, &a.Started, &result, &saved, &a.Conversation.Generation, &raw, &a.Claimed, &name, &dir, &readOnly)
+	if err != nil {
+		return a, err
+	}
+	if saved != nil && !bytes.Equal(saved, a.Digest[:]) {
+		return a, ErrTurnConflict
+	}
+	a.Dispatched = settled || saved != nil || raw != nil
+	if settled {
+		if result != "" {
+			err = json.Unmarshal([]byte(result), &a.Result)
+		}
+	} else if raw != nil {
+		// Pre-migration attempts have no prompt digest. Recheck their
+		// registered grant before forwarding any unacknowledged start.
+		if saved == nil && !matchesAgentGrant(turn, name, dir, readOnly) {
+			return a, ErrTurnConflict
+		}
+		var b agentBinding
+		err = json.Unmarshal(raw, &b)
+		a.Conversation.ConversationBinding, a.Conversation.Recovery = b.ConversationBinding, b.Recovery
+		a.Conversation.Workspace, a.Conversation.Turn = req.Workspace, contract.TurnID(turn.ID)
+	}
+	return a, err
 }
 
 // AgentWorkOn counts the provider the agent actually uses, independently of its
@@ -147,43 +221,24 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		}
 		var parent contract.TurnID
 		var run contract.WorkflowRunID
-		var node, name string
+		var node, name, dir string
 		var profile contract.ProfileName
-		var computeOnly bool
-		if err := tx.QueryRowContext(ctx, `SELECT (w.conversations AND b.harness=''),a.turn,a.run,a.node,n.name,n.profile`+activeAgent, session, turn.ID, req.Workspace).Scan(&computeOnly, &parent, &run, &node, &name, &profile); err != nil {
+		var computeOnly, readOnly bool
+		if err := tx.QueryRowContext(ctx, `SELECT (w.conversations AND b.harness=''),a.turn,a.run,a.node,n.name,n.profile,g.dir,g.read_only`+activeAgent, session, turn.ID, req.Workspace).Scan(&computeOnly, &parent, &run, &node, &name, &profile, &dir, &readOnly); err != nil {
 			return err
 		}
 		if computeOnly != (admission.Activation.Provider != "") {
 			return ErrAgentPlacement
 		}
-		if parent != turn.Turn || run != turn.Run || node != turn.Node || profile != turn.Profile.Name || profile != admission.Profile || profile == "" || turn.Conversation != nil {
-			return ErrTurnConflict
-		}
-		var readOnly bool
-		var dir string
-		if err := tx.QueryRowContext(ctx, `SELECT dir,read_only FROM agent_grants WHERE agent=?`, turn.ID).Scan(&dir, &readOnly); err != nil {
-			return err
-		}
-		if turn.Persist != (name != "") || !turn.Post || turn.Delivery != 0 {
-			return ErrTurnConflict
-		}
-		if name == "" {
-			name = "node-" + node[:min(16, len(node))]
-		}
-		if name != turn.Name {
+		if parent != turn.Turn || run != turn.Run || node != turn.Node || profile != turn.Profile.Name || profile != admission.Profile || profile == "" || !matchesAgentGrant(turn, name, dir, readOnly) {
 			return ErrTurnConflict
 		}
 		if turn.Persist {
 			c.AgentProfile = profile
 		}
 		c.ToolPolicy = "workflow"
-		tools := contract.AgentTools
 		if readOnly {
 			c.ToolPolicy = "workflow-read"
-			tools = contract.AgentReadOnlyTools
-		}
-		if !slices.Equal(turn.Tools, tools) || turn.Dir != dir {
-			return ErrTurnConflict
 		}
 		prev, err := agentConversation(ctx, tx, session, key)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -218,7 +273,16 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 				}
 			}
 		}
-		raw, err := json.Marshal(c.ConversationBinding)
+		if c.Activation.Provider != "" {
+			digest, err := agentDigest(req)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE agents SET dispatch_digest=? WHERE id=?`, digest[:], turn.ID); err != nil {
+				return err
+			}
+		}
+		raw, err := json.Marshal(agentBinding{c.ConversationBinding, c.Recovery})
 		if err != nil {
 			return err
 		}
@@ -242,7 +306,7 @@ func checkAgentConversation(ctx context.Context, q sqlQuery, session Session, c 
 		current.Model.Provider != c.Model.Provider || current.Model.ID != c.Model.ID {
 		return current, sql.ErrNoRows
 	}
-	err = q.QueryRowContext(ctx, `SELECT g.dir FROM agent_grants g WHERE g.agent=? AND EXISTS (SELECT 1`+activeAgent+`
- AND b.id=? AND w.conversations AND b.harness='')`, current.Turn, session.ID, current.Turn, c.Workspace, session.Box).Scan(&current.AgentDir)
+	err = q.QueryRowContext(ctx, `SELECT g.dir`+activeAgent+`
+ AND b.id=? AND w.conversations AND b.harness=''`, session.ID, current.Turn, c.Workspace, session.Box).Scan(&current.AgentDir)
 	return current, err
 }

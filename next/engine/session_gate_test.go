@@ -186,7 +186,7 @@ func TestColdCatalogReplaysOnlyCommittedInputs(t *testing.T) {
 	}
 	s := r.actions.service
 	next := New(r.st, nil, s.profiles, time.Now)
-	next.providerGate.loading.Store(true)
+	next.providerGate.loading = &catalogLoad{done: make(chan struct{})}
 	dispatch := func(service *Service, turn contract.TurnID, replay bool) store.SessionDispatch {
 		t.Helper()
 		start, err := service.engineEvent("r", contract.TurnStarted{})

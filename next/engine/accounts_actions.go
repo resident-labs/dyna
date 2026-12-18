@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -61,7 +60,7 @@ type AccountActions struct {
 	modelsMu sync.Mutex
 	models   map[string][]string
 	modelsAt time.Time
-	loading  atomic.Bool
+	loading  *catalogLoad
 }
 
 // A service owns the gate even when it has no model proxy, as in webdev.

@@ -2,8 +2,6 @@ package engine
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"path/filepath"
@@ -11,6 +9,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/prompt"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/harness"
@@ -55,10 +54,6 @@ func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, 
 	if problem != nil {
 		return response, problem
 	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return response, invalid(err.Error())
-	}
 	// Register before admission. No retry, including one racing the commit,
 	// can allocate a second worker or resolve a changed profile.
 	admission, links := s.runtime.ctx, s.runtime.links
@@ -66,9 +61,11 @@ func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, 
 		admission = context.WithoutCancel(ctx)
 		links = admission
 	}
-	digest := sha256.Sum256(body)
 	for {
-		dispatched, err := s.store.AgentDispatched(ctx, session.ID, req)
+		attempt, err := s.store.AgentAttempt(ctx, session.ID, req)
+		if errors.Is(err, store.ErrTurnConflict) {
+			return response, forbidden()
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			return response, &contract.Error{Code: contract.ErrNotFound, Message: "agent attempt or workspace is no longer current"}
 		}
@@ -78,7 +75,7 @@ func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, 
 		// A slot can open before the first compute GET after an engine
 		// restart. Wait on the original POST, not a relay that outlives its
 		// caller. An admitted attempt can always rejoin or collect its answer.
-		if !dispatched {
+		if !attempt.Dispatched {
 			handle, p := s.lockSession(ctx, session.ID)
 			if p != nil {
 				return response, p
@@ -97,13 +94,16 @@ func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, 
 				return response, failure(ctx.Err())
 			}
 		}
-		relay, start, problem := s.relays.join(admission, links, session.ID, req.Turn.ID, digest, dispatched)
+		relay, start, problem := s.relays.join(admission, links, session.ID, req.Turn.ID, attempt)
 		if problem != nil {
 			return response, problem
 		}
+		if relay == nil {
+			return contract.AgentDispatchResponse{Result: attempt.Result}, nil
+		}
 		if start {
 			go func() {
-				answer, problem := s.dispatchAgent(relay, caller, session, req)
+				answer, problem := s.dispatchAgent(relay, caller, session, req, attempt.Conversation)
 				s.relays.finish(relay, answer, problem)
 			}()
 		}
@@ -126,15 +126,18 @@ func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, 
 // change observed between the caller's wait and the binding transaction.
 var workspaceChangedBeforeBinding = &contract.Error{Code: contract.ErrUnavailable, Message: "workspace disconnected before agent binding"}
 
-func (s *Service) dispatchAgent(relay *agentRelay, caller contract.Principal, session store.Session, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, *contract.Error) {
+func (s *Service) dispatchAgent(relay *agentRelay, caller contract.Principal, session store.Session, req contract.AgentDispatchRequest, bound store.Conversation) (contract.AgentDispatchResponse, *contract.Error) {
 	var response contract.AgentDispatchResponse
-	generation, err := id("agent_", s.now())
-	if err != nil {
-		return response, failure(err)
-	}
-	bound, problem := s.bindAgent(relay, session, req, generation)
-	if problem != nil {
-		return response, problem
+	if bound.Activation.Provider == "" {
+		generation, err := id("agent_", s.now())
+		if err != nil {
+			return response, failure(err)
+		}
+		var problem *contract.Error
+		bound, problem = s.bindAgent(relay, session, req, generation)
+		if problem != nil {
+			return response, problem
+		}
 	}
 	turn := req.Turn
 	turn.Conversation = &bound.ConversationStart
@@ -142,7 +145,24 @@ func (s *Service) dispatchAgent(relay *agentRelay, caller contract.Principal, se
 	if bound.Activation.Provider == "" {
 		return contract.AgentDispatchResponse{Conversation: bound.ConversationStart, Profile: turn.Profile}, nil
 	}
-	result := s.runRemoteAgent(relay, caller, turn, s.runtimeTarget(session, turn.Key(), bound))
+	target := s.runtimeTarget(session, turn.Key(), bound)
+	if relay.rejoin {
+		// The binding is authoritative even after a profile edit. A replaced
+		// activation cannot serve it. ClaimWorker checks again at launch.
+		if _, _, err := s.store.CheckConversation(relay.ctx, target.binding, private.Pin{Turn: bound.Turn}); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				// A report without a relay may have committed since the lookup.
+				if latest, err := s.store.AgentAttempt(relay.ctx, session.ID, req); err == nil && latest.Result != nil {
+					return contract.AgentDispatchResponse{Result: latest.Result}, nil
+				}
+			}
+			return response, conversationProblem(err)
+		}
+	}
+	result := s.runRemoteAgent(relay, caller, turn, target)
+	if result.ID == "" {
+		return response, failure(context.Canceled)
+	}
 	return contract.AgentDispatchResponse{Result: &result}, nil
 }
 
@@ -195,8 +215,8 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	var pending <-chan struct{}
 	s.relays.mu.Lock()
 	relay := s.relays.remote[req.ID]
-	unstarted := relay != nil && !relay.launched
-	if relay != nil && (req.Abandoned || unstarted) {
+	unstarted := relay != nil && !relay.claimed && !relay.launched
+	if relay != nil && (req.Abandoned || !relay.launched) {
 		relay.ready = false
 		relay.stopRetries()
 		if relay.launched && agent.Transcript == "" {
@@ -270,7 +290,7 @@ func (s *Service) commitAgentEnd(ctx context.Context, caller contract.Principal,
 		// A compute cancellation can only preserve a named binding when
 		// this relay positively identified it as remote and never launched.
 		s.relays.mu.Lock()
-		if relay.provider && !relay.launched {
+		if relay.provider && !relay.claimed && !relay.launched {
 			req.Abandoned = false
 		}
 		s.relays.mu.Unlock()
@@ -281,6 +301,10 @@ func (s *Service) commitAgentEnd(ctx context.Context, caller contract.Principal,
 	}
 	if !changed {
 		return contract.AgentEndedResponse{}, nil
+	}
+	if relay == nil {
+		// A dispatch can register while this report is joining compute.
+		relay = s.relays.relay(req.ID)
 	}
 	if relay != nil {
 		s.relays.mu.Lock()

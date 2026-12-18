@@ -56,6 +56,18 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 		if problem != nil {
 			return zero, problem
 		}
+		var load *catalogLoad
+		if errors.As(err, &load) {
+			select {
+			case <-ctx.Done():
+				return zero, failure(ctx.Err())
+			case <-load.done:
+				if load.err != nil {
+					return zero, failure(load.err)
+				}
+				continue
+			}
+		}
 		if errors.Is(err, store.ErrAdmissionStale) {
 			continue
 		}
@@ -72,13 +84,15 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 // One attempt, independent of how many times compute reconnects to await it.
 // The digest covers the original, unmodified request including its workspace.
 type agentRelay struct {
-	id       contract.AgentID
-	session  contract.SessionID
-	digest   [32]byte
-	ctx      context.Context
-	cancel   context.CancelFunc
-	messages chan contract.BoxMessage
-	gone     chan struct{} // the remote link has returned
+	id              contract.AgentID
+	session         contract.SessionID
+	digest          [32]byte
+	rejoin, started bool
+	claimed         bool // inherited generation claim, not proof this turn was admitted
+	ctx             context.Context
+	cancel          context.CancelFunc
+	messages        chan contract.BoxMessage
+	gone            chan struct{} // the remote link has returned
 
 	retries     context.Context
 	stopRetries context.CancelFunc
@@ -94,8 +108,8 @@ type agentRelay struct {
 	waiters int
 	ready   bool
 	expiry  *time.Timer
-	// False from registration until the first launch decision. Only an
-	// uninterrupted sequence of explicit refusals restores that proof.
+	// Launch decision for this turn. An inherited generation claim alone
+	// does not admit a queued turn, nor can we rule out an earlier start.
 	launched bool
 }
 
@@ -122,11 +136,11 @@ func (r *agentRelays) ready(session contract.SessionID) map[contract.AgentID]boo
 	return ids
 }
 
-func (r *agentRelays) join(admission, links context.Context, session contract.SessionID, id contract.AgentID, digest [32]byte, dispatched bool) (*agentRelay, bool, *contract.Error) {
+func (r *agentRelays) join(admission, links context.Context, session contract.SessionID, id contract.AgentID, attempt store.AgentAttempt) (*agentRelay, bool, *contract.Error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if relay := r.remote[id]; relay != nil {
-		if relay.session != session || relay.digest != digest {
+		if relay.session != session || relay.digest != attempt.Digest {
 			return nil, false, forbidden()
 		}
 		if relay.answer.Result == nil && relay.expiry != nil {
@@ -136,7 +150,10 @@ func (r *agentRelays) join(admission, links context.Context, session contract.Se
 		relay.waiters++
 		return relay, false, nil
 	}
-	if dispatched {
+	if attempt.Result != nil {
+		return nil, false, nil
+	}
+	if attempt.Dispatched && attempt.Conversation.Activation.Provider == "" {
 		return nil, false, &contract.Error{Code: contract.ErrConflict, Message: "the agent was interrupted and its answer is unavailable; check the workspace before repeating work"}
 	}
 	if r.remote == nil {
@@ -147,7 +164,8 @@ func (r *agentRelays) join(admission, links context.Context, session contract.Se
 	ctx, closeLink := context.WithCancel(links)
 	retries, stopRetries := context.WithCancel(admission)
 	cancel := func() { stopRetries(); closeLink() }
-	relay := &agentRelay{id: id, session: session, digest: digest, ctx: ctx, cancel: cancel, waiters: 1,
+	relay := &agentRelay{id: id, session: session, digest: attempt.Digest, rejoin: attempt.Dispatched, started: attempt.Started,
+		provider: attempt.Dispatched, claimed: attempt.Claimed, launched: attempt.Started, ctx: ctx, cancel: cancel, waiters: 1,
 		retries: retries, stopRetries: stopRetries, gone: make(chan struct{}),
 		messages: make(chan contract.BoxMessage, 18), ended: make(chan contract.AgentEndedRequest, 1), done: make(chan struct{})}
 	r.remote[id] = relay
@@ -280,10 +298,15 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 		} else if admission.Err() != nil || !relay.ready {
 			relay.ready = false
 			s.relays.mu.Unlock()
+			// Even a refusal now cannot prove what the previous engine ran.
+			end := &contract.AgentEndedRequest{ID: relay.id, Outcome: contract.TurnStopped, Abandoned: relay.claimed}
 			if errors.Is(admission.Err(), context.DeadlineExceeded) {
-				return &contract.AgentEndedRequest{ID: relay.id, Outcome: contract.TurnFailed, Error: "provider admission timed out; this agent did not start"}
+				end.Outcome, end.Error = contract.TurnFailed, "provider admission timed out; this agent did not start"
+				if relay.claimed {
+					end.Error = "provider admission timed out; this agent's result is unknown"
+				}
 			}
-			return &contract.AgentEndedRequest{ID: relay.id, Outcome: contract.TurnStopped}
+			return end
 		}
 		relay.launched = true
 		s.relays.mu.Unlock()
@@ -331,7 +354,12 @@ func (s *Service) runRemoteAgent(relay *agentRelay, caller contract.Principal, t
 	default:
 	}
 	if relay.retries.Err() == nil {
-		relay.messages <- contract.BoxMessage{Body: turn}
+		// An unacknowledged start goes only to its original worker. It
+		// deduplicates by ID before opening a session. After agent.started
+		// the worker is already running and wants only controls.
+		if !relay.started {
+			relay.messages <- contract.BoxMessage{Body: turn}
+		}
 		relay.ready = true
 	}
 	s.relays.mu.Unlock()
@@ -382,6 +410,12 @@ func (s *Service) runRemoteAgent(relay *agentRelay, caller contract.Principal, t
 			return answer
 		default:
 		}
+	}
+	// Shutdown cuts the host socket before cancelling the link context.
+	// Neither event is a worker failure. Leave the attempt for the next
+	// engine, including a queued launch the drain refused.
+	if s.runtime.ctx != nil && s.runtime.ctx.Err() != nil || s.runtime.links != nil && s.runtime.links.Err() != nil {
+		return contract.AgentEndedRequest{}
 	}
 	// Only an ambiguous disconnect abandons the binding. A clean capacity
 	// refusal keeps the parked name available to the next attempt.

@@ -241,7 +241,7 @@ func TestAgentCapacityStopBetweenBindingAndReady(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			relay, _, _ := r.s.relays.join(ctx, ctx, r.child, turn.ID, [32]byte{}, false)
+			relay, _, _ := r.s.relays.join(ctx, ctx, r.child, turn.ID, store.AgentAttempt{})
 			bound, problem := r.s.bindAgent(relay, session, contract.AgentDispatchRequest{Workspace: "compute", Turn: turn}, "generation")
 			if problem != nil {
 				t.Fatal(problem)
@@ -306,7 +306,7 @@ func TestAgentCapacityBoundAndAmbiguousDisconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := new(Service)
 		ctx := t.Context()
-		relay, _, _ := s.relays.join(ctx, ctx, "owner", "waiting", [32]byte{}, false)
+		relay, _, _ := s.relays.join(ctx, ctx, "owner", "waiting", store.AgentAttempt{})
 		relay.ready = true
 		calls := 0
 		target := runtimeTarget{serve: func(context.Context, <-chan contract.BoxMessage, *runtimeAdmission) error {
@@ -318,7 +318,7 @@ func TestAgentCapacityBoundAndAmbiguousDisconnect(t *testing.T) {
 		if result == nil || result.Abandoned || result.Outcome != contract.TurnFailed || time.Since(start) != 5*time.Minute || calls < 2 || calls > 35 {
 			t.Fatalf("after %v and %d calls: %+v", time.Since(start), calls, result)
 		}
-		relay, _, _ = s.relays.join(ctx, ctx, "owner", "lost", [32]byte{}, false)
+		relay, _, _ = s.relays.join(ctx, ctx, "owner", "lost", store.AgentAttempt{})
 		relay.ready = true
 		relay.messages <- contract.BoxMessage{Body: contract.AgentTurn{ID: relay.id}}
 		calls = 0
@@ -368,7 +368,7 @@ func TestAgentShutdownStopsCapacityRetriesNotActiveLinks(t *testing.T) {
 	links := t.Context()
 	admission, shutdown := context.WithCancel(links)
 	defer shutdown()
-	relay, _, _ := s.relays.join(admission, links, "owner", "queued", [32]byte{}, false)
+	relay, _, _ := s.relays.join(admission, links, "owner", "queued", store.AgentAttempt{})
 	defer relay.cancel()
 	relay.ready = true
 	calls := 0
@@ -443,7 +443,7 @@ func TestAgentPreflightRetryBoundary(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := new(Service)
 				ctx := t.Context()
-				relay, _, _ := s.relays.join(ctx, ctx, "owner", "agent", [32]byte{}, false)
+				relay, _, _ := s.relays.join(ctx, ctx, "owner", "agent", store.AgentAttempt{})
 				defer relay.cancel()
 				relay.ready = true
 				calls := 0

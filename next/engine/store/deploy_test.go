@@ -52,7 +52,7 @@ func TestDeployHostsReadsOldSchemaWithoutOpeningStore(t *testing.T) {
 		}
 	}
 	// The new helper runs against the old engine's live schema before install.
-	if _, err := s.writer.Exec(dropHostRoleLedger + "UPDATE meta SET value='153' WHERE key='schema_version'"); err != nil {
+	if _, err := s.writer.Exec(dropAfter153 + "UPDATE meta SET value='153' WHERE key='schema_version'"); err != nil {
 		t.Fatal(err)
 	}
 	hosts, err := DeployHosts(ctx, dir)

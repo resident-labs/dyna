@@ -21,7 +21,9 @@ func TestUpgradeRetainsHeldRemovalsAndFinishesClose(t *testing.T) {
 			boxes := &closeBoxes{}
 			st, r, now, view := newClosingRigAt(t, dir, contract.BoxClosing, boxes)
 			if err := st.Write(ctx, func(tx *sql.Tx) error {
-				_, err := tx.Exec(`ALTER TABLE provider_activations DROP COLUMN quota_room;
+				_, err := tx.Exec(`ALTER TABLE agents DROP COLUMN result;
+ ALTER TABLE agents DROP COLUMN dispatch_digest;
+ ALTER TABLE provider_activations DROP COLUMN quota_room;
  ALTER TABLE agy_limits DROP COLUMN notice_sent;
  ALTER TABLE agy_limits DROP COLUMN notice_room;
  ALTER TABLE agy_limits DROP COLUMN last_denial;

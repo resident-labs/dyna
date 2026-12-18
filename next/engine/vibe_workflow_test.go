@@ -12,6 +12,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/api"
+	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
@@ -66,7 +67,7 @@ func TestVibeWorkflowOnGovernedPiGUsesOwnActivationAndRegisteredGrant(t *testing
 	server := api.New(newBoxService(r.s), nil)
 	server.SetConversations(r.s)
 	handler := server.Conversation(r.s.runtimeTarget(session, req.Turn.Key(), c).binding, nil, func() {})
-	relay, _, p := r.s.relays.join(ctx, ctx, r.child, started.Agent, [32]byte{}, false)
+	relay, _, p := r.s.relays.join(ctx, ctx, r.child, started.Agent, store.AgentAttempt{})
 	if p != nil {
 		t.Fatal(p)
 	}

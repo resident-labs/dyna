@@ -309,6 +309,7 @@ func Run(ctx context.Context, cfg Config) error {
 	})
 	apiServer.Build = build
 	apiServer.Restart = restart
+	apiServer.Stopping = ctx.Done()
 	apiServer.SetGHRoute(func(room contract.RoomID) http.Handler {
 		return accountGH(st, credentials, accountClients, room)
 	})
