@@ -492,7 +492,8 @@ func TestClosingDetachesHostRuns(t *testing.T) {
 
 func TestRestoreHostJobs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := contract.BoxHostJob{Job: "job_2", Host: "h", ClientID: "original", Command: "make", Description: "Build", Cwd: "repo", Timeout: 7200, Started: time.Now().Add(-14 * time.Minute)}
+		h := contract.BoxHostJob{Job: "job_2", Host: "h", ClientID: "original", Command: "make", Description: "Build token=abc123def456", Cwd: "repo", Timeout: 7200, Started: time.Now().Add(-14 * time.Minute)}
+		const description = "Build token=[masked]"
 		asked := make(chan Run, 2)
 		release := make(chan struct{})
 		r := hostRig(func(ctx context.Context, run Run, out io.Writer) (int, bool, *contract.Error) {
@@ -517,7 +518,7 @@ func TestRestoreHostJobs(t *testing.T) {
 		if len(asked) != 1 {
 			t.Fatalf("rejoined %d times", len(asked))
 		}
-		if got := <-asked; got.ClientID != h.ClientID || got.Job != h.Job || got.Host != h.Host || got.Command != h.Command || got.Description != h.Description || got.Cwd != h.Cwd || got.Timeout != h.Timeout {
+		if got := <-asked; got.ClientID != h.ClientID || got.Job != h.Job || got.Host != h.Host || got.Command != h.Command || got.Description != description || got.Cwd != h.Cwd || got.Timeout != h.Timeout {
 			t.Fatalf("rejoined with %+v", got)
 		}
 		if jobs, hosts := r.server.Running(); len(jobs) != 1 || jobs[0] != h.Job || len(hosts) != 1 || hosts[0] != h.Job {
@@ -528,7 +529,7 @@ func TestRestoreHostJobs(t *testing.T) {
 		if err != nil || len(list.(Jobs).Jobs) != 1 || list.(Jobs).Jobs[0] != want {
 			t.Fatalf("list: %+v, %v", list, err)
 		}
-		if view := r.server.View(false); len(view) != 1 || view[0].Job != h.Job || view[0].Started != h.Started || !view[0].Running || !view[0].Reset || view[0].Description != h.Description {
+		if view := r.server.View(false); len(view) != 1 || view[0].Job != h.Job || view[0].Started != h.Started || !view[0].Running || !view[0].Reset || view[0].Description != description {
 			t.Fatalf("running view %+v", view)
 		}
 		// Advance the synthetic clock through the next marks, without replaying the one at five minutes.
@@ -543,7 +544,7 @@ func TestRestoreHostJobs(t *testing.T) {
 			}
 		}
 		close(release)
-		if report := <-r.reports; report.Job != h.Job || report.Silent || report.ExitCode != 3 || report.Tail != "done\n" {
+		if report := <-r.reports; report.Job != h.Job || report.Description != description || report.Silent || report.ExitCode != 3 || report.Tail != "done\n" {
 			t.Fatalf("report %+v", report)
 		}
 		if view := r.server.View(false); len(view) != 1 || view[0].Running || view[0].Text != "done\n" || view[0].ExitCode != 3 {
