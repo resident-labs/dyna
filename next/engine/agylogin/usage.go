@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -31,17 +30,16 @@ const (
 )
 
 type usageEntry struct {
-	at    time.Time
-	usage contract.AccountUsage
-	ok    bool
+	started, at time.Time
+	usage       contract.AccountUsage
+	ok          bool
 }
 
 type usageReader struct {
-	mu      sync.Mutex
-	cache   map[contract.AccountID]usageEntry
-	gen     map[contract.AccountID]uint64
-	flights singleflight.Group
-	slots   chan struct{}
+	mu    sync.Mutex
+	cache map[contract.AccountID]usageEntry
+	gen   map[contract.AccountID]uint64
+	slots chan struct{}
 }
 
 func newUsageReader() *usageReader {
@@ -61,7 +59,6 @@ func (l *Logins) ClearUsageCache(id contract.AccountID) {
 	delete(l.usage.cache, id)
 	l.usage.gen[id]++
 	l.usage.mu.Unlock()
-	l.usage.flights.Forget(string(id))
 }
 
 // ReadUsage runs `agy usage --json` in a private HOME with an opaque 0600 copy of the account's token.
@@ -69,49 +66,45 @@ func (l *Logins) ClearUsageCache(id contract.AccountID) {
 // not installed or predates `agy usage` (1.5.22); fresh is true only when this call actually probed the CLI
 // rather than returning a cached reading. Never logs stdout or stderr.
 func (l *Logins) ReadUsage(ctx context.Context, id contract.AccountID) (contract.AccountUsage, bool, bool) {
+	return l.ReadUsageSince(ctx, id, time.Time{})
+}
+
+// ReadUsageSince treats a probe that began before the requested check as
+// stale, even if it finished later. Recheck after taking the single CLI slot
+// so concurrent readers share a probe only if it meets their freshness needs.
+func (l *Logins) ReadUsageSince(ctx context.Context, id contract.AccountID, since time.Time) (contract.AccountUsage, bool, bool) {
 	if l == nil || l.usage == nil {
 		return contract.AccountUsage{}, false, false
 	}
-	now := l.cfg.Now()
-	if entry, hit := l.cachedUsage(id, now); hit {
+	cached := func() (usageEntry, bool) {
+		l.usage.mu.Lock()
+		defer l.usage.mu.Unlock()
+		entry, ok := l.usage.cache[id]
+		return entry, ok && !entry.started.Before(since) && l.cfg.Now().Sub(entry.at) < usageAge
+	}
+	if entry, hit := cached(); hit {
 		return entry.usage, entry.ok, false
 	}
-	type result struct {
-		usage contract.AccountUsage
-		ok    bool
-		fresh bool
+	select {
+	case l.usage.slots <- struct{}{}:
+		defer func() { <-l.usage.slots }()
+	case <-ctx.Done():
+		return contract.AccountUsage{AccountID: id, Provider: string(contract.ProviderAgy), Windows: []contract.UsageWindow{}, Cause: contract.UsageUnreachable}, true, false
 	}
-	v, _, _ := l.usage.flights.Do(string(id), func() (any, error) {
-		now := l.cfg.Now()
-		if entry, hit := l.cachedUsage(id, now); hit {
-			return result{entry.usage, entry.ok, false}, nil
-		}
-		select {
-		case l.usage.slots <- struct{}{}:
-			defer func() { <-l.usage.slots }()
-		case <-ctx.Done():
-			return result{contract.AccountUsage{AccountID: id, Provider: string(contract.ProviderAgy), Windows: []contract.UsageWindow{}, Cause: contract.UsageUnreachable}, true, false}, nil
-		}
-		l.usage.mu.Lock()
-		gen := l.usage.gen[id]
-		l.usage.mu.Unlock()
-		usage, ok := l.probeUsage(ctx, id)
-		l.usage.mu.Lock()
-		if l.usage.gen[id] == gen {
-			l.usage.cache[id] = usageEntry{at: l.cfg.Now(), usage: usage, ok: ok}
-		}
-		l.usage.mu.Unlock()
-		return result{usage, ok, true}, nil
-	})
-	res := v.(result)
-	return res.usage, res.ok, res.fresh
-}
-
-func (l *Logins) cachedUsage(id contract.AccountID, now time.Time) (usageEntry, bool) {
+	if entry, hit := cached(); hit {
+		return entry.usage, entry.ok, false
+	}
 	l.usage.mu.Lock()
-	defer l.usage.mu.Unlock()
-	entry, ok := l.usage.cache[id]
-	return entry, ok && now.Sub(entry.at) < usageAge
+	gen := l.usage.gen[id]
+	l.usage.mu.Unlock()
+	started := l.cfg.Now()
+	usage, ok := l.probeUsage(ctx, id)
+	l.usage.mu.Lock()
+	if l.usage.gen[id] == gen {
+		l.usage.cache[id] = usageEntry{started: started, at: l.cfg.Now(), usage: usage, ok: ok}
+	}
+	l.usage.mu.Unlock()
+	return usage, ok, true
 }
 
 func (l *Logins) probeUsage(ctx context.Context, id contract.AccountID) (contract.AccountUsage, bool) {
@@ -343,7 +336,8 @@ func parseUsageJSON(raw []byte) ([]contract.UsageWindow, bool) {
 }
 
 // GeminiQuota ignores third-party and model-specific meters. A full
-// primary bucket with no known reset proves neither a transfer nor headroom.
+// primary bucket with a missing or elapsed reset proves neither exhaustion
+// nor headroom. Only a later reading can show that capacity has returned.
 func GeminiQuota(windows []contract.UsageWindow, now time.Time) (spent, available bool) {
 	var unknown bool
 	for _, w := range windows {
@@ -354,9 +348,7 @@ func GeminiQuota(windows []contract.UsageWindow, now time.Time) (spent, availabl
 			if w.ResetsAt.After(now) {
 				return true, false
 			}
-			if w.ResetsAt.IsZero() {
-				unknown = true
-			}
+			unknown = true
 		}
 		available = true
 	}

@@ -53,6 +53,7 @@ type AccountActions struct {
 	// switchPoll is how often it looks. Tests shorten them.
 	switchMu               sync.Mutex
 	switchWait, switchPoll time.Duration
+	quotaPending           map[contract.AccountProvider]quotaWait // only used by RunQuotaTransfers
 	healMu                 sync.Mutex
 	healing                map[contract.AccountProvider]*runtimeRecovery
 	healWG                 sync.WaitGroup
@@ -244,13 +245,11 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 			// A row whose token file is missing, which a crash between the two leaves, is listed as needing a sign-in and can be removed.
 			if _, err := os.Stat(s.service.layout.HostAgyToken(string(account.ID))); err != nil {
 				listed.State, listed.Reason = contract.AccountSignInExpired, contract.AccountCredentialMissing
-			} else if until, ok := limits[account.ID]; ok {
-				u := until
-				listed.LimitedUntil, listed.PauseReason = &u, "quota_reached"
+			} else if limit, ok := limits[account.ID]; ok {
+				listed.LimitedUntil, listed.PauseReason = &limit.Until, "quota_reached"
 			} else if listed.Active {
-				if until, ok := limits["main"]; ok {
-					u := until
-					listed.LimitedUntil, listed.PauseReason = &u, "quota_reached"
+				if limit, ok := limits["main"]; ok {
+					listed.LimitedUntil, listed.PauseReason = &limit.Until, "quota_reached"
 				}
 			}
 			accounts = append(accounts, listed)
@@ -266,8 +265,8 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 		listed := contract.Account{ID: account.ID, Label: account.Label, Provider: contract.ProviderVibe, State: contract.AccountConnected, Rooms: []contract.RoomID{}, Preferred: []contract.RoomID{}, Active: row.Serving() && row.Account == account.ID}
 		if !s.service.vibeSignedIn(account.ID) {
 			listed.State, listed.Reason = contract.AccountSignInExpired, contract.AccountCredentialMissing
-		} else if until, ok := limits[account.ID]; ok {
-			listed.LimitedUntil, listed.PauseReason = &until, "quota_reached"
+		} else if limit, ok := limits[account.ID]; ok {
+			listed.LimitedUntil, listed.PauseReason = &limit.Until, "quota_reached"
 		}
 		accounts = append(accounts, listed)
 	}
@@ -579,8 +578,7 @@ func (s *AccountActions) PublishAgy(ctx context.Context, id contract.AccountID, 
 }
 
 // AgyQuotas reads usage for added Antigravity accounts via `agy usage --json` (5-min cached, serialized).
-// When a fresh reading shows Gemini headroom for an account that still has an active `agy_limits` row,
-// it lifts that remembered limit early without waiting for the stored deadline.
+// Only a fresh reading after the meter has had time to catch up can lift a hold.
 func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage {
 	if s.agy == nil {
 		return nil
@@ -590,7 +588,7 @@ func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage 
 		return nil
 	}
 	activations, _ := s.service.store.ProviderActivations(ctx)
-	now := time.Now()
+	now := s.service.now()
 	limits, _ := s.service.store.ACPLimits(ctx, now)
 	var out []contract.AccountUsage
 	for _, account := range accounts {
@@ -600,13 +598,9 @@ func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage 
 		}
 		usage.Label = account.Label
 		usage.Active = activations.Providers[contract.ProviderAgy].Serving() && account.ID == activations.Providers[contract.ProviderAgy].Account
-		if _, available := agylogin.GeminiQuota(usage.Windows, now); fresh && usage.Cause == contract.UsageOK && available {
-			_, limited := limits[account.ID]
-			if !limited && usage.Active {
-				_, limited = limits["main"]
-			}
-			if limited {
-				_ = s.service.store.ClearACPLimit(ctx, account.ID, now)
+		if limit, limited := limits[account.ID]; limited && fresh && usage.Cause == contract.UsageOK && !now.Before(limit.LastDenial.Add(agyRecoveryGrace)) {
+			if _, available := agylogin.GeminiQuota(usage.Windows, now); available {
+				_ = s.service.store.RecoverAgyLimit(ctx, account.ID, limit, now)
 			}
 		}
 		out = append(out, usage)

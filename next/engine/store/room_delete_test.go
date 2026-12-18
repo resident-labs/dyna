@@ -15,7 +15,9 @@ func TestDeleteRoomClearsEveryReferenceToWhatItRemoves(t *testing.T) {
 	}
 	defer s.Close()
 	statements := strings.Join(deleteRoom, "\n")
-	rows, err := s.Read().QueryContext(context.Background(), `SELECT m.name,f."table" FROM sqlite_master m, pragma_foreign_key_list(m.name) f WHERE m.type='table'`)
+	// SQLite itself clears nullable references declared ON DELETE SET NULL.
+	rows, err := s.Read().QueryContext(context.Background(), `SELECT m.name,f."table" FROM sqlite_master m, pragma_foreign_key_list(m.name) f WHERE m.type='table'
+ AND NOT (f.on_delete='SET NULL' AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) c WHERE c.name=f."from" AND NOT c."notnull"))`)
 	if err != nil {
 		t.Fatal(err)
 	}

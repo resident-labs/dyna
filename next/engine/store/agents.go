@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 )
 
 // AgentRunning is the state of an agent turn that has not ended. An ended one has its turn's outcome.
@@ -70,7 +71,8 @@ func (s *Store) EndAgent(ctx context.Context, session contract.SessionID, ended 
 		}
 		changed = true
 		if ended.QuotaAccount != "" {
-			if err := s.recordACPLimit(ctx, tx, ended.QuotaProvider, ended.QuotaAccount, ended.QuotaRoom, at, ended.ModelRetryAfterSeconds); err != nil {
+			served := private.Activation{Provider: ended.QuotaProvider, Account: ended.QuotaAccount, Generation: ended.QuotaGeneration}
+			if err := s.recordACPLimit(ctx, tx, served, ended.QuotaRoom, at, ended.ModelRetryAfterSeconds); err != nil {
 				return err
 			}
 		}

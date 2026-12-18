@@ -130,6 +130,7 @@ type AgentEndedRequest struct {
 	QuotaRoom              RoomID          `json:"-"`
 	QuotaProvider          AccountProvider `json:"-"`
 	QuotaAccount           AccountID       `json:"-"`
+	QuotaGeneration        int64           `json:"-"`
 }
 type AgentEndedResponse struct{}
 

@@ -97,7 +97,7 @@ func TestRuntimeUpgradePrecedesMigration(t *testing.T) {
 			if _, err := r.s.RecordEngineStart(ctx, "old", r.now); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.s.writer.Exec(`DROP TABLE runtime_checkpoints;UPDATE meta SET value='161' WHERE key='schema_version';UPDATE rooms SET paused_at=1`); err != nil {
+			if _, err := r.s.writer.Exec(dropAfter163 + `DROP TABLE runtime_checkpoints;UPDATE meta SET value='161' WHERE key='schema_version';UPDATE rooms SET paused_at=1`); err != nil {
 				t.Fatal(err)
 			}
 			p, err := PreviewRuntimeUpgrade(ctx, l.Data, 1)
