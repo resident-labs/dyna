@@ -16,6 +16,56 @@ import (
 	"github.com/resident-labs/dyna/engine/lifecycle"
 )
 
+type waitingRepositories struct {
+	entered chan struct{}
+	fail    chan struct{}
+}
+
+func (r waitingRepositories) Get(ctx context.Context, _ contract.SessionID, _ contract.HostName, _ bool) ([]contract.BoxRepo, error) {
+	close(r.entered)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-r.fail:
+		return nil, errors.New("fetch failed")
+	}
+}
+
+func TestStartStatusDuringRepositoryPreparation(t *testing.T) {
+	for _, mode := range []string{"failure", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRestartFixture(t)
+			f.exec(t, `UPDATE boxes SET state='creating',want='run',failures=0,due_at=0 WHERE id='b'`)
+			r := f.svc.Reconciler()
+			repos := waitingRepositories{entered: make(chan struct{}), fail: make(chan struct{})}
+			r.SetRepositories(repos)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-repos.entered:
+			case <-ctx.Done():
+				t.Fatal("repository preparation never started")
+			}
+			status := f.runtime.StartStatus("b")
+			if status == nil || status.Step != contract.StartRepository || status.StartedAt.IsZero() || status.Label(status.StartedAt.Add(time.Minute)) != "Starting on old · preparing repository (1 min)" {
+				t.Errorf("during repository preparation: %+v", status)
+			}
+			if mode == "cancel" {
+				r.CancelStart("b")
+			} else {
+				close(repos.fail)
+			}
+			r.Wait()
+			if status := f.runtime.StartStatus("b"); status != nil {
+				t.Errorf("stale repository status: %+v", status)
+			}
+		})
+	}
+}
+
 func TestStartStepDeadlineNamesHostAndStep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := &Boxes{}

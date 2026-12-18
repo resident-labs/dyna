@@ -9,6 +9,7 @@ import (
 type StartStep string
 
 const (
+	StartRepository   StartStep = "repository"
 	StartInstructions StartStep = "instructions"
 	StartBinary       StartStep = "binary"
 	StartBuildCache   StartStep = "build_cache"
@@ -40,6 +41,8 @@ func (s BoxStartStatus) Label(now time.Time) string {
 
 func (s StartStep) Label() string {
 	switch s {
+	case StartRepository:
+		return "preparing repository"
 	case StartInstructions:
 		return "syncing instructions"
 	case StartBinary:

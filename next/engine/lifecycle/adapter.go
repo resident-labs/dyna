@@ -37,6 +37,12 @@ type BoxAdapter interface {
 	Recreate(context.Context, BoxSpec, string) error
 }
 
+// StartReporter lets preparation before Create share the runtime's start status.
+// An empty step clears the status.
+type StartReporter interface {
+	SetStartStep(contract.BoxID, contract.HostName, contract.StartStep)
+}
+
 // LeftoverCleanup describes confirmed physical work, never deletion permission.
 type LeftoverCleanup uint8
 

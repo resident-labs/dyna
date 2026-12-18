@@ -168,7 +168,7 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 	if err := b.Store.CheckBoxAccess(ctx, spec.Host, spec.Box); err != nil {
 		return "", err
 	}
-	defer func() { b.mu.Lock(); delete(b.starts, spec.Box); b.mu.Unlock() }()
+	defer b.SetStartStep(spec.Box, spec.Host, "")
 	steps := box.NewStepLog("box " + string(spec.Box))
 	run := func(step contract.StartStep, label string, work func(context.Context) error) error {
 		if err := b.startStep(ctx, spec, step, work); err != nil {
@@ -357,7 +357,7 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 		return err
 	}
 	spec := lifecycle.BoxSpec{Box: id, Host: record.Host}
-	defer func() { b.mu.Lock(); delete(b.starts, id); b.mu.Unlock() }()
+	defer b.SetStartStep(spec.Box, spec.Host, "")
 	run := func(step contract.StartStep, work func(context.Context) error) error {
 		return b.startStep(ctx, spec, step, work)
 	}
@@ -528,7 +528,7 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 	if err := b.Store.CheckBoxAccess(ctx, spec.Host, spec.Box); err != nil {
 		return err
 	}
-	defer func() { b.mu.Lock(); delete(b.starts, spec.Box); b.mu.Unlock() }()
+	defer b.SetStartStep(spec.Box, spec.Host, "")
 	run := func(step contract.StartStep, work func(context.Context) error) error {
 		return b.startStep(ctx, spec, step, work)
 	}

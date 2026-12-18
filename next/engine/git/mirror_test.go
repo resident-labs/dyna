@@ -3,13 +3,76 @@ package git
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/box"
 )
+
+func TestGitRunnerCancellationStopsHTTPHelper(t *testing.T) {
+	// git-remote-http inherits git's stderr pipe. Hold its request open
+	// until the helper itself exits, even if the parent git is gone.
+	started, disconnected := make(chan struct{}), make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		close(started)
+		select {
+		case <-req.Context().Done():
+			close(disconnected)
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := GitRunner{}.Run(ctx, nil, "-c", "http.proxy=", "ls-remote", server.URL)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("git exited before the request: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("git did not start the request")
+	}
+	cancel()
+	deadline := time.After(time.Second)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("canceled git succeeded")
+		}
+	case <-deadline:
+		t.Fatal("git waited for its helper's pipes")
+	}
+	select {
+	case <-disconnected:
+	case <-deadline:
+		t.Fatal("git-remote-http survived cancellation")
+	}
+}
+
+func TestMirrorHTTPStallSettings(t *testing.T) {
+	t.Setenv("GIT_HTTP_LOW_SPEED_LIMIT", "999")
+	t.Setenv("GIT_HTTP_LOW_SPEED_TIME", "999")
+	m := Mirror{Token: "secret"}
+	env, err := m.authEnv(t.Context(), "owner/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := GitRunner{}.Run(t.Context(), env, "-c", `alias.settings=!echo "$GIT_HTTP_LOW_SPEED_LIMIT $GIT_HTTP_LOW_SPEED_TIME $GIT_TERMINAL_PROMPT"`, "settings")
+	if err != nil || string(out) != "1 30 0\n" {
+		t.Fatalf("git HTTP settings: %q, %v", out, err)
+	}
+}
 
 type fakeRunner struct {
 	calls    [][]string
