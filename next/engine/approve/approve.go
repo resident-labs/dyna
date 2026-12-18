@@ -111,7 +111,9 @@ func (s *Service) SubmitEphemeral(ctx context.Context, who contract.Principal, i
 	return s.submit(ctx, who, input, execute, "")
 }
 
-func (s *Service) submit(ctx context.Context, who contract.Principal, input contract.Operation, execute func(context.Context) contract.OpResult, clientID string) (contract.Operation, error) {
+// Replay looks up a caller's earlier submission without requiring a new run
+// to be admissible. An empty operation means there is no matching submission.
+func (s *Service) Replay(ctx context.Context, who contract.Principal, input contract.Operation, clientID string) (contract.Operation, error) {
 	if err := s.access(ctx, who, input.Room); err != nil {
 		return contract.Operation{}, err
 	}
@@ -123,6 +125,13 @@ func (s *Service) submit(ctx context.Context, who contract.Principal, input cont
 		if previous.Operation.ID != "" {
 			return s.decodeReplay(previous, input)
 		}
+	}
+	return contract.Operation{}, nil
+}
+
+func (s *Service) submit(ctx context.Context, who contract.Principal, input contract.Operation, execute func(context.Context) contract.OpResult, clientID string) (contract.Operation, error) {
+	if op, err := s.Replay(ctx, who, input, clientID); err != nil || op.ID != "" {
+		return op, err
 	}
 	if input.Args == nil {
 		return contract.Operation{}, ErrInvalid

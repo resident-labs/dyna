@@ -15,6 +15,8 @@ const (
 	ErrCommandTooLong  ErrorCode = "command_too_long"
 )
 
+const HostJobDescriptionLimit = 1024 // bytes after masking
+
 // HostexecRunRequest runs Command on Host with bash -c.
 type HostexecRunRequest struct {
 	Job         ShellJobID `json:"job,omitempty"`

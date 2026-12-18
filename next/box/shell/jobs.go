@@ -386,6 +386,11 @@ func (s *Server) findLocked(id contract.ShellJobID) (*job, bool) {
 	return nil, false
 }
 
+func hostDescription(description string) string {
+	text := Mask(description)
+	return strings.ToValidUTF8(text[:min(len(text), contract.HostJobDescriptionLimit)], "")
+}
+
 // startHost hands a command to the engine. A refusal also goes in the output, in case the call has moved to the background.
 func (s *Server) startHost(r Run, out io.Writer) *hostProcess {
 	if r.ClientID == "" {
@@ -436,7 +441,7 @@ func (s *Server) RestoreHostJobs(jobs []contract.BoxHostJob) {
 		if _, ok := s.findLocked(h.Job); ok {
 			continue
 		}
-		r := Run{Job: h.Job, ClientID: h.ClientID, Host: h.Host, Command: h.Command, Description: Mask(h.Description), Cwd: h.Cwd, Timeout: h.Timeout}
+		r := Run{Job: h.Job, ClientID: h.ClientID, Host: h.Host, Command: h.Command, Description: hostDescription(h.Description), Cwd: h.Cwd, Timeout: h.Timeout}
 		j := s.newJob(r, h.Started)
 		j.background = true
 		j.proc = s.startHost(r, j)
@@ -455,7 +460,11 @@ func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 	aside := s.aside
 	s.mu.Unlock()
 	r.Job = s.cfg.newID()
-	r.Description = Mask(r.Description)
+	if r.Host != "" {
+		r.Description = hostDescription(r.Description)
+	} else {
+		r.Description = Mask(r.Description)
+	}
 	j := s.newJob(r, s.cfg.now())
 	if r.Host != "" {
 		j.proc = s.startHost(r, j)

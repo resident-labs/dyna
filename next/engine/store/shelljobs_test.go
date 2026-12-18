@@ -10,28 +10,33 @@ import (
 )
 
 func TestJobEndInheritsReply(t *testing.T) {
-	for _, mode := range []string{"parent", "owner", "two", "open", "unnamed", "silent"} {
+	for _, mode := range []string{"parent", "owner", "two", "open", "unnamed", "silent", "detached sibling", "legacy host"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			channel := contract.ReplyChannel{Kind: contract.ReplyFinal, Target: endTurnParent, Home: endTurnFeed, ReplyTo: "input0"}
-			if mode == "owner" {
+			restored := mode == "detached sibling" || mode == "legacy host"
+			if mode == "owner" || restored {
 				channel.Target = endTurnOwner
 				channel.Home = endTurnDM
 			}
 			s, _ := endTurnFixture(t, []contract.ReplyChannel{channel}, contract.PostCreated{})
 			jobs := []contract.ShellJobID{"j"}
-			if mode == "two" || mode == "open" {
+			if mode == "two" || mode == "open" || mode == "detached sibling" {
 				jobs = append(jobs, "k")
 			}
 			if mode == "unnamed" {
 				jobs = nil
 			}
-			end := contract.Event{ID: "end", Room: "room", From: endTurnChild, Time: time.Unix(1001, 0), Body: contract.TurnEnded{Session: "child", Turn: "turn", Outcome: contract.TurnCompleted, Jobs: jobs}}
+			var hosts []contract.ShellJobID
+			if restored {
+				hosts = jobs
+			}
+			end := contract.Event{ID: "end", Room: "room", From: endTurnChild, Time: time.Unix(1001, 0), Body: contract.TurnEnded{Session: "child", Turn: "turn", Outcome: contract.TurnCompleted, Jobs: jobs, HostJobs: hosts}}
 			count := len(jobs)
 			if mode == "unnamed" {
 				count = 1 // Legacy agents report only the count.
 			}
-			if err := s.EndTurn(ctx, "child", contract.TurnOutputRequest{Turn: "turn", Outcome: contract.TurnCompleted, ShellJobs: count}, end); err != nil {
+			if err := s.EndTurn(ctx, "child", contract.TurnOutputRequest{Turn: "turn", Outcome: contract.TurnCompleted, ShellJobs: count, Jobs: jobs, HostJobs: hosts}, end); err != nil {
 				t.Fatal(err)
 			}
 			if mode == "open" {
@@ -43,6 +48,20 @@ func TestJobEndInheritsReply(t *testing.T) {
 			ends := []contract.ShellJobID{"j"}
 			if mode == "two" || mode == "open" {
 				ends = append(ends, "k")
+			}
+			if restored {
+				if mode == "legacy host" {
+					// A later status turn repeated the old ID. Its input isn't
+					// the one that launched the job and needs the final reply.
+					if _, err := s.writer.Exec(`INSERT INTO events(id,room,at,from_kind,from_id,type,body)
+ VALUES('status','room',1002,'session','child','turn.ended','{"turn":"status","jobs":["j"],"hostJobs":["j"]}')`); err != nil {
+						t.Fatal(err)
+					}
+					ends[0] = "job_123456789abc"
+				}
+				if err := s.NoteBoxHello(ctx, "b", contract.BoxHelloRequest{Workspace: "new", HostJobs: true}, "", contract.BoxHostJob{Job: ends[0]}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for i, job := range ends {
 				ev := contract.Event{ID: contract.EventID(fmt.Sprintf("job%d", i)), Room: "room", From: endTurnChild, Time: time.Unix(1003, 0), Body: contract.ShellJobEnded{Session: "child", Job: job}}
@@ -84,7 +103,7 @@ func TestJobEndInheritsReply(t *testing.T) {
 			if len(body.Replies) != 1 || body.Replies[0].Reply != channel {
 				t.Fatalf("replies %+v", body.Replies)
 			}
-			if mode != "owner" {
+			if channel.Target == endTurnParent {
 				var wake bool
 				if err := s.Read().QueryRow("SELECT wake FROM deliveries d JOIN events e ON e.seq=d.seq WHERE e.id='end2' AND d.to_id='parent'").Scan(&wake); err != nil || !wake {
 					t.Fatalf("wake %v: %v", wake, err)
@@ -97,5 +116,26 @@ func TestJobEndInheritsReply(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The job server took a snapshot, then sent the silent end before compute
+// submitted that snapshot. The stale count must not keep a reply outstanding.
+func TestEndTurnReconcilesJobsThatAlreadyReported(t *testing.T) {
+	for _, remaining := range []int{0, 1} {
+		s, _ := endTurnFixture(t, []contract.ReplyChannel{{Kind: contract.ReplyFinal, Target: endTurnParent, Home: endTurnFeed}}, contract.PostCreated{})
+		jobs := []contract.ShellJobID{"settled", "running"}[:remaining+1]
+		if err := s.ShellJobEnded(t.Context(), "child", jobs[0], contract.Event{}, true); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := endChildTurn(t, s, contract.TurnOutputRequest{Outcome: contract.TurnCompleted, ShellJobs: len(jobs), Jobs: jobs, HostJobs: jobs})
+		var sessionCount, turnCount int
+		if err := s.Read().QueryRow(`SELECT s.shell_jobs,t.shell_jobs FROM sessions s JOIN turns t ON t.session=s.id WHERE t.id='turn'`).Scan(&sessionCount, &turnCount); err != nil {
+			t.Fatal(err)
+		}
+		owed, err := s.RepliesOwed(t.Context(), "child")
+		if err != nil || sessionCount != remaining || turnCount != remaining || body.ShellJobs != remaining || len(body.Jobs) != remaining || len(body.HostJobs) != remaining || (body.WaitingNotice != "") != (remaining != 0) || len(owed) != remaining {
+			t.Fatalf("want %d jobs, got session=%d turn=%d event=%+v replies owed=%+v: %v", remaining, sessionCount, turnCount, body, owed, err)
+		}
 	}
 }

@@ -256,21 +256,57 @@ func (s *Store) CompactionDue(ctx context.Context, id contract.SessionID) (contr
 // told to run, and whether it can hand a conversation over.
 func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contract.BoxHelloRequest, harness contract.Harness, hostJobs ...contract.BoxHostJob) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		// A new compute process restores only the host jobs in its hello.
-		// A retry of the same hello must preserve jobs already running locally.
-		updated, err := tx.ExecContext(ctx, `UPDATE sessions SET shell_jobs=?3 WHERE id=(SELECT session FROM boxes WHERE id=?1)
- AND (?2='' OR NOT EXISTS (SELECT 1 FROM box_workspaces WHERE box=?1 AND generation=?2))`, box, req.Workspace, len(hostJobs))
+		// A new workspace drops every job it cannot restore, including host
+		// runs that finished while detached. A retry can lose more host runs
+		// since the first hello but must not erase newly launched local jobs.
+		var session contract.SessionID
+		var retry bool
+		if err := tx.QueryRowContext(ctx, `SELECT b.session,?2!='' AND EXISTS
+ (SELECT 1 FROM box_workspaces w WHERE w.box=b.id AND w.generation=?2) FROM boxes b WHERE b.id=?1`, box, req.Workspace).Scan(&session, &retry); err != nil {
+			return err
+		}
+		keys := make(map[contract.ShellJobID]string, len(hostJobs))
+		for _, job := range hostJobs {
+			keys[job.Job] = job.ClientID
+		}
+		restored := mustJSON(keys)
+		var previous sql.NullString
+		if retry {
+			err := tx.QueryRowContext(ctx, `SELECT ref FROM client_replays WHERE method=? AND caller_kind='session' AND caller_id=? AND client_id=?`, contract.MethodBoxHello, session, req.Workspace).Scan(&previous)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+		} else if err := tx.QueryRowContext(ctx, `SELECT `+lastJobSnapshot+` FROM sessions s WHERE s.id=?`, session).Scan(&previous); err != nil {
+			return err
+		}
+		retired, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO shell_jobs(session,job)
+ SELECT ?1,j.value FROM json_each(?2,'$.jobs') j WHERE json_type(?2,'$.jobs')='array'
+ AND j.value NOT IN (SELECT key FROM json_each(?3))`, session, previous, restored)
 		if err != nil {
 			return err
 		}
-		// Keeping a nonzero count makes the previous turn's job list visible.
-		// Retire its local handles so they cannot hold the replacement box.
-		if n, err := updated.RowsAffected(); err != nil {
+		n, err := retired.RowsAffected()
+		if err != nil {
 			return err
-		} else if n != 0 && len(hostJobs) != 0 {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO shell_jobs(session,job)
- SELECT t.id,j.value FROM (SELECT s.id,`+lastJobSnapshot+` body FROM sessions s JOIN boxes b ON b.session=s.id WHERE b.id=?) t,
- json_each(t.body,'$.jobs') j WHERE NOT EXISTS (SELECT 1 FROM json_each(t.body,'$.hostJobs') h WHERE h.value=j.value)`, box); err != nil {
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET shell_jobs=CASE WHEN ? THEN max(0,shell_jobs-?) ELSE ? END WHERE id=?`, retry, n, len(keys), session); err != nil {
+			return err
+		}
+		if !retry && len(keys) > 0 {
+			// Remember the offered handles for a lost hello response. A legacy
+			// run had no stored handle. Link its replacement to the old name
+			// only for an unambiguous pair, never guess between reply targets.
+			if _, err := tx.ExecContext(ctx, `WITH old(id) AS (SELECT value FROM json_each(?5,'$.hostJobs')),
+ fresh(id,client) AS (SELECT key,value FROM json_each(?4)),
+ legacy(id) AS (SELECT f.id FROM fresh f WHERE f.id NOT IN old AND NOT EXISTS (
+   SELECT 1 FROM client_replays r JOIN operations o ON o.id=r.ref
+   WHERE r.method=?7 AND r.caller_kind='session' AND r.caller_id=?2 AND r.client_id=f.client
+   AND json_extract(CAST(o.args AS TEXT),'$.job') IS NOT NULL))
+ INSERT OR REPLACE INTO client_replays(method,caller_kind,caller_id,client_id,ref,created_at)
+ VALUES(?1,'session',?2,?3,json_object('jobs',(SELECT json_group_array(id) FROM fresh),
+ 'legacy',(SELECT min(id) FROM (SELECT id FROM old EXCEPT SELECT id FROM fresh) HAVING count(*)=1),
+ 'replacement',(SELECT min(id) FROM legacy HAVING count(*)=1)),?6)`,
+				contract.MethodBoxHello, session, req.Workspace, restored, previous, time.Now().UnixMilli(), contract.MethodOpSubmit); err != nil {
 				return err
 			}
 		}

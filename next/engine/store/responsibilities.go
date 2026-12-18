@@ -65,7 +65,7 @@ host_jobs(session,job) AS MATERIALIZED (SELECT o.by_id,COALESCE(json_extract(CAS
 jobs(session,total,body) AS (SELECT s.id,s.shell_jobs,` + lastJobSnapshot + ` FROM sessions s JOIN wanted w ON w.id=s.id WHERE s.shell_jobs>0)
 SELECT session,kind,id,blocked FROM (
 	SELECT t.session session,'turn' kind,t.id id,0 blocked FROM turns t JOIN wanted w ON w.id=t.session WHERE t.ended_at IS NULL
-	UNION ALL SELECT j.session,'shell_job',e.value,0 FROM jobs j,json_each(j.body,'$.jobs') e WHERE NOT EXISTS (SELECT 1 FROM shell_jobs x WHERE x.session=j.session AND x.job=e.value) AND NOT EXISTS (SELECT 1 FROM json_each(j.body,'$.hostJobs') h WHERE h.value=e.value)
+	UNION ALL SELECT j.session,'shell_job',e.value,0 FROM jobs j,json_each(j.body,'$.jobs') e WHERE json_type(j.body,'$.jobs')='array' AND NOT EXISTS (SELECT 1 FROM shell_jobs x WHERE x.session=j.session AND x.job=e.value) AND NOT EXISTS (SELECT 1 FROM json_each(j.body,'$.hostJobs') h WHERE h.value=e.value)
 	UNION ALL SELECT session,'shell_job','',0 FROM jobs j WHERE json_extract(body,'$.jobs') IS NULL AND j.total>(SELECT COUNT(*) FROM host_jobs WHERE session=j.session)
 	UNION ALL SELECT session,'host_job',job,0 FROM host_jobs
 	UNION ALL SELECT wr.session,'workflow',wr.id,0 FROM wf_runs wr JOIN wanted w ON w.id=wr.session WHERE ` + workflow2Holds + `

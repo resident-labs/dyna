@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/approve"
@@ -16,7 +17,7 @@ import (
 // Replace the shell server, keeping the real hostexec operation, replay key and
 // delivery store. Gate the host at either side of the replay waiter's admission.
 func TestHostJobReattachesAfterWorkspaceRestart(t *testing.T) {
-	for _, mode := range []string{"waiting", "ended before replay", "ended before Wait", "stop"} {
+	for _, mode := range []string{"waiting", "ended before replay", "host removed before replay", "ended before Wait", "stop"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, _, root, ctx := setupRoot(t)
@@ -77,6 +78,13 @@ func TestHostJobReattachesAfterWorkspaceRestart(t *testing.T) {
 				hello("original", true)
 				first := shell.New(cfg)
 				run := shell.Run{Host: "host", Command: "make test", Description: "run tests", Cwd: "src", Timeout: 1200}
+				removed := mode == "host removed before replay"
+				if removed {
+					run.Host = "retiring"
+					if err := s.store.AddHost(ctx, box.Host{Name: run.Host, State: box.HostReady, CPUs: 4, MemBytes: 8 * box.GiB, DiskBytes: 100 * box.GiB, CheckedAt: s.now()}); err != nil {
+						t.Fatal(err)
+					}
+				}
 				started, err := first.Run(ctx, run)
 				if err != nil || !started.Running {
 					t.Fatalf("initial job: %+v, %v", started, err)
@@ -93,9 +101,14 @@ func TestHostJobReattachesAfterWorkspaceRestart(t *testing.T) {
 				if n := rows(t, s.store, "SELECT shell_jobs FROM sessions WHERE id=?", root); n != 1 {
 					t.Fatalf("restored count %d", n)
 				}
-				if mode == "ended before replay" {
+				if mode == "ended before replay" || removed {
 					close(runner.release)
 					synctest.Wait()
+					if removed {
+						if err := s.store.RemoveHost(ctx, run.Host); err != nil {
+							t.Fatal(err)
+						}
+					}
 				}
 				next := shell.New(cfg)
 				defer next.Close()
@@ -118,12 +131,12 @@ func TestHostJobReattachesAfterWorkspaceRestart(t *testing.T) {
 					}
 				}
 				synctest.Wait()
-				late := mode == "ended before replay" || mode == "ended before Wait"
+				late := removed || mode == "ended before replay" || mode == "ended before Wait"
 				if notified != late || len(notices) != 1 || notices[0].Job != started.Job || notices[0].Silent != (mode == "stop" || late) {
 					t.Fatalf("notified=%v notices=%+v", notified, notices)
 				}
 				view := next.View(true)
-				if len(view) != 1 || view[0].Running || view[0].Job != started.Job || view[0].Host != "host" {
+				if len(view) != 1 || view[0].Running || view[0].Job != started.Job || view[0].Host != run.Host {
 					t.Fatalf("view: %+v", view)
 				}
 				if mode == "stop" {

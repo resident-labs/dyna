@@ -937,6 +937,7 @@ export const MaxPromptDiff = 8192;
 export const GoalTextLimit = 300;
 export const GoalItemTextLimit = 160;
 export const MaxGPUGiB = 1048576;
+export const HostJobDescriptionLimit = 1024;
 export const NavPageBytes = 8192;
 export const SearchLimitDefault = 10;
 export const SearchLimitMax = 25;

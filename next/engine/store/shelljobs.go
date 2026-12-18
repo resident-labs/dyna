@@ -40,7 +40,8 @@ func (s *Store) ShellJobEnded(ctx context.Context, session contract.SessionID, j
 		// An open turn has not published its new count yet. Use the last named
 		// snapshot, excluding ends already received, rather than its stale count.
 		var remaining int
-		err = tx.QueryRowContext(ctx, `SELECT CASE WHEN json_array_length(json_extract(CAST(e.body AS TEXT),'$.jobs'))>0
+		err = tx.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS(SELECT 1 FROM turns WHERE session=s.id AND ended_at IS NULL)
+			AND json_array_length(CAST(e.body AS TEXT),'$.jobs')>0
 			THEN (SELECT COUNT(*) FROM json_each(json_extract(CAST(e.body AS TEXT),'$.jobs')) j WHERE NOT EXISTS (SELECT 1 FROM shell_jobs x WHERE x.session=s.id AND x.job=j.value))
 			ELSE s.shell_jobs END
 			FROM sessions s LEFT JOIN events e ON e.seq=(SELECT MAX(seq) FROM events WHERE room=? AND from_kind='session' AND from_id=s.id AND type='turn.ended') WHERE s.id=?`, event.Room, session).Scan(&remaining)
@@ -49,9 +50,15 @@ func (s *Store) ShellJobEnded(ctx context.Context, session contract.SessionID, j
 		}
 		if remaining == 0 {
 			var turn contract.TurnID
-			err = tx.QueryRowContext(ctx, `SELECT json_extract(CAST(e.body AS TEXT),'$.turn') FROM events e
-				WHERE e.room=? AND e.from_kind='session' AND e.from_id=? AND e.type='turn.ended'
-				AND EXISTS (SELECT 1 FROM json_each(json_extract(CAST(e.body AS TEXT),'$.jobs')) WHERE value=?) ORDER BY e.seq LIMIT 1`, event.Room, session, job).Scan(&turn)
+			// Look up the first turn naming the handle, including its old
+			// name before an upgrade assigned a synthetic ID.
+			err = tx.QueryRowContext(ctx, `WITH names(id) AS (
+				SELECT ?3 UNION SELECT json_extract(ref,'$.legacy') FROM client_replays
+				WHERE method=?4 AND caller_kind='session' AND caller_id=?2 AND json_extract(ref,'$.replacement')=?3)
+				SELECT json_extract(CAST(e.body AS TEXT),'$.turn') FROM events e
+				WHERE e.room=?1 AND e.from_kind='session' AND e.from_id=?2 AND e.type='turn.ended'
+				AND EXISTS (SELECT 1 FROM json_each(CAST(e.body AS TEXT),'$.jobs') WHERE value IN names)
+				ORDER BY e.seq LIMIT 1`, event.Room, session, job, contract.MethodBoxHello).Scan(&turn)
 			if err != nil && err != sql.ErrNoRows {
 				return err
 			}

@@ -213,6 +213,21 @@ func TestHostexecCallerLeavingLeavesTheRun(t *testing.T) {
 	if wakes := opRanWakes(t, s, root); wakes != before+1 {
 		t.Fatalf("op.ran wakes went from %d to %d", before, wakes)
 	}
+	// After the grant expires a fresh command must fail. Replaying the
+	// original key can still read its result, even with no command body.
+	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE grants SET expires_at=? WHERE to_id=?`, s.now().Add(-time.Minute).UnixMilli(), root)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, problem := s.HostexecRun(ctx, who, contract.HostexecRunRequest{Host: "host", Command: "make", ClientID: "new"}); problem == nil || problem.Code != contract.ErrNoGrant {
+		t.Fatalf("new run after expiration: %+v", problem)
+	}
+	answer, problem := s.HostexecRun(ctx, who, contract.HostexecRunRequest{ClientID: "run-1"})
+	if problem != nil || answer.Operation.ID != op || !answer.Notified || answer.Operation.Result == nil || answer.Operation.Result.Output != "finished\n" {
+		t.Fatalf("replay after expiration: %+v, %v", answer, problem)
+	}
 }
 
 func TestHostexecNoGrant(t *testing.T) {

@@ -350,6 +350,23 @@ func TestHostCommandRunsThroughTheEngine(t *testing.T) {
 	}
 }
 
+func TestHostDescriptionMaskedBeforeClippingToWholeRunes(t *testing.T) {
+	var description string
+	r := hostRig(func(_ context.Context, run Run, _ io.Writer) (int, bool, *contract.Error) {
+		description = run.Description
+		return 0, false, nil
+	})
+	defer r.server.Close()
+	const masked = "token=[masked] "
+	prefix := strings.Repeat("x", contract.HostJobDescriptionLimit-len(masked)-1)
+	if _, err := r.server.Run(t.Context(), Run{Host: "h", Command: "make", Description: "token=abc123def456 " + prefix + "界"}); err != nil {
+		t.Fatal(err)
+	}
+	if description != masked+prefix {
+		t.Fatalf("host description %q", description)
+	}
+}
+
 func TestRefusedHostCommandLeavesNoJob(t *testing.T) {
 	r := hostRig(func(context.Context, Run, io.Writer) (int, bool, *contract.Error) {
 		return 0, false, &contract.Error{Code: contract.ErrNoGrant, Message: "no matching host-exec grant"}

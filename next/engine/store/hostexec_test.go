@@ -198,7 +198,7 @@ func TestRunningHostJobsRestoresOnlyTheSessionsReplayableRuns(t *testing.T) {
 	}
 }
 
-func TestNoteBoxHelloCountsRestoredHostJobsOnlyOnWorkspaceChange(t *testing.T) {
+func TestNoteBoxHelloCountsRestoredHostJobsAndPreservesLocalJobsOnRetry(t *testing.T) {
 	s := responsibilityStore(t)
 	ctx := t.Context()
 	jobs := []contract.BoxHostJob{{Job: "job_123456789abc"}, {Job: "job_abcdef012345"}}
@@ -218,6 +218,13 @@ func TestNoteBoxHelloCountsRestoredHostJobsOnlyOnWorkspaceChange(t *testing.T) {
 	}
 	hello("first", 3) // retry must not erase a newly launched local job
 	hello("next", 2)
+	// The first hello response never reached compute. The retry no longer
+	// includes the run which finished in the meantime.
+	jobs = jobs[:1]
+	hello("next", 1)
+	hello("next", 1)
+	jobs = nil
+	hello("next", 0)
 }
 
 func TestNewWorkspaceDoesNotRestoreTheLastTurnsLocalJobs(t *testing.T) {
@@ -235,5 +242,22 @@ INSERT INTO events(id,room,at,from_kind,from_id,type,body) VALUES('e','r',0,'ses
 	}
 	if held, err := s.Responsibilities(ctx, "s"); err != nil || held.RunsInBox() || held.Count(contract.ResponsibilityHostJob) != 1 {
 		t.Fatalf("a previous workspace's local job still blocks refresh: %+v, %v", held, err)
+	}
+}
+
+func TestWorkspaceWithoutRestoredJobsRetiresThePreviousSnapshot(t *testing.T) {
+	for _, jobs := range []string{`["host", "local"]`, `null`} {
+		s := responsibilityStore(t)
+		if _, err := s.writer.Exec(`INSERT INTO events(id,room,at,from_kind,from_id,type,body)
+ VALUES('e','r',0,'session','s','turn.ended',json_object('jobs',json(?),'hostJobs',json_array('host')))`, jobs); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.NoteBoxHello(t.Context(), "b", contract.BoxHelloRequest{Workspace: "new", HostJobs: true}, ""); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := s.Read().QueryRow("SELECT COUNT(*) FROM shell_jobs WHERE session='s'").Scan(&n); err != nil || (jobs == "null" && n != 0) || (jobs != "null" && n != 2) {
+			t.Fatalf("previous jobs %s: retired %d: %v", jobs, n, err)
+		}
 	}
 }
