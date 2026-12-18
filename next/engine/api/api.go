@@ -33,6 +33,7 @@ type API struct {
 	methods     map[contract.Method]method
 	Build       string
 	Restart     *contract.EngineRestart
+	Stopping    <-chan struct{}
 	// RoomName names a room, so a session that names its own room by name acts in it.
 	RoomName   func(contract.RoomID) contract.RoomName
 	model      func(Caller) http.Handler
@@ -205,6 +206,16 @@ func (a *API) handler(c Caller) http.Handler {
 				ctx = context.WithValue(ctx, canEndTurnKey{}, true)
 			}
 			result, problem := a.invoke(ctx, requestCaller(ctx, c), m, http.MaxBytesReader(w, r.Body, bodyLimit(m)))
+			// A dispatch interrupted by shutdown must lose its socket. Even a
+			// 503 is a terminal answer to compute, which would abandon the turn.
+			if m == contract.MethodAgentDispatch && problem != nil {
+				select {
+				case <-a.Stopping:
+					<-ctx.Done()
+					return
+				default:
+				}
+			}
 			if problem != nil {
 				writeError(w, problem)
 				return

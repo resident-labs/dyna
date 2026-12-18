@@ -9,13 +9,16 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-const dropHostRoleLedger = dropAfter159 + `
+// Fixtures through schema 120 already dropped the whole agents table.
+const dropHostRoleLedger = dropQuotaNotice + dropRuntimeRecovery + `
  ALTER TABLE model_retry_inputs DROP COLUMN activation;
  DROP TRIGGER host_registration_exec;
  DROP INDEX host_registrations_exec_route;
  ALTER TABLE host_registrations DROP COLUMN exec_only_seen;
  ALTER TABLE agy_cutover_hosts DROP COLUMN exec_identity;
  ALTER TABLE agy_cutover DROP COLUMN begin_ledger;`
+
+const dropAfter153 = dropAgentResults + dropHostRoleLedger
 
 func TestHostRoleUpgradeOnlyMarksKnownRoutes(t *testing.T) {
 	ctx := t.Context()
@@ -24,7 +27,7 @@ func TestHostRoleUpgradeOnlyMarksKnownRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.writer.Exec(dropHostRoleLedger + `
+	if _, err := s.writer.Exec(dropAfter153 + `
  UPDATE meta SET value='153' WHERE key='schema_version';
  INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,exec_only,agents) VALUES
  ('a','route1','ready',0,0,0,0,1,0), ('b','route2','ready',0,0,0,0,0,0), ('c','route3','ready',0,0,0,0,1,0);

@@ -471,8 +471,7 @@ func (c *Client) postUntilAnsweredHeaders(ctx context.Context, method contract.M
 }
 
 // A dispatch can wait for a model. Leave the outbox free for its own calls.
-// DispatchAgent lets a legacy turn recover its binding but refuses a second
-// dispatch of a provider turn before the prompt can be sent again.
+// A retry rejoins the same provider attempt or collects its settled answer.
 func (c *Client) AgentDispatch(ctx context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
 	var out contract.AgentDispatchResponse
 	body, err := json.Marshal(req)

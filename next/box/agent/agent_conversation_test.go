@@ -408,3 +408,43 @@ func TestWorkflowWorkerWaitsForTheTerminalLink(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentReportRetriesOnlyTransportFailure(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			links := &workflowLinks{replaced: make(chan struct{})}
+			next := make(chan struct{})
+			calls := 0
+			links.link = transportFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if refused {
+					return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+				}
+				original, _ := io.ReadAll(req.Body)
+				close(links.replaced)
+				links.replaced = next
+				links.link = transportFunc(func(req *http.Request) (*http.Response, error) {
+					calls++
+					again, _ := io.ReadAll(req.Body)
+					if !bytes.Equal(original, again) {
+						t.Fatal("changed answer on retry")
+					}
+					return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+				})
+				return nil, io.ErrUnexpectedEOF
+			})
+			client := newClient(&http.Client{Transport: links})
+			file, replaced, err := client.reportAgent(ctx, "session", contract.AgentEndedRequest{ID: "attempt", Final: "answer", Outcome: contract.TurnCompleted})
+			if refused {
+				var api apiError
+				if calls != 1 || !errors.As(err, &api) || replaced != nil {
+					t.Fatalf("refused: calls=%d error=%v", calls, err)
+				}
+			} else if calls != 2 || err != nil || file != "session" || replaced != next {
+				t.Fatalf("calls=%d file=%s wrong link=%t error=%v", calls, file, replaced != next, err)
+			}
+		})
+	}
+}

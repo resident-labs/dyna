@@ -55,13 +55,17 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		if err != nil {
 			return err
 		}
-		attach := s.runtime.host.Serve
-		if claim.Fresh {
+		attach := s.runtime.host.Resume
+		if claim.AgentStarted {
+			// Only the live process can finish an agent prompt. Ordinary
+			// Resume could reopen its HOME after a crash, leaving a new
+			// reader waiting forever for a prompt we must never send again.
+			attach = s.runtime.host.Reattach
+		} else if claim.Fresh && !admission.reconnect {
 			// A new generation leaves its predecessor without a conversation. It is retired in the background, never
 			// before this one starts: the generation fence already keeps it from acting.
 			s.reapWorkers()
-		} else {
-			attach = s.runtime.host.Resume
+			attach = s.runtime.host.Serve
 		}
 		// A turn no worker has accepted yet waits in its activation's line. A
 		// reconnect of an admitted one never does.

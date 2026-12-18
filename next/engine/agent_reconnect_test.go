@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 func TestAgentRelayAdmissionAndReconnectWindow(t *testing.T) {
@@ -15,7 +16,7 @@ func TestAgentRelayAdmissionAndReconnectWindow(t *testing.T) {
 		var r agentRelays
 		join := func(dispatched bool) (*agentRelay, bool) {
 			t.Helper()
-			relay, start, p := r.join(t.Context(), t.Context(), "box", "attempt", [32]byte{}, dispatched)
+			relay, start, p := r.join(t.Context(), t.Context(), "box", "attempt", store.AgentAttempt{Dispatched: dispatched})
 			if p != nil {
 				t.Fatal(p)
 			}
@@ -55,7 +56,7 @@ func TestAgentRelayAdmissionAndReconnectWindow(t *testing.T) {
 		if r.relay("attempt") != nil {
 			t.Fatal("reading a result extended its lifetime")
 		}
-		if _, _, p := r.join(t.Context(), t.Context(), "box", "attempt", [32]byte{}, true); p == nil || p.Code != contract.ErrConflict {
+		if _, _, p := r.join(t.Context(), t.Context(), "box", "attempt", store.AgentAttempt{Dispatched: true}); p == nil || p.Code != contract.ErrConflict {
 			t.Fatalf("replayed after expiry: %v", p)
 		}
 	})
@@ -65,7 +66,7 @@ func TestAgentRelayReservesRoomForStop(t *testing.T) {
 	s := new(Service)
 	ctx := t.Context()
 	caller := asSession("box")
-	relay, _, _ := s.relays.join(ctx, ctx, caller.Session, "attempt", [32]byte{}, false)
+	relay, _, _ := s.relays.join(ctx, ctx, caller.Session, "attempt", store.AgentAttempt{})
 	relay.messages <- contract.BoxMessage{Body: contract.AgentTurn{ID: relay.id}}
 	relay.ready, relay.launched = true, true
 	if ready := s.relays.ready(caller.Session); len(ready) != 1 || !ready[relay.id] || len(s.relays.ready("other")) != 0 {
@@ -104,7 +105,7 @@ func TestAgentRelayReadySurvivesBlockedBoxPump(t *testing.T) {
 	r := newWF2Rig(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	open := func(id contract.AgentID) *agentRelay {
-		relay, _, _ := r.s.relays.join(ctx, ctx, r.child, id, [32]byte{}, false)
+		relay, _, _ := r.s.relays.join(ctx, ctx, r.child, id, store.AgentAttempt{})
 		r.s.relays.mu.Lock()
 		relay.ready, relay.launched = true, true
 		r.s.relays.mu.Unlock()

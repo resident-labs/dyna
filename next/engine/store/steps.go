@@ -7,13 +7,17 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 164
+const schemaVersion = 165
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	164: {
+		`ALTER TABLE agents ADD COLUMN dispatch_digest BLOB`,
+		`ALTER TABLE agents ADD COLUMN result TEXT NOT NULL DEFAULT ''`,
+	},
 	// Existing holds already sent their notice. Preserve their reset without rearming it.
 	163: {
 		`ALTER TABLE agy_limits ADD COLUMN denied_at INTEGER NOT NULL DEFAULT 0`,

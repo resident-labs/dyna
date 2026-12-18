@@ -217,20 +217,26 @@ func (client *Client) reportAgent(report context.Context, file string, ended con
 	// Channel may have reconnected during this turn. Wait on the link that
 	// actually carries the terminal POST, not the one that delivered the turn
 	// or a successor that may already be connected when the POST returns.
-	terminal := *client.http
-	var replaced <-chan struct{}
-	if links, ok := terminal.Transport.(interface {
-		CurrentLink() (http.RoundTripper, <-chan struct{})
-	}); ok {
-		terminal.Transport, replaced = links.CurrentLink()
+	for delay := (backoff{}); ; {
+		terminal := *client.http
+		var replaced <-chan struct{}
+		if links, ok := terminal.Transport.(interface {
+			CurrentLink() (http.RoundTripper, <-chan struct{})
+		}); ok {
+			terminal.Transport, replaced = links.CurrentLink()
+		}
+		if _, err := postPinned(report, &terminal, contract.MethodAgentEnded, body, ""); err != nil {
+			var rejected apiError
+			if errors.As(err, &rejected) || !delay.wait(report) {
+				return "", nil, err
+			}
+			continue
+		}
+		if ended.Abandoned {
+			return "", nil, provider.ErrStateLost
+		}
+		return file, replaced, nil
 	}
-	if _, err := postPinned(report, &terminal, contract.MethodAgentEnded, body, ""); err != nil {
-		return "", nil, err
-	}
-	if ended.Abandoned {
-		return "", nil, provider.ErrStateLost
-	}
-	return file, replaced, nil
 }
 
 // Only between turns, after the native session and periodic sync have joined.

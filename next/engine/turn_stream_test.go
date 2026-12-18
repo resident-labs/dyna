@@ -373,7 +373,7 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 	// The old compute process reconnects without a new hello. Its only input
 	// is already read, so a catalog refresh won't wake it to retry the start.
 	next.SetBinary(newBinary)
-	next.providerGate.loading.Store(true)
+	next.providerGate.loading = &catalogLoad{done: make(chan struct{})}
 	if resp, p := next.SessionStop(ctx, owner, contract.SessionStopRequest{Session: sid}); p != nil || !resp.Stopping {
 		t.Fatalf("stop: %+v %v", resp, p)
 	}

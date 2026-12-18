@@ -64,13 +64,26 @@ func (a *AccountActions) catalog(ctx context.Context) (accountCatalog, error) {
 	if err != nil {
 		return accountCatalog{}, err
 	}
-	if a.modelsStale(bindings) {
+	a.modelsMu.Lock()
+	stale := a.modelsStaleLocked(bindings)
+	a.modelsMu.Unlock()
+	if stale {
 		if err := a.loadModels(ctx); err != nil {
 			return accountCatalog{}, err
 		}
 	}
 	return a.serving(bindings), nil
 }
+
+// A cold caller can join the background read after releasing the profile
+// lock. Closing done publishes the result to every waiter on this read.
+type catalogLoad struct {
+	done chan struct{}
+	err  error
+}
+
+func (*catalogLoad) Error() string { return errCatalogLoading.Error() }
+func (*catalogLoad) Unwrap() error { return errCatalogLoading }
 
 // cachedCatalog is catalog without reading the proxy, for a caller that holds the profile lock: stale models are read again
 // in the background, and none read yet refuse with errCatalogLoading.
@@ -79,16 +92,21 @@ func (a *AccountActions) cachedCatalog(ctx context.Context) (accountCatalog, err
 	if err != nil {
 		return accountCatalog{}, err
 	}
-	if a.modelsStale(bindings) && a.loading.CompareAndSwap(false, true) {
+	a.modelsMu.Lock()
+	cold := a.models == nil
+	if a.loading == nil && a.modelsStaleLocked(bindings) {
+		load := &catalogLoad{done: make(chan struct{})}
+		a.loading = load
 		go func() {
-			defer a.loading.Store(false)
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
+			load.err = a.loadModels(ctx)
 			a.modelsMu.Lock()
-			cold := a.models == nil
+			a.loading = nil
+			close(load.done)
 			a.modelsMu.Unlock()
-			if err := a.loadModels(ctx); err != nil {
-				log.Printf("accounts: read the credentials' models: %v", err)
+			if load.err != nil {
+				log.Printf("accounts: read the credentials' models: %v", load.err)
 			} else if cold {
 				if err := a.service.store.WakeWaitingSessions(ctx); err != nil {
 					log.Printf("accounts: wake the sessions waiting for the models: %v", err)
@@ -96,18 +114,15 @@ func (a *AccountActions) cachedCatalog(ctx context.Context) (accountCatalog, err
 			}
 		}()
 	}
-	a.modelsMu.Lock()
-	cold := a.models == nil
+	loading := a.loading
 	a.modelsMu.Unlock()
 	if cold {
-		return accountCatalog{}, errCatalogLoading
+		return accountCatalog{}, loading
 	}
 	return a.serving(bindings), nil
 }
 
-func (a *AccountActions) modelsStale(bindings []private.AccountBinding) bool {
-	a.modelsMu.Lock()
-	defer a.modelsMu.Unlock()
+func (a *AccountActions) modelsStaleLocked(bindings []private.AccountBinding) bool {
 	return a.models == nil || time.Since(a.modelsAt) >= modelsTTL || slices.ContainsFunc(bindings, func(b private.AccountBinding) bool {
 		_, ok := a.models[b.ProxyID]
 		return !ok

@@ -59,8 +59,15 @@ func (s *Store) ClaimWorker(ctx context.Context, c private.Conversation, turn co
 			return err
 		}
 		claim.Fresh = n == 1
-		if c.Agent != "" && !claim.Fresh {
-			return tx.QueryRowContext(ctx, `SELECT transcript<>'' FROM agents WHERE session=? AND id=?`, c.Session, turn).Scan(&claim.AgentStarted)
+		if c.Agent != "" {
+			if err := tx.QueryRowContext(ctx, `SELECT transcript<>'' FROM agents WHERE session=? AND id=?`, c.Session, turn).Scan(&claim.AgentStarted); err != nil {
+				return err
+			}
+			// A recorded start proves the worker exists even if its claim
+			// was missing. Repair the claim without authorizing creation.
+			if claim.AgentStarted {
+				claim.Fresh = false
+			}
 		}
 		return nil
 	})

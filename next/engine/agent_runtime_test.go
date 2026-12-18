@@ -158,7 +158,7 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 			return errors.New("worker observed terminal ack")
 		}}
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
-		relay, _, _ := r.s.relays.join(ctx, ctx, r.child, turn.ID, [32]byte{}, false)
+		relay, _, _ := r.s.relays.join(ctx, ctx, r.child, turn.ID, store.AgentAttempt{})
 		go func() {
 			result := r.s.runRemoteAgent(relay, r.owner, turn, target)
 			r.s.relays.finish(relay, contract.AgentDispatchResponse{Result: &result}, nil)
@@ -272,8 +272,8 @@ func TestAgyRolesRequireAnActiveRuntimeAndComputeOnlyWorkspace(t *testing.T) {
 	if _, err := r.st.AgentConversation(ctx, r.child, turn.Key()); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("abandoned agent binding: %v", err)
 	}
-	if _, p := r.s.AgentDispatch(ctx, r.owner, contract.AgentDispatchRequest{Workspace: "ws", Turn: turn}); p == nil || p.Code != contract.ErrConflict {
-		t.Fatalf("settled attempt without relay or binding: %v", p)
+	if got, p := r.s.AgentDispatch(ctx, r.owner, contract.AgentDispatchRequest{Workspace: "ws", Turn: turn}); p != nil || got.Result == nil || !got.Result.Abandoned || got.Result.ModelRetryAfterSeconds != 0 {
+		t.Fatalf("settled attempt without relay or binding: %+v %v", got.Result, p)
 	}
 }
 
@@ -379,8 +379,8 @@ return await agent('read')`).Run
 				}
 				cancel()
 			}
-			if dispatched, err := r.st.AgentDispatched(ctx, r.child, req); err != nil || dispatched {
-				t.Fatalf("attempt committed: %t, %v", dispatched, err)
+			if attempt, err := r.st.AgentAttempt(ctx, r.child, req); err != nil || attempt.Dispatched {
+				t.Fatalf("attempt committed: %t, %v", attempt.Dispatched, err)
 			}
 			r.channel.SetComputeCoreReady(true)
 		}
@@ -433,8 +433,8 @@ return await agent('read')`).Run
 				t.Fatal("worker connected while unready")
 			case <-time.After(100 * time.Millisecond):
 			}
-			if dispatched, err := r.st.AgentDispatched(ctx, r.child, req); err != nil || dispatched {
-				t.Fatalf("slot attempt committed while unready: %v %v", dispatched, err)
+			if attempt, err := r.st.AgentAttempt(ctx, r.child, req); err != nil || attempt.Dispatched {
+				t.Fatalf("slot attempt committed while unready: %v %v", attempt.Dispatched, err)
 			}
 			r.channel = live.NewChannel(func() {})
 			r.channel.SetComputeCoreReady(true)
@@ -760,18 +760,21 @@ func TestDrainRefusesQueuedAgentBeforeLaunch(t *testing.T) {
 	host := &fixtureRuntime{}
 	r.s.SetRuntime(admission, ctx, host, func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 		// The binding and fresh worker claim are committed, but no host
-		// accepted this launch. The original relay must settle as unstarted.
+		// accepted this launch. The next engine can still start it.
 		h := server.Conversation(c, m, lost)
 		stop()
 		d.Begin()
 		return h
 	})
 	result, p := r.s.AgentDispatch(ctx, r.owner, contract.AgentDispatchRequest{Workspace: "ws", Turn: turn})
-	if p != nil || result.Result == nil || result.Result.Outcome != contract.TurnStopped || result.Result.Abandoned || host.links.Load() != 0 {
+	if p == nil || result.Result != nil || host.links.Load() != 0 {
 		t.Fatalf("result=%+v problem=%v launches=%d", result.Result, p, host.links.Load())
 	}
 	if _, err := r.st.AgentConversation(ctx, r.child, turn.Key()); err != nil {
 		t.Fatal(err)
+	}
+	if a, err := r.st.Agent(ctx, turn.ID); err != nil || a.State != store.AgentRunning {
+		t.Fatalf("interrupted dispatch settled: %+v %v", a, err)
 	}
 	if n := rows(t, r.st, "SELECT count(*) FROM runtime_workers WHERE session=?", r.child); n != 0 {
 		t.Fatalf("leaked %d fresh claims", n)
