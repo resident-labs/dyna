@@ -84,7 +84,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 				return contract.PostResponse{}, failure(err)
 			}
 			if tree.Root() != caller.Session {
-				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "report the problem to your room's root with post @root"}
+				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "only your room's root can post to another room; report it up with dyna post --mention parent"}
 			}
 			if len(req.Attachments) != 0 || len(req.Data) != 0 {
 				return contract.PostResponse{}, &contract.Error{Code: contract.ErrCrossRoomAttachment, Message: "cross-room posts cannot carry attachments"}

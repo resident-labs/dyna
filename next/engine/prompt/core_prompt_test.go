@@ -54,9 +54,36 @@ func TestCoreAgentGuidesFilesystemWebSearchAndCommands(t *testing.T) {
 			t.Fatalf("CoreAgent missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"dyna web search", "search_web", "dyna goal done", "dyna context show preamble"} {
+	for _, forbidden := range []string{"dyna web search", "search_web", "dyna goal done", "dyna context show preamble", "--mention"} {
 		if strings.Contains(CoreAgent, forbidden) {
 			t.Fatalf("CoreAgent leaked forbidden text %q", forbidden)
+		}
+	}
+}
+
+func TestSessionPromptsDocumentPostMentionFlagForAllRolesAndHarnesses(t *testing.T) {
+	for _, role := range []Role{Root, Lead, Worker} {
+		for _, harness := range []contract.Harness{contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe} {
+			text := Session(Vars{
+				Role:    role,
+				Name:    string(role),
+				ID:      "ses_1",
+				Room:    "dyna",
+				RoomID:  "room_1",
+				Parent:  "root",
+				Harness: harness,
+			})
+			for _, want := range []string{
+				"dyna post --mention NAME ...",
+				"@name in text only links the name and does not notify a session",
+			} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("role=%s harness=%s missing %q", role, harness, want)
+				}
+			}
+			if role == Root && !strings.Contains(text, "Posts without `--mention` in your room go to the owner.") {
+				t.Fatalf("root harness=%s missing default owner routing note", harness)
+			}
 		}
 	}
 }
