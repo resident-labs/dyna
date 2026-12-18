@@ -61,7 +61,7 @@ func (s *Store) StopStartingBox(ctx context.Context, box contract.BoxID) (bool, 
 }
 
 // StopStale requests stops for boxes on an old binary, or marked to restart, as soon as nothing runs in them, with no wait.
-// An open child does not hold one back: WakeStopped starts its parent again at once. A wake
+// Children and host jobs can report to the replacement. WakeStopped starts it again at once. A wake
 // on its way does not hold one back: its delivery stays stored, DispatchStale opens no turn on a box nothing needs, and WakeStopped
 // starts it again. The stop applies the update, so a notice that it was coming and that no turn read is dropped.
 func (s *Store) StopStale(ctx context.Context, ids []contract.SessionID) ([]contract.SessionID, error) {
@@ -70,13 +70,16 @@ func (s *Store) StopStale(ctx context.Context, ids []contract.SessionID) ([]cont
 	return s.stopFree(ctx, ids, true, `s.id NOT IN (SELECT session FROM agents WHERE state='running')`)
 }
 
-// WakeStopped starts a stopped box again when a wake is waiting for it, which a stale stop leaves on purpose, or when it has
-// a child that needs it, so a stale stop is a restart for a parent. The rows are the record, so a box stopped just before an engine
-// restart still comes back.
+// WakeStopped starts a stopped box again for pending input, children and host jobs. A stale stop
+// is then a restart, even if the engine itself restarted after the stop.
 // A v2 run that holds the box wants it up: a one-shot run, or a persistent run with an item waiting. A paused room waits for its resume.
 func (s *Store) WakeStopped(ctx context.Context) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE boxes AS b SET want='run' WHERE want='stop' AND state='stopped' AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=b.session AND NOT `+heldAgyBox+` AND s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND (EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken')) OR EXISTS (SELECT 1 FROM sessions c WHERE c.parent=s.id AND `+childNeedsParent+`) OR EXISTS (SELECT 1 FROM wf_runs wr WHERE wr.session=s.id AND `+workflow2Holds+`)))`)
+		_, err := tx.ExecContext(ctx, `UPDATE boxes AS b SET want='run' WHERE want='stop' AND state='stopped' AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=b.session AND NOT `+heldAgyBox+` AND s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND (
+			EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken'))
+			OR EXISTS (SELECT 1 FROM sessions c WHERE c.parent=s.id AND `+childNeedsParent+`)
+			OR s.id IN (SELECT o.by_id FROM operations o JOIN hostexec_runs h ON h.op=o.id WHERE `+activeHostJob+`)
+			OR EXISTS (SELECT 1 FROM wf_runs wr WHERE wr.session=s.id AND `+workflow2Holds+`)))`)
 		return err
 	})
 }

@@ -26,11 +26,13 @@ type responsibilityRule struct {
 
 // responsibilityRules says what each kind is and what it does. A session's list comes back in this order.
 var responsibilityRules = []responsibilityRule{
-	// Needs the box running. Each of these runs in the box, so nothing stops or closes it unasked.
+	// These run inside the box, so nothing stops or closes it unasked.
 	{kind: contract.ResponsibilityTurn, group: contract.ResponsibilityNeedsBox, sevenDay: true, eviction: true},
 	{kind: contract.ResponsibilityShellJob, group: contract.ResponsibilityNeedsBox, sevenDay: true, eviction: true},
 	{kind: contract.ResponsibilityTerminal, group: contract.ResponsibilityNeedsBox, sevenDay: true, eviction: true},
 	{kind: contract.ResponsibilityWorkflow, group: contract.ResponsibilityNeedsBox, sevenDay: true, eviction: true},
+	// Host jobs report to the box but survive a restart.
+	{kind: contract.ResponsibilityHostJob, group: contract.ResponsibilityNeedsBox, sevenDay: true, eviction: true},
 	// Owes work. A box may stop under all of these: the work waits for a wake, and it survives the box.
 	{kind: contract.ResponsibilityGoal, group: contract.ResponsibilityOwesWork, sevenDay: true, handed: true},
 	{kind: contract.ResponsibilityPR, group: contract.ResponsibilityOwesWork, sevenDay: true, handed: true},
@@ -47,16 +49,23 @@ var responsibilityRules = []responsibilityRule{
 // needs its parent awake. An actual report wakes the parent independently.
 const childNeedsParent = `c.closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM standing_tasks WHERE lead=c.id AND state!='running')`
 
+// A host run holds its session independently of the last turn or the workspace that started it.
+const activeHostJob = `o.by_kind='session' AND o.kind='hostexec.run' AND o.state='running' AND h.ended_at IS NULL AND h.stopped=''`
+
 // responsibilityQuery reads the lists of a JSON array of sessions in one statement. Each branch walks an index by session.
 //
-// sessions.shell_jobs counts a session's shell jobs and the last turn.ended names them. Only local jobs need the box.
-// A job that ended since is in shell_jobs. A box agent too old to name its jobs leaves only the count, which reads as one unnamed job.
+// The last turn.ended names local and host jobs. The shell_jobs table records jobs that ended since.
+// A fresh workspace counts restored host jobs even before a turn names them. Only a count above that
+// can stand for an unnamed local job from an older agent.
 const responsibilityQuery = `WITH wanted(id) AS (SELECT value FROM json_each(?)),
-jobs(session,body) AS (SELECT s.id,(SELECT CAST(e.body AS TEXT) FROM events e WHERE e.room=s.room AND e.from_kind='session' AND e.from_id=s.id AND e.type='turn.ended' ORDER BY e.seq DESC LIMIT 1) FROM sessions s JOIN wanted w ON w.id=s.id WHERE s.shell_jobs>0)
+host_jobs(session,job) AS MATERIALIZED (SELECT o.by_id,COALESCE(json_extract(CAST(o.args AS TEXT),'$.job'),o.id)
+	FROM operations o JOIN hostexec_runs h ON h.op=o.id WHERE o.by_id IN (SELECT id FROM wanted) AND ` + activeHostJob + `),
+jobs(session,total,body) AS (SELECT s.id,s.shell_jobs,(SELECT CAST(e.body AS TEXT) FROM events e WHERE e.room=s.room AND e.from_kind='session' AND e.from_id=s.id AND e.type='turn.ended' ORDER BY e.seq DESC LIMIT 1) FROM sessions s JOIN wanted w ON w.id=s.id WHERE s.shell_jobs>0)
 SELECT session,kind,id,blocked FROM (
 	SELECT t.session session,'turn' kind,t.id id,0 blocked FROM turns t JOIN wanted w ON w.id=t.session WHERE t.ended_at IS NULL
 	UNION ALL SELECT j.session,'shell_job',e.value,0 FROM jobs j,json_each(j.body,'$.jobs') e WHERE NOT EXISTS (SELECT 1 FROM shell_jobs x WHERE x.session=j.session AND x.job=e.value) AND NOT EXISTS (SELECT 1 FROM json_each(j.body,'$.hostJobs') h WHERE h.value=e.value)
-	UNION ALL SELECT session,'shell_job','',0 FROM jobs WHERE json_extract(body,'$.jobs') IS NULL
+	UNION ALL SELECT session,'shell_job','',0 FROM jobs j WHERE json_extract(body,'$.jobs') IS NULL AND j.total>(SELECT COUNT(*) FROM host_jobs WHERE session=j.session)
+	UNION ALL SELECT session,'host_job',job,0 FROM host_jobs
 	UNION ALL SELECT wr.session,'workflow',wr.id,0 FROM wf_runs wr JOIN wanted w ON w.id=wr.session WHERE ` + workflow2Holds + `
 	UNION ALL SELECT g.session,'goal','g'||g.number,0 FROM goals g JOIN wanted w ON w.id=g.session WHERE g.state='active'
 	UNION ALL SELECT p.session,'pr',p.repo||'#'||p.number,0 FROM pr_owners p JOIN wanted w ON w.id=p.session WHERE p.state='open'
@@ -73,15 +82,14 @@ func (h Held) NeedsBox() bool {
 	return slices.ContainsFunc(h, func(item contract.Responsibility) bool { return item.Group == contract.ResponsibilityNeedsBox })
 }
 
-// RunsInBox answers "does anything run in this box?": what needs it besides a child, which an update's restart does not keep
-// waiting.
+// RunsInBox reports whether a restart would interrupt work. Children and host jobs can report to the new box.
 func (h Held) RunsInBox() bool {
 	return slices.ContainsFunc(h, RunsInBox)
 }
 
 // RunsInBox reports whether this item delays a box refresh.
 func RunsInBox(item contract.Responsibility) bool {
-	return item.Group == contract.ResponsibilityNeedsBox && item.Kind != contract.ResponsibilityChild
+	return item.Group == contract.ResponsibilityNeedsBox && item.Kind != contract.ResponsibilityChild && item.Kind != contract.ResponsibilityHostJob
 }
 
 // Count says how many items of a kind the session holds.

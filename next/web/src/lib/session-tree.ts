@@ -25,10 +25,10 @@ export function closeNote(names: string[]): string {
 }
 
 const holdingNames: Record<ResponsibilityKind, string> = {
-  turn: "turn", shell_job: "shell job", terminal: "terminal", workflow: "workflow run", goal: "goal", pr: "PR", issue: "issue", question: "question", child: "child session",
+  turn: "turn", shell_job: "shell job", host_job: "host job", terminal: "terminal", workflow: "workflow run", goal: "goal", pr: "PR", issue: "issue", question: "question", child: "child session",
 };
 // Each of these shows elsewhere: the turn in the thread, jobs under the header's icon, and goals in the list just above.
-const shownElsewhere: ResponsibilityKind[] = ["turn", "shell_job", "goal"];
+const shownElsewhere: ResponsibilityKind[] = ["turn", "shell_job", "host_job", "goal"];
 
 // A PR or issue reads as org/repo#6216, and links to it on GitHub.
 function githubItem(kind: "pr" | "issue", id?: string): { label: string; href: string } | undefined {
@@ -36,7 +36,7 @@ function githubItem(kind: "pr" | "issue", id?: string): { label: string; href: s
   return match ? { label: `${match[1]}#${match[2]}`, href: `https://github.com/${match[1]}/${kind === "pr" ? "pull" : "issues"}/${match[2]}` } : undefined;
 }
 const holdLabels: Record<ResponsibilityKind, [one: string, many: string]> = {
-  turn: ["Turn", "Turns"], shell_job: ["Shell job", "Shell jobs"], terminal: ["Terminal", "Terminals"], workflow: ["Workflow run", "Workflow runs"], goal: ["Goal", "Goals"],
+  turn: ["Turn", "Turns"], shell_job: ["Shell job", "Shell jobs"], host_job: ["Host job", "Host jobs"], terminal: ["Terminal", "Terminals"], workflow: ["Workflow run", "Workflow runs"], goal: ["Goal", "Goals"],
   pr: ["PR", "PRs"], issue: ["Issue", "Issues"], question: ["Question", "Questions"], child: ["Child session", "Child sessions"],
 };
 

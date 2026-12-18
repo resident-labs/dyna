@@ -18,7 +18,7 @@ test("the list holds what shows nowhere else, one row per kind", () => {
   const owes = (kind: Responsibility["kind"], id?: string, blocked?: boolean): Responsibility => ({ kind, group: "owes_work", id, blocked });
   const line = (rows: ReturnType<typeof holdRows>) => rows.map(row => `${row.label} ${row.count}`);
   assert.deepEqual(holdRows([]), []);
-  assert.deepEqual(holdRows([needs("turn", "turn_1"), needs("shell_job", "job_7f3b"), owes("goal", "g1")]), [], "the thread, the header and the goals show these");
+  assert.deepEqual(holdRows([needs("turn", "turn_1"), needs("shell_job", "job_7f3b"), needs("host_job", "job_7c31"), owes("goal", "g1")]), [], "the thread, the header and the goals show these");
   assert.deepEqual(line(holdRows([needs("terminal"), owes("pr", "o/r#6")])), ["Terminal 1", "PR 1"]);
   assert.deepEqual(line(holdRows([owes("child", "a"), owes("pr", "o/r#6"), owes("child", "b")])), ["Child sessions 2", "PR 1"]);
   assert.deepEqual(line(holdRows([owes("child"), owes("child")])), ["Child sessions 2"]);
