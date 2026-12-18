@@ -176,7 +176,7 @@ CREATE TRIGGER runtime_tool_claims_turn_end AFTER UPDATE OF ended_at ON turns WH
 CREATE TRIGGER runtime_tool_claims_agent_end AFTER UPDATE OF state ON agents WHEN new.state<>'running' BEGIN DELETE FROM runtime_tool_claims WHERE turn=new.id; END;
 CREATE TRIGGER runtime_tool_claims_agent_delete AFTER DELETE ON agents BEGIN DELETE FROM runtime_tool_claims WHERE turn=old.id; END;
 CREATE TABLE browsers (name TEXT PRIMARY KEY);
-CREATE TABLE agy_limits (account TEXT PRIMARY KEY, until INTEGER NOT NULL);
+CREATE TABLE agy_limits (account TEXT PRIMARY KEY, until INTEGER NOT NULL, denied_at INTEGER NOT NULL DEFAULT 0, last_denial INTEGER NOT NULL DEFAULT 0, notice_room TEXT REFERENCES rooms(id) ON DELETE SET NULL);
 CREATE TABLE vibe_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE agy_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE agy_account (one INTEGER PRIMARY KEY CHECK (one=1), active TEXT NOT NULL DEFAULT '', held INTEGER NOT NULL DEFAULT 0, target TEXT NOT NULL DEFAULT '', stuck_host TEXT NOT NULL DEFAULT '');

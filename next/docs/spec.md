@@ -547,6 +547,10 @@ The upgrade preflight checks the host directory and disk without creating files.
 - For Antigravity, a failed turn with a reset must also have an exhausted Gemini five-hour or weekly window with a future reset in `agy usage --json`. The next account must show Gemini headroom.
 - For Vibe, the isolated worker requires ACP `-31001` with `reason: usage_limit` and a future `resetAt` from the account budget. A rate limit or billing refusal without that reset does not qualify.
 
+Antigravity usage can lag a refusal. With an eligible alternative, the engine checks both accounts as needed on the first scan and again after 10, 30, 60 and 120 seconds if still waiting. It skips missed checks. Dashboard readings normally last five minutes. Only a fresh reading at least five minutes after the latest refusal can release a hold early on Gemini headroom. With no alternative the engine makes no usage calls for a switch.
+
+Antigravity and Vibe give automatic recovery two minutes before sending the original room one quota notice if the hold persists. A notice does not mean a session failed permanently. Waiting sessions retry automatically after a switch or reset. A deliberate profile change still redirects the retry.
+
 An isolated workflow agent can also report an account refusal. The workflow receives the failure as usual. Dyna refuses new agent starts on the limited account and the engine never replays the failed node.
 
 The replacement must be signed in with the same provider, outside any quota hold and eligible for the rooms and models in use. PiG uses routing order and ACP uses the oldest eligible sign-in. Pins still hold. Without a replacement the active account stays put. A transfer uses the normal verified stop and a fresh generation. It advances only that provider’s retries and directs the new conversation to read `dyna transcript --limit 5` before continuing. Settings → Accounts → **Clear quota hold** clears the selected account’s observation without switching accounts. A held runtime still requires owner recovery.

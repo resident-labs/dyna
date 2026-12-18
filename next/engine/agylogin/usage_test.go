@@ -215,3 +215,27 @@ func TestGeminiQuota(t *testing.T) {
 		t.Fatal("expected headroom when exhausted bucket reset is in the past")
 	}
 }
+
+func TestReadUsageSinceRejectsProbeAlreadyInFlightAtDenial(t *testing.T) {
+	// The dashboard starts the CLI before the denial and gets its answer after it.
+	logins, layout, now := setupUsageRig(t, `touch "$0.finished"
+cat <<'EOF'
+`+sampleUsageJSON+`
+EOF`, true)
+	denied := now.Add(time.Second)
+	logins.cfg.Now = func() time.Time {
+		if _, err := os.Stat(layout.HostAgyBinary() + ".finished"); err == nil {
+			return denied.Add(time.Second)
+		}
+		return *now
+	}
+	if _, ok, fresh := logins.ReadUsage(t.Context(), "agy_test"); !ok || !fresh {
+		t.Fatal("missing dashboard reading")
+	}
+	if _, ok, fresh := logins.ReadUsageSince(t.Context(), "agy_test", denied); !ok || !fresh {
+		t.Fatal("accepted a probe begun before the denial")
+	}
+	if _, ok, fresh := logins.ReadUsage(t.Context(), "agy_test"); !ok || fresh {
+		t.Fatal("dashboard didn't reuse the newer reading")
+	}
+}

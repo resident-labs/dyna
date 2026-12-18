@@ -120,6 +120,18 @@ func (r *limitRig) limit() int64 {
 	return until
 }
 
+func (r *limitRig) notify() {
+	r.t.Helper()
+	snapshot, err := r.s.ProviderActivations(r.ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	current := snapshot.Providers[contract.ProviderAgy].Activation
+	if err := r.s.NotifyACPLimit(r.ctx, current, r.now, r.now.Add(2*time.Minute)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 func (r *limitRig) notices() []string {
 	r.t.Helper()
 	rows, err := r.s.Read().QueryContext(r.ctx, "SELECT json_extract(body,'$.text') FROM events WHERE type='notice.posted' ORDER BY seq")
@@ -197,6 +209,7 @@ func TestAgyLimitHoldsEverySessionOfTheAccountUntilTheReset(t *testing.T) {
 	if w1, w0 := r.wakes("b"); w1 != 1 || w0 != 0 {
 		t.Fatalf("b's input changed: wake1 %d wake0 %d", w1, w0)
 	}
+	r.notify()
 	notices := r.notices()
 	if len(notices) != 1 || !strings.Contains(notices[0], "Antigravity quota reached. This account resets at 04:46 UTC") {
 		t.Fatalf("notices %q", notices)
@@ -205,6 +218,7 @@ func TestAgyLimitHoldsEverySessionOfTheAccountUntilTheReset(t *testing.T) {
 	if got := r.dispatch("b"); got != "" {
 		t.Fatalf("b took turn %q for a second input", got)
 	}
+	r.notify()
 	if got := r.notices(); len(got) != 1 {
 		t.Fatalf("notices repeated: %q", got)
 	}
@@ -324,7 +338,8 @@ func TestAgyLimitKeepsTheLaterReset(t *testing.T) {
 	if got, want := r.limit(), r.now.Add(2*time.Hour).UnixMilli(); got != want {
 		t.Fatalf("limit %d, want %d", got, want)
 	}
-	if got := r.notices(); len(got) != 1 {
+	r.notify()
+	if got := r.notices(); len(got) != 1 || !strings.Contains(got[0], "05:46 UTC") {
 		t.Fatalf("notices %q", got)
 	}
 }
@@ -366,6 +381,11 @@ func TestAgyLimitSurvivesARestartAndIsReleasedAfterIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.s = s
+	r.notify()
+	r.notify()
+	if len(r.notices()) != 1 {
+		t.Fatal("missing or duplicate notice after reopen")
+	}
 	s.SetWake(func(ids []contract.SessionID, _ []contract.Event) { r.kicked = append(r.kicked, ids...) })
 	t.Cleanup(func() { s.Close() })
 	r.post("b")
@@ -415,6 +435,7 @@ func TestAgyLimitMultiDayNoticeIncludesUTCDate(t *testing.T) {
 	r := newLimitRig(t)
 	// 100h from 1970-01-02 03:46:40 UTC is 1970-01-06 07:46:40 UTC.
 	r.limited(100 * 3600)
+	r.notify()
 	notices := r.notices()
 	if len(notices) != 1 || !strings.Contains(notices[0], "Jan 6, 07:46 UTC") {
 		t.Fatalf("multi-day notice %q", notices)
@@ -433,7 +454,7 @@ func TestClearAgyLimitLiftsGateReleasesRetriesAndWakesSessions(t *testing.T) {
 	r.s.activateForTurn(t, contract.ProviderAgy, "agy_one", r.now)
 	r.limited(3600)
 	limits, err := r.s.ACPLimits(r.ctx, r.now)
-	if err != nil || len(limits) != 1 || limits["agy_one"].IsZero() {
+	if err != nil || len(limits) != 1 || limits["agy_one"].Until.IsZero() {
 		t.Fatalf("AgyLimits: %v %v", limits, err)
 	}
 	r.input("b", owner, true)
@@ -472,7 +493,7 @@ func TestClearAgyLimitDoesNotReleaseAnotherAccountsWork(t *testing.T) {
 	if err := r.s.ClearACPLimit(r.ctx, "other", r.now); err != nil {
 		t.Fatal(err)
 	}
-	if limits, err := r.s.ACPLimits(r.ctx, r.now); err != nil || len(limits) != 1 || limits[current.Account].IsZero() {
+	if limits, err := r.s.ACPLimits(r.ctx, r.now); err != nil || len(limits) != 1 || limits[current.Account].Until.IsZero() {
 		t.Fatal(limits, err)
 	}
 	if len(r.kicked) != 0 || r.retryAt("a") <= r.now.UnixMilli() {
@@ -524,7 +545,7 @@ func TestGovernedAgyQuotaFollowsTheServingAccount(t *testing.T) {
 			activate("B")
 			r.fail("a", first.Turn, 3600, true)
 			limits, err := r.s.ACPLimits(r.ctx, r.now)
-			if err != nil || len(limits) != 1 || !limits["A"].Equal(r.now.Add(time.Hour)) {
+			if err != nil || len(limits) != 1 || !limits["A"].Until.Equal(r.now.Add(time.Hour)) {
 				t.Fatalf("late result transferred quota: %v %v", limits, err)
 			}
 			r.now = r.now.Add(time.Second)
@@ -596,7 +617,7 @@ func TestAgyPublishReleasesRetriesParkedOnTheOldAccount(t *testing.T) {
 		t.Fatalf("wrong work on new account: %+v", work)
 	}
 	limits, err := r.s.ACPLimits(r.ctx, r.now)
-	if err != nil || !limits["acct_a"].Equal(reset) {
+	if err != nil || !limits["acct_a"].Until.Equal(reset) {
 		t.Fatalf("the old account's limit changed: %v %v", limits, err)
 	}
 	// A still has its own limit. Returning must not accelerate B's retry.
@@ -605,5 +626,90 @@ func TestAgyPublishReleasesRetriesParkedOnTheOldAccount(t *testing.T) {
 	var timer, due int64
 	if err := r.s.Read().QueryRowContext(r.ctx, "SELECT model_retry_at,due FROM sessions JOIN model_retry_inputs ON session=id WHERE id='s'").Scan(&timer, &due); err != nil || timer != r.now.Add(time.Hour).UnixMilli() || due != timer {
 		t.Fatalf("a limited account released the retry: %d %d %v", timer, due, err)
+	}
+}
+
+const dropAfter163 = `ALTER TABLE agy_limits DROP COLUMN notice_room;
+ ALTER TABLE agy_limits DROP COLUMN last_denial;
+ ALTER TABLE agy_limits DROP COLUMN denied_at;`
+
+func TestACPLimitMigrationPreservesAlreadyNotifiedHolds(t *testing.T) {
+	dir := t.TempDir()
+	old, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.writer.Exec(dropAfter163 + `INSERT INTO agy_limits VALUES('main',123456789); UPDATE meta SET value='163' WHERE key='schema_version'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		limits, err := s.ACPLimits(t.Context(), time.Unix(1, 0))
+		s.Close()
+		if err != nil || limits["main"].Until.UnixMilli() != 123456789 || limits["main"].NoticePending {
+			t.Fatal(limits, err)
+		}
+	}
+}
+
+func TestACPLimitNoticeCannotFollowOldAccountOrDeletedRoom(t *testing.T) {
+	r := newLimitRig(t)
+	r.limited(3600)
+	r.s.activateForTurn(t, contract.ProviderAgy, "B", r.now)
+	r.s.activateForTurn(t, contract.ProviderAgy, "main", r.now)
+	r.notify()
+	if len(r.notices()) != 0 || r.limit() == 0 {
+		t.Fatal("old account brought back its notice or lost its hold")
+	}
+	if _, err := r.s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes,state) VALUES('gone','gone',0,0,0,'deleting');
+ UPDATE agy_limits SET notice_room='gone'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.DeleteRoom(r.ctx, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	r.notify()
+	if len(r.notices()) != 0 || r.limit() == 0 {
+		t.Fatal("deleting the room should cancel only its notice")
+	}
+}
+
+func TestAgyLimitLateDenialFencesAnOlderRecoveryReading(t *testing.T) {
+	r := newLimitRig(t)
+	r.post("a")
+	r.post("b")
+	a, b := r.dispatch("a"), r.dispatch("b")
+	r.fail("a", a, 3600, true)
+	limits, err := r.s.ACPLimits(r.ctx, r.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.now = r.now.Add(5 * time.Minute)
+	r.fail("b", b, 3300, true) // identical reset
+	if err := r.s.RecoverAgyLimit(r.ctx, "main", limits["main"], r.now); err != nil {
+		t.Fatal(err)
+	}
+	current, err := r.s.ACPLimits(r.ctx, r.now)
+	if err != nil || current["main"].DeniedAt != limits["main"].DeniedAt || !current["main"].LastDenial.Equal(r.now) || r.limit() == 0 || r.retryAt("a") <= r.now.UnixMilli() {
+		t.Fatal("old reading defeated a new denial", current, err)
+	}
+}
+
+func TestAgyLimitOldTurnSettlingAfterReturnCannotNotify(t *testing.T) {
+	r := newLimitRig(t)
+	r.post("a")
+	previous := r.dispatch("a")
+	r.s.activateForTurn(t, contract.ProviderAgy, "B", r.now)
+	r.s.activateForTurn(t, contract.ProviderAgy, "main", r.now)
+	r.fail("a", previous, 3600, true)
+	r.notify()
+	if r.limit() == 0 || len(r.notices()) != 0 {
+		t.Fatal("late result must hold the account without rearming its old notice")
 	}
 }

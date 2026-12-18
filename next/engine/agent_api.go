@@ -275,9 +275,6 @@ func (s *Service) commitAgentEnd(ctx context.Context, caller contract.Principal,
 		}
 		s.relays.mu.Unlock()
 	}
-	if req.QuotaProvider == contract.ProviderAgy {
-		s.providerGate.agy.ClearUsageCache(req.QuotaAccount)
-	}
 	changed, err := s.store.EndAgent(ctx, caller.Session, req, s.now())
 	if err != nil {
 		return contract.AgentEndedResponse{}, failure(err)

@@ -245,13 +245,13 @@ func (l LegacyRoutes) check(ctx context.Context, tx sqlQuery) error {
 // for a bound. A held provider's account is not trusted to serve again, so its switch starts with the route closed; and while
 // a runtime it recorded may still run, the switch does not begin at all: the caller stops that runtime first.
 func (s *Store) BeginProviderSwitch(ctx context.Context, legacy LegacyRoutes, provider contract.AccountProvider, account contract.AccountID, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
-	return s.beginProviderSwitch(ctx, legacy, provider, account, now, nil)
+	return s.beginProviderSwitch(ctx, legacy, provider, account, now, nil, time.Time{})
 }
 
 // BeginQuotaSwitch may only replace the active generation that reported
 // exhaustion. It cannot activate a provider, recover a hold or undo a switch.
-func (s *Store) BeginQuotaSwitch(ctx context.Context, current private.Activation, target contract.AccountID, now time.Time) (ProviderActivation, private.Activation, error) {
-	return s.beginProviderSwitch(ctx, LegacyRoutes{}, current.Provider, target, now, &current)
+func (s *Store) BeginQuotaSwitch(ctx context.Context, current private.Activation, target contract.AccountID, deniedAt, now time.Time) (ProviderActivation, private.Activation, error) {
+	return s.beginProviderSwitch(ctx, LegacyRoutes{}, current.Provider, target, now, &current, deniedAt)
 }
 
 // BeginLostRuntimeSwitch replaces a lost generation or takes over its interrupted
@@ -281,7 +281,7 @@ func (s *Store) BeginLostRuntimeSwitch(ctx context.Context, lost private.Activat
 	return before, attempt, err
 }
 
-func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, provider contract.AccountProvider, account contract.AccountID, now time.Time, exhausted *private.Activation) (before ProviderActivation, attempt private.Activation, err error) {
+func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, provider contract.AccountProvider, account contract.AccountID, now time.Time, exhausted *private.Activation, deniedAt time.Time) (before ProviderActivation, attempt private.Activation, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", provider))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -295,8 +295,8 @@ func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, pr
 		}
 		if exhausted != nil && (provider == contract.ProviderAgy || provider == contract.ProviderVibe) {
 			var eligible bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agy_limits WHERE account=?1 AND until>?3)
- AND NOT EXISTS(SELECT 1 FROM agy_limits WHERE account=?2 AND until>?3)`, exhausted.Account, account, now.UnixMilli()).Scan(&eligible); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agy_limits WHERE account=?1 AND until>?3 AND denied_at=?4)
+ AND NOT EXISTS(SELECT 1 FROM agy_limits WHERE account=?2 AND until>?3)`, exhausted.Account, account, now.UnixMilli(), millis(deniedAt)).Scan(&eligible); err != nil {
 				return err
 			}
 			if !eligible {
@@ -411,10 +411,11 @@ func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.A
 func (s *Store) PublishProviderReplacement(ctx context.Context, attempt private.Activation, transfer *RefreshTransfer, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		var previous int64
-		var sameAccount bool
-		if err := tx.QueryRowContext(ctx, `SELECT generation,account=? FROM provider_activations WHERE provider=? AND account<>''`, attempt.Account, attempt.Provider).Scan(&previous, &sameAccount); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		var old contract.AccountID
+		if err := tx.QueryRowContext(ctx, `SELECT generation,account FROM provider_activations WHERE provider=? AND account<>''`, attempt.Provider).Scan(&previous, &old); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		sameAccount := old == attempt.Account
 		if sameAccount {
 			source := private.Activation{Provider: attempt.Provider, Account: attempt.Account, Generation: previous}
 			pending, err := refreshPending(ctx, tx, source)
@@ -438,6 +439,11 @@ func (s *Store) PublishProviderReplacement(ctx context.Context, attempt private.
 			}
 		}
 		if attempt.Provider == contract.ProviderAgy || attempt.Provider == contract.ProviderVibe {
+			if old != "" && !sameAccount {
+				if _, err := tx.ExecContext(ctx, "UPDATE agy_limits SET notice_room=NULL WHERE account=?", old); err != nil {
+					return err
+				}
+			}
 			// A→B→A never erases A's limit. Move parked inputs to the
 			// new generation even if its own account is still waiting.
 			if previous > 0 {

@@ -68,9 +68,11 @@ For a failed box, read `box.changed` first. Restart discards its volume, includi
 
 For a failed turn, read `cause` in `turn.ended`.
 
+**A quota notice is not a terminal failure.** Dyna checks for another eligible account with the same provider. Antigravity usage can lag, so Dyna rechecks before notifying the room. Waiting sessions retry automatically on a switch or reset. Leave their profiles alone on a quota notice. A profile change can send the retry to a different model or provider even if the original provider recovers seconds later.
+
 | Cause | Do |
 |---|---|
-| `model_failed` | the provider could not complete the task, so this cause needs no transcript. A `turn.ended` or `session.failed` notice to the parent is terminal: no engine retry is pending. While a failed turn is still retrying, the engine may defer retries (up to 8 on some harnesses, at the provider's reported reset when known or on a 5-minute to 1-hour backoff; others use a single retry or their own limit). A short model cooldown may still be waiting in the running turn. If failures persist, check `dyna_usage` and the owner CLI’s `dyna account quota`, then switch to another model or another provider (step 6 for `dyna session set-profile`). |
+| `model_failed` | No transcript needed. A `turn.ended` or `session.failed` failure delivered to the parent is terminal. Otherwise check for a pending retry before intervening. Depending on the harness, Dyna retries at the reported reset or backs off from 5 minutes to 1 hour, up to 8 attempts. A short cooldown may still be inside the running turn. For persistent terminal failures, check `dyna_usage` and the owner CLI’s `dyna account quota` before choosing another model or provider (step 6). |
 | `output_limit` | post to it to continue in smaller pieces |
 | `harness_failed` | check the error and box state. A failed provider worker does not mean the workspace needs replacing |
 | `setup_failed` | the box could not set up the repository: the turn's `error` says why |
@@ -92,9 +94,7 @@ A slow start step: `updating Dyna on host` follows a deploy and waits for the ne
 link; `preparing image` builds the image (`image.failed` if it fails); `mounting shared folder`
 stalls where `dyna host list` says the shared folder mount is unavailable.
 
-A stall check-in names a goal holder with nothing moving. If its last turn failed, read the `cause` first:
-a `model_failed` turn needs no transcript, so check usage and quota and switch model or provider (section 4). Otherwise read its transcript: idle, post to it;
-blocked on a failed box or turn, the tables above; on an undecided request (`op.requested`), decide it (dyna-admin).
+A stall check-in names a goal holder with nothing moving. For `model_failed`, check for a pending retry or quota hold first (section 4). Otherwise read the transcript. Post if the session is idle, use the tables above for a failed box or turn, or decide an outstanding request (`op.requested`, see dyna-admin).
 
 A slow turn in a small box is often the box itself: an agent-size box has 1 CPU, and a build there
 starves the agent. Heavy work belongs in a box with a larger `size`: a session that already has one, or a new child.
@@ -124,7 +124,7 @@ the cause is fixed) reach every room: dyna-admin says when they are yours to run
 | wait | stopped, waiting, pending on capacity, lost | none |
 | post to the session | idle stall, failed turn, a question it is stuck on | one turn |
 | `dyna session stop SESSION` | a turn looping or running away, or a model retry to cancel | the turn's work in flight |
-| `dyna session set-profile SESSION PROFILE` | its model keeps failing | a model or provider change can start a new conversation |
+| `dyna session set-profile SESSION PROFILE` | persistent terminal failures or a deliberate move | can redirect a retry and start a new conversation |
 | `dyna session refresh SESSION` | a live box that misbehaves | a container restart |
 | `dyna session restart SESSION` | failed box or never-created pending box | failed box loses its volume |
 | `dyna session close SESSION` | finished, or not worth saving | the box and its whole subtree; no undo |

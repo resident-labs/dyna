@@ -28,39 +28,56 @@ func (s *Store) limitACP(ctx context.Context, tx *sql.Tx, event contract.Event, 
 			return a, err
 		}
 	}
-	return a, s.recordACPLimit(ctx, tx, a.Provider, a.Account, event.Room, event.Time, seconds)
+	return a, s.recordACPLimit(ctx, tx, a, event.Room, event.Time, seconds)
 }
 
-// Record the hold with the winning session or workflow agent result.
-// Neither a concurrent refusal nor an acknowledgment retry posts twice.
-func (s *Store) recordACPLimit(ctx context.Context, tx *sql.Tx, provider contract.AccountProvider, account contract.AccountID, room contract.RoomID, now time.Time, seconds int64) error {
+// Parallel failures extend the hold and fence recovery reads, but never
+// restart fast checks or rearm a notice. A late result still gates the old
+// account, without asking the room to intervene after a switch.
+func (s *Store) recordACPLimit(ctx context.Context, tx *sql.Tx, served private.Activation, room contract.RoomID, now time.Time, seconds int64) error {
 	until := now.Add(time.Duration(seconds) * time.Second)
-	var previous int64
-	err := tx.QueryRowContext(ctx, "SELECT until FROM agy_limits WHERE account=?", account).Scan(&previous)
-	if err != nil && err != sql.ErrNoRows {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO agy_limits(account,until) VALUES(?,?) ON CONFLICT(account) DO UPDATE SET until=MAX(until,excluded.until)", account, until.UnixMilli()); err != nil {
-		return err
-	}
-	if previous > now.UnixMilli() {
-		return nil
-	}
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return err
-	}
-	format := "15:04"
-	if until.UTC().Format("2006-01-02") != now.UTC().Format("2006-01-02") {
-		format = "Jan 2, 15:04"
-	}
-	name := "Antigravity"
-	if provider == contract.ProviderVibe {
-		name = "Vibe"
-	}
-	notice := contract.NoticePosted{Text: fmt.Sprintf("%s quota reached. This account resets at %s UTC. Work can resume sooner on another eligible account.", name, until.UTC().Format(format))}
-	_, err = s.AppendEvent(tx, contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(id[:])), Room: room, Time: now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: notice})
+	_, err := tx.ExecContext(ctx, `INSERT INTO agy_limits(account,until,denied_at,last_denial,notice_room)
+ VALUES(?1,?2,?3,?3,(SELECT ?4 FROM provider_activations WHERE provider=?5 AND account=?1 AND generation=?6))
+ ON CONFLICT(account) DO UPDATE SET until=MAX(until,excluded.until),last_denial=MAX(last_denial,excluded.last_denial),
+ denied_at=CASE WHEN until<=?3 THEN ?3 ELSE denied_at END,
+ notice_room=CASE WHEN until<=?3 THEN excluded.notice_room ELSE notice_room END`, served.Account, until.UnixMilli(), now.UnixMilli(), room, served.Provider, served.Generation)
 	return err
+}
+
+// NotifyACPLimit wakes the original room once if automatic recovery couldn't
+// help. Read the latest reset and consume the notice in the same commit.
+func (s *Store) NotifyACPLimit(ctx context.Context, current private.Activation, deniedAt, now time.Time) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		var room contract.RoomID
+		var reset int64
+		err := tx.QueryRowContext(ctx, `SELECT notice_room,until FROM agy_limits WHERE account=?1 AND denied_at=?2 AND until>?3 AND notice_room IS NOT NULL
+ AND EXISTS (SELECT 1 FROM provider_activations WHERE provider=?4 AND generation=?5 AND account=?1 AND state=?6)`, current.Account, millis(deniedAt), now.UnixMilli(), current.Provider, current.Generation, contract.ProviderActive).Scan(&room, &reset)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE agy_limits SET notice_room=NULL WHERE account=?", current.Account); err != nil {
+			return err
+		}
+		until := time.UnixMilli(reset)
+		var id [16]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return err
+		}
+		format := "15:04"
+		if until.UTC().Format("2006-01-02") != now.UTC().Format("2006-01-02") {
+			format = "Jan 2, 15:04"
+		}
+		name := "Antigravity"
+		if current.Provider == contract.ProviderVibe {
+			name = "Vibe"
+		}
+		notice := contract.NoticePosted{Text: fmt.Sprintf("%s quota reached. This account resets at %s UTC. Dyna is still checking for another eligible account with the same provider. Waiting sessions retry automatically after a switch or reset. Leave their profiles unchanged unless you intend to move them.", name, until.UTC().Format(format))}
+		_, err = s.AppendEvent(tx, contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(id[:])), Room: room, Time: now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: notice})
+		return err
+	})
 }
 
 func acpLimited(ctx context.Context, tx *sql.Tx, a private.Activation, now time.Time) (bool, error) {
@@ -91,21 +108,27 @@ func (s *Store) releaseACPLimits(ctx context.Context, now time.Time) error {
 	})
 }
 
+type ACPLimit struct {
+	Until, DeniedAt, LastDenial time.Time
+	NoticePending               bool
+}
+
 // ACPLimits returns every ACP account whose remembered usage limit has not yet passed.
-func (s *Store) ACPLimits(ctx context.Context, now time.Time) (map[contract.AccountID]time.Time, error) {
-	rows, err := s.read.QueryContext(ctx, "SELECT account,until FROM agy_limits WHERE until>?", now.UnixMilli())
+func (s *Store) ACPLimits(ctx context.Context, now time.Time) (map[contract.AccountID]ACPLimit, error) {
+	rows, err := s.read.QueryContext(ctx, "SELECT account,until,denied_at,last_denial,notice_room IS NOT NULL FROM agy_limits WHERE until>?", now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	limits := make(map[contract.AccountID]time.Time)
+	limits := make(map[contract.AccountID]ACPLimit)
 	for rows.Next() {
 		var account contract.AccountID
-		var until int64
-		if err := rows.Scan(&account, &until); err != nil {
+		var until, first, last int64
+		var pending bool
+		if err := rows.Scan(&account, &until, &first, &last, &pending); err != nil {
 			return nil, err
 		}
-		limits[account] = time.UnixMilli(until).UTC()
+		limits[account] = ACPLimit{Until: fromMillis(until), DeniedAt: fromMillis(first), LastDenial: fromMillis(last), NoticePending: pending}
 	}
 	return limits, rows.Err()
 }
@@ -113,14 +136,35 @@ func (s *Store) ACPLimits(ctx context.Context, now time.Time) (map[contract.Acco
 // ClearACPLimit releases waiting work only for the currently serving account.
 // If a switch is underway its publication will check the new account's quota.
 func (s *Store) ClearACPLimit(ctx context.Context, id contract.AccountID, now time.Time) error {
+	return s.clearACPLimit(ctx, id, nil, now)
+}
+
+// RecoverAgyLimit accepts headroom only for the hold observed before the
+// usage read began. Parallel failures can have exactly the same reset.
+func (s *Store) RecoverAgyLimit(ctx context.Context, id contract.AccountID, expected ACPLimit, now time.Time) error {
+	return s.clearACPLimit(ctx, id, &expected, now)
+}
+
+func (s *Store) clearACPLimit(ctx context.Context, id contract.AccountID, expected *ACPLimit, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE account=? AND provider IN (?,?)", id, contract.ProviderAgy, contract.ProviderVibe))
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
 		serving := row.Serving()
-		if _, err := tx.ExecContext(ctx, "DELETE FROM agy_limits WHERE account=? OR (? AND account='main')", id, serving && row.Provider == contract.ProviderAgy); err != nil || !serving {
+		if expected != nil {
+			result, err := tx.ExecContext(ctx, `DELETE FROM agy_limits WHERE account=? AND until=? AND last_denial=? AND denied_at=?`, id, expected.Until.UnixMilli(), millis(expected.LastDenial), millis(expected.DeniedAt))
+			if err != nil {
+				return err
+			}
+			if n, err := result.RowsAffected(); err != nil || n == 0 {
+				return err
+			}
+		} else if _, err := tx.ExecContext(ctx, "DELETE FROM agy_limits WHERE account=? OR (? AND account='main')", id, serving && row.Provider == contract.ProviderAgy); err != nil {
 			return err
+		}
+		if !serving {
+			return nil
 		}
 		if err := releaseACPRetries(ctx, tx, row.Activation, now); err != nil {
 			return err

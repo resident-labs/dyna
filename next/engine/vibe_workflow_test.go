@@ -111,7 +111,7 @@ func TestVibeWorkflowOnGovernedPiGUsesOwnActivationAndRegisteredGrant(t *testing
 		t.Fatal("lost workflow failure")
 	}
 	limits, err := r.st.ACPLimits(ctx, r.now())
-	if err != nil || len(limits) != 1 || limits[active.Account].IsZero() || rows(t, r.st, "SELECT count(*) FROM events WHERE type='notice.posted' AND json_extract(body,'$.text') LIKE 'Vibe quota reached%'") != 1 {
+	if err != nil || len(limits) != 1 || !limits[active.Account].NoticePending || rows(t, r.st, "SELECT count(*) FROM events WHERE type='notice.posted' AND json_extract(body,'$.text') LIKE 'Vibe quota reached%'") != 0 {
 		t.Fatal("wrong quota hold", limits, err)
 	}
 	next := r.nodeStart(run, "next", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {

@@ -159,9 +159,9 @@ func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessi
 			reason = "activate isolated provider runtime"
 		case admission.Hold == contract.ProviderHoldPiPackages:
 			reason = "Pi packages"
-		case admission.Activation.Provider == contract.ProviderAgy && !limits[admission.Activation.Account].IsZero():
+		case admission.Activation.Provider == contract.ProviderAgy && !limits[admission.Activation.Account].Until.IsZero():
 			reason = "Antigravity quota"
-		case admission.Activation.Provider == contract.ProviderVibe && !limits[admission.Activation.Account].IsZero():
+		case admission.Activation.Provider == contract.ProviderVibe && !limits[admission.Activation.Account].Until.IsZero():
 			reason = "Vibe quota"
 		case session.BoxState == contract.BoxReady && wait.ComputeOnly != (admission.Activation.Account != ""):
 			reason = "box migration"

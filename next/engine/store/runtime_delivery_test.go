@@ -131,7 +131,7 @@ func TestWorkerLossDoesNotRepeatAnUnacknowledgedWrite(t *testing.T) {
 }
 
 // Older migration fixtures start at the current schema and undo later steps.
-const dropAfter159 = `ALTER TABLE conversation_receipts DROP COLUMN confirmed_turn;
+const dropAfter159 = dropAfter163 + `ALTER TABLE conversation_receipts DROP COLUMN confirmed_turn;
  ALTER TABLE deliveries DROP COLUMN runtime_retry;`
 
 func TestRuntimeRecoverySurvivesUpgradeAndRestart(t *testing.T) {
@@ -337,7 +337,7 @@ func TestFailedTurnConfirmsOnlyItsOwnReadSteer(t *testing.T) {
 func TestUpgradeDoesNotInferAReceiptTurn(t *testing.T) {
 	r := newHandoffRig(t)
 	dir := filepath.Dir(r.s.lock.Name())
-	if _, err := r.s.writer.Exec(`ALTER TABLE conversation_receipts DROP COLUMN confirmed_turn;
+	if _, err := r.s.writer.Exec(dropAfter163 + `ALTER TABLE conversation_receipts DROP COLUMN confirmed_turn;
  INSERT INTO conversation_receipts(session,seq,generation) VALUES('s',1,'original');
  UPDATE meta SET value='160' WHERE key='schema_version'`); err != nil {
 		t.Fatal(err)
