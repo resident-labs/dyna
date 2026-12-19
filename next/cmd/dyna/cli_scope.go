@@ -40,6 +40,43 @@ func detectCLIScope(socket string) cliScope {
 	return scopeOwner
 }
 
+const ownerSocketHint = "dyna-owner-socket"
+
+// These are engine plumbing or local commands, not owner administration.
+func outsideOwnerCLI(path string) bool {
+	switch strings.TrimPrefix(path, "dyna ") {
+	case "box-agent", "agy-hook", "engine", "proxy", "provider", "mcpfs", "build-cache", "stage-binary", "stage-host-binaries", "runtime-upgrade", "ci-egress", "share", "signing", "web",
+		"computer start", "computer stream", "subscription events":
+		return true
+	}
+	return false
+}
+
+func appendHelpNote(cmd *cobra.Command, note string) {
+	if cmd.Long == "" {
+		cmd.Long = cmd.Short
+	}
+	if cmd.Long != "" {
+		cmd.Long += "\n\n"
+	}
+	cmd.Long += note
+}
+
+// Cobra still serves direct help for hidden commands and their descendants.
+// Mark the same tree for commands search without changing its short descriptions.
+func markOwnerCommand(cmd *cobra.Command) {
+	if cmd.Annotations == nil {
+		cmd.Annotations = make(map[string]string)
+	}
+	cmd.Annotations[ownerSocketHint] = "true"
+	appendHelpNote(cmd, "This command uses the owner socket and cannot run on the box socket. Room roots run it via the owner CLI on the engine host (see the dyna-admin skill).")
+	for _, child := range cmd.Commands() {
+		if !child.Hidden {
+			markOwnerCommand(child)
+		}
+	}
+}
+
 // applyHelpScope hides commands and owner-only flags that are outside scope's callable surface.
 func applyHelpScope(root *cobra.Command, scope cliScope) {
 	if scope == scopeOwner {
@@ -101,12 +138,20 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 	}
 	var walk func(cmd *cobra.Command)
 	walk = func(cmd *cobra.Command) {
+		hidOwnerChild := false
 		for _, child := range cmd.Commands() {
 			if !allowed[child] {
+				if scope == scopeBox && !child.Hidden && !outsideOwnerCLI(child.CommandPath()) {
+					markOwnerCommand(child)
+					hidOwnerChild = true
+				}
 				child.Hidden = true
 				continue
 			}
 			walk(child)
+		}
+		if hidOwnerChild {
+			appendHelpNote(cmd, "Additional owner-only commands are hidden on the box socket. Room roots run them via the owner CLI on the engine host (see the dyna-admin skill).")
 		}
 	}
 	walk(root)

@@ -91,6 +91,30 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 		return out.String()
 	}
 
+	const parentNote = "Additional owner-only commands are hidden on the box socket. Room roots run them via the owner CLI on the engine host (see the dyna-admin skill)."
+	const directNote = "This command uses the owner socket and cannot run on the box socket. Room roots run it via the owner CLI on the engine host (see the dyna-admin skill)."
+	for _, tc := range []struct {
+		paths []string
+		want  string
+	}{
+		{[]string{"", "room", "room repo", "host", "session", "service", "pool"}, parentNote},
+		{[]string{"room repo add", "room set", "account", "account list", "profile", "profile set", "session set-branch", "host set", "owner", "device", "connect", "agy", "vibe", "websearch", "addon", "room signing"}, directNote},
+		{[]string{"goal", "post", "pr", "room repo list", "engine", "proxy", "proxy reset", "web", "web search", "agy seed", "computer start", "subscription events"}, ""},
+	} {
+		for _, path := range tc.paths {
+			for _, scope := range []cliScope{scopeBox, scopeOwner, scopeAgent} {
+				help := helpOf(scope, strings.Fields(path)...)
+				if scope == scopeBox && tc.want != "" {
+					if !strings.Contains(help, tc.want) || strings.Count(help, "dyna-admin") != 1 {
+						t.Errorf("missing or repeated owner CLI guidance for %q:\n%s", path, help)
+					}
+				} else if strings.Contains(help, "dyna-admin") {
+					t.Errorf("unexpected owner CLI guidance in %s help for %q:\n%s", scope, path, help)
+				}
+			}
+		}
+	}
+
 	ownerTop := helpOf(scopeOwner)
 	for _, want := range []string{"engine", "proxy", "account", "profile", "device", "post", "session"} {
 		if !strings.Contains(ownerTop, want) {
@@ -110,7 +134,7 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 			t.Fatalf("box help should hide %q:\n%s", strings.TrimSpace(hidden), boxTop)
 		}
 	}
-	for _, visible := range []string{"commands", "post", "session", "goal", "pr", "issue", "search", "history", "transcript", "workflow", "bash"} {
+	for _, visible := range []string{"Dyna agent harness", "commands", "post", "session", "goal", "pr", "issue", "search", "history", "transcript", "workflow", "bash"} {
 		if !strings.Contains(boxTop, visible) {
 			t.Fatalf("box help missing agent command %q:\n%s", visible, boxTop)
 		}
@@ -124,6 +148,12 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 	}
 	if boxRoom := helpOf(scopeBox, "room"); strings.Contains(boxRoom, "create") || strings.Contains(boxRoom, "delete") {
 		t.Fatalf("box room help should hide owner-only subcommands:\n%s", boxRoom)
+	}
+	if repo := helpOf(scopeBox, "room", "repo"); !strings.Contains(repo, "\n  list ") || strings.Contains(repo, "\n  add ") || strings.Contains(repo, "\n  remove ") || strings.Contains(repo, "\n  ci ") {
+		t.Fatalf("box repo help should show list only:\n%s", repo)
+	}
+	if host := helpOf(scopeBox, "host"); !strings.Contains(host, "\n  list ") || strings.Contains(host, "\n  add ") || strings.Contains(host, "\n  remove ") {
+		t.Fatalf("box host help should hide owner-only subcommands:\n%s", host)
 	}
 	if boxPRTrack := helpOf(scopeBox, "pr", "track"); strings.Contains(boxPRTrack, "--session") || strings.Contains(boxPRTrack, "--room") {
 		t.Fatalf("box pr track help should hide owner-only flags:\n%s", boxPRTrack)
@@ -160,6 +190,15 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 	}
 }
 
+func TestBoxHelpIgnoresWebAndPreviouslyHiddenCommands(t *testing.T) {
+	root := &cobra.Command{Use: "dyna", Long: "Existing description."}
+	root.AddCommand(&cobra.Command{Use: "web"}, &cobra.Command{Use: "internal", Hidden: true})
+	applyHelpScope(root, scopeBox)
+	if root.Long != "Existing description." {
+		t.Fatalf("unexpected owner guidance: %s", root.Long)
+	}
+}
+
 func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
 	// Point DYNA_SOCKET at a nonexistent path to prove `dyna commands` makes zero engine requests.
 	t.Setenv("DYNA_SOCKET", filepath.Join(t.TempDir(), "does-not-exist.sock"))
@@ -171,6 +210,34 @@ func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
 		root.SetArgs(append([]string{"commands"}, args...))
 		err := root.Execute()
 		return out.String(), err
+	}
+
+	const footer = "Additional owner-only commands match on the engine host; room roots run dyna on the engine host (see dyna-admin)."
+	for _, tc := range []struct {
+		query      string
+		ownerMatch bool
+	}{
+		{"room repo", true}, {"profile", true}, {"account", true}, {"session", true}, {"websearch", true},
+		{"history", false}, {"engine", false}, {"proxy", false}, {"web", false}, {"no-such-command", false},
+	} {
+		for _, scope := range []cliScope{scopeBox, scopeOwner, scopeAgent} {
+			out, err := run(scope, tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scope == scopeBox && tc.ownerMatch {
+				if !strings.HasSuffix(out, footer+"\n") || strings.Count(out, "dyna-admin") != 1 {
+					t.Errorf("box search for %q should end with a single owner hint: %q", tc.query, out)
+				}
+				for _, hidden := range []string{"room repo add", "room repo remove", "room repo ci", "account list", "profile set", "session set-branch", "websearch set-key"} {
+					if strings.Contains(out, "dyna "+hidden) {
+						t.Errorf("box search for %q leaked %q", tc.query, hidden)
+					}
+				}
+			} else if strings.Contains(out, "dyna-admin") {
+				t.Errorf("unexpected owner hint in %s search for %q: %q", scope, tc.query, out)
+			}
+		}
 	}
 
 	// Owner sees owner-only subtrees (engine, web, session set-branch).
