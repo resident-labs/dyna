@@ -100,7 +100,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	// What the prompt offers is read, built and recorded as offered in one scope, so a prompt built meanwhile sees it and neither
 	// overwrites the other's state (T3 does this in one step of the turn's run, adapter.ts:10867-10899).
 	h.mu.Lock()
-	if _, instructed := h.told.context[string(contract.ContextPreamble)]; checkpoint > h.lastCheckpoint && instructed && !h.told.restore {
+	if checkpoint > h.lastCheckpoint && !h.told.restore {
 		if err := h.resetTold(); err != nil {
 			h.mu.Unlock()
 			return nil, nil, nil, false, err

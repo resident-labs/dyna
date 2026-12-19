@@ -470,6 +470,65 @@ func TestResumeWithoutCheckpointReceiptRestoresOnce(t *testing.T) {
 	}
 }
 
+func TestSilentCheckpointWithoutPromptBaseline(t *testing.T) {
+	for _, scenario := range []string{"stopped first turn", "legacy metadata"} {
+		t.Run(scenario, func(t *testing.T) {
+			var calls int
+			restore := func(context.Context) ([]contract.ContextSection, error) {
+				calls++
+				return []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "verified skill"}}, nil
+			}
+			var h *Harness
+			var r *rig
+			var c Config
+			if scenario == "stopped first turn" {
+				h, r, c = open(t, nil, func(c *Config) {
+					c.LegacyBox = false
+					c.RestoreSkills = restore
+				})
+				if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "g"}); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				_, err := h.Start(ctx, "first", []contract.TurnInput{input(1, "hold")}, func() {
+					writeCheckpoint(t, c, h.sessionID, 504)
+					cancel()
+				})
+				if !errors.Is(err, context.Canceled) || h.StateLost() {
+					t.Fatal(err, h.StateLost())
+				}
+			} else {
+				var meta sessionMeta
+				c, meta, r = savedRuntime(t)
+				meta.Sections = nil // Older metadata had no promptSections.
+				if err := writeMeta(c.SessionDir, meta); err != nil {
+					t.Fatal(err)
+				}
+				writeCheckpoint(t, c, meta.SessionID, 504)
+				c.RestoreSkills = restore
+				var err error
+				h, err = Open(t.Context(), c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer h.Close()
+			}
+			start(t, h, "restore", input(2, "say retry"))
+			if got := lastPrompt(t, r); calls != 1 || !strings.Contains(got, "<dyna_instructions>") || !strings.Contains(got, "<loaded_skills>\nverified skill") {
+				t.Fatalf("restore calls=%d, prompt=%s", calls, got)
+			}
+			if meta, err := readMeta(c.SessionDir); err != nil || meta.LastCheckpoint != 504 || meta.Restore {
+				t.Fatal(meta, err)
+			}
+			start(t, h, "unchanged", input(3, "say again"))
+			if got := lastPrompt(t, r); calls != 1 || got != "say again" {
+				t.Fatal(calls, got)
+			}
+		})
+	}
+}
+
 func TestSkillsAfterCompaction(t *testing.T) {
 	c, _, r := savedRuntime(t)
 	ctx := t.Context()
