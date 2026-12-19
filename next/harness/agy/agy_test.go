@@ -319,6 +319,31 @@ func TestSteerSendsSecondPrompt(t *testing.T) {
 	}
 }
 
+func TestSteerDoesNotConsumeSilentCheckpoint(t *testing.T) {
+	h, r, c := open(t, nil, nil)
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.Start(t.Context(), "t1", []contract.TurnInput{input(1, "hold")}, func() { close(started) })
+		done <- err
+	}()
+	<-started
+	writeCheckpoint(t, c, h.sessionID, 504)
+	if err := h.Steer(t.Context(), input(2, "change course")); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := lastPrompt(t, r); got != "change course" {
+		t.Fatal(got)
+	}
+	start(t, h, "t2", input(3, "say after"))
+	if got := lastPrompt(t, r); !strings.Contains(got, "<dyna_instructions>") {
+		t.Fatal(got)
+	}
+}
+
 func TestLegacyBoxVersionBelow151IsRefused(t *testing.T) {
 	t.Setenv(fakeagent.EnvVar, "1")
 	t.Setenv("FAKE_AGY_VERSION", "agy_acp_server_1.4.5")
@@ -1306,7 +1331,7 @@ func TestAnOverlappingSteerCarriesOnlyWhatIsNew(t *testing.T) {
 	p := h.p
 	h.mu.Unlock()
 	tn := &turn{}
-	first, _, _, _, err := h.promptBlocks(tn, []contract.TurnInput{input(1, "go")}, p, false)
+	first, _, _, _, err := h.promptBlocks(tn, []contract.TurnInput{input(1, "go")}, p, h.sessionID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1315,7 +1340,7 @@ func TestAnOverlappingSteerCarriesOnlyWhatIsNew(t *testing.T) {
 	}
 	// The first prompt is still in flight: the steer repeats nothing it offered, and carries no instructions or runtime info.
 	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "ship it"}, {Key: "dyna_time", Text: "noon"}})
-	steer, _, _, _, err := h.promptBlocks(tn, []contract.TurnInput{input(2, "also")}, p, true)
+	steer, _, _, _, err := h.promptBlocks(tn, []contract.TurnInput{input(2, "also")}, p, h.sessionID, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1413,12 +1438,12 @@ func TestAnOlderPromptsLateCommitDoesNotOverwriteANewerOne(t *testing.T) {
 	p := h.p
 	h.mu.Unlock()
 	tn := &turn{}
-	_, _, commitA, _, err := h.promptBlocks(tn, []contract.TurnInput{input(1, "go")}, p, false)
+	_, _, commitA, _, err := h.promptBlocks(tn, []contract.TurnInput{input(1, "go")}, p, h.sessionID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "v2"}})
-	_, _, commitB, _, err := h.promptBlocks(tn, []contract.TurnInput{input(2, "also")}, p, true)
+	_, _, commitB, _, err := h.promptBlocks(tn, []contract.TurnInput{input(2, "also")}, p, h.sessionID, true)
 	if err != nil {
 		t.Fatal(err)
 	}

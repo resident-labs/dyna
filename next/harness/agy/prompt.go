@@ -50,7 +50,7 @@ func (h *Harness) preamble(p *process) string {
 // installed at session setup. Later prompts use PiG's context updates. A
 // native slash command carries none, and an overlapping steer changes only
 // the sections it adds to what this turn has already offered.
-func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process, steer bool) (blocks []map[string]any, update map[string]any, commit func(bool), carried bool, err error) {
+func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process, sid string, steer bool) (blocks []map[string]any, update map[string]any, commit func(bool), carried bool, err error) {
 	// Read outside the lock: an aborted turn must be able to cancel a pending
 	// compute read. A failed read offers no context and consumes no handoff.
 	slash := slashCommand.MatchString(inputs[0].Text)
@@ -90,10 +90,23 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
+	// agy can summarize without sending a compaction_update. Only an
+	// ordinary prompt can restore the context lost at a checkpoint.
+	ordinary := !slash && !steer
+	var checkpoint int
+	if ordinary {
+		checkpoint, _ = sessiondb.LatestCheckpoint(h.cfg.GeminiDir, sid)
+	}
 	// What the prompt offers is read, built and recorded as offered in one scope, so a prompt built meanwhile sees it and neither
 	// overwrites the other's state (T3 does this in one step of the turn's run, adapter.ts:10867-10899).
 	h.mu.Lock()
-	if h.told.restore && !slash && !steer {
+	if _, instructed := h.told.context[string(contract.ContextPreamble)]; checkpoint > h.lastCheckpoint && instructed && !h.told.restore {
+		if err := h.resetTold(); err != nil {
+			h.mu.Unlock()
+			return nil, nil, nil, false, err
+		}
+	}
+	if h.told.restore && ordinary {
 		gen, sections := h.told.gen, h.sections
 		h.mu.Unlock()
 		if h.cfg.RestoreSkills != nil {
@@ -164,7 +177,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	}
 	for i, input := range inputs {
 		text := input.Text
-		if i == 0 && !slash && !steer && h.handoff != "" && h.hstatus == handoffPending {
+		if i == 0 && ordinary && h.handoff != "" && h.hstatus == handoffPending {
 			// T3 puts the history ahead of the user's text in the same message (ContextHandoffDelivery.ts withInlineContext); a slash command is
 			// not given it, as T3 defers the context to the turn after (isSlashCommandMessage).
 			text, h.hstatus, carried = handoff.Prompt(h.handoff, text), handoffSending, true
@@ -175,7 +188,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 		blocks = append(blocks, map[string]any{"type": "text", "text": text})
 	}
 	blocks = append(blocks, attached...)
-	if !slash && !steer {
+	if ordinary {
 		model := h.cfg.Model
 		info := "<runtime_info>In case you're asked: you are running in Dyna through the agy harness, as " + model.ID
 		if model.Thinking != "" {
@@ -203,10 +216,12 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 			}
 			return
 		}
-		if len(sent) == 0 && len(removed) == 0 && next.runtime == state.runtime {
+		if len(sent) == 0 && len(removed) == 0 && next.runtime == state.runtime && checkpoint <= h.lastCheckpoint {
 			return
 		}
-		if !steer && !slash {
+		if ordinary {
+			// A checkpoint written during this prompt still needs the next one.
+			h.lastCheckpoint = max(h.lastCheckpoint, checkpoint)
 			h.told.restore = false
 		}
 		if h.told.context == nil {
@@ -324,7 +339,7 @@ func (h *Harness) begin(t *turn, inputs []contract.TurnInput, started func(), st
 	h.mu.Lock()
 	p, sid := h.p, h.sessionID
 	h.mu.Unlock()
-	blocks, update, commit, carried, err := h.promptBlocks(t, inputs, p, steer)
+	blocks, update, commit, carried, err := h.promptBlocks(t, inputs, p, sid, steer)
 	if err != nil {
 		h.mu.Lock()
 		t.open--

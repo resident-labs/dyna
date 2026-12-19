@@ -452,6 +452,24 @@ func TestMissingOrCompactedBaselineStartsInFullOnce(t *testing.T) {
 	}
 }
 
+func TestResumeWithoutCheckpointReceiptRestoresOnce(t *testing.T) {
+	c, meta, r := savedRuntime(t)
+	writeCheckpoint(t, c, meta.SessionID, 504)
+	h, err := Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	start(t, h, "first", input(2, "say first"))
+	if got := lastPrompt(t, r); !strings.Contains(got, "<dyna_instructions>\nbe Dyna") {
+		t.Fatal(got)
+	}
+	start(t, h, "second", input(3, "say again"))
+	if got := lastPrompt(t, r); got != "say again" {
+		t.Fatal(got)
+	}
+}
+
 func TestSkillsAfterCompaction(t *testing.T) {
 	c, _, r := savedRuntime(t)
 	ctx := t.Context()
@@ -476,6 +494,7 @@ func TestSkillsAfterCompaction(t *testing.T) {
 	if result, err := h.Compact(ctx, 1); err != nil || !result.Compacted {
 		t.Fatal(result, err)
 	}
+	writeCheckpoint(t, c, h.sessionID, 504)
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -532,6 +551,7 @@ func TestAutomaticCompactionPromotesOnce(t *testing.T) {
 		t.Fatal(calls)
 	}
 	send("completed")
+	writeCheckpoint(t, c, h.sessionID, 7114)
 	h.SetPromptSections(t.Context(), []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "revoked"}})
 	start(t, h, "restore", input(3, "say restore"))
 	if got := lastPrompt(t, r); calls != 1 || strings.Contains(got, "revoked") {

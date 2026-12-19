@@ -1,6 +1,7 @@
 package sessiondb
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -102,20 +103,71 @@ type transcriptLine struct {
 	Content *string `json:"content"`
 }
 
-func lastTranscriptLine(root, sessionID string) *transcriptLine {
-	path, _, ok := managedPath(root, brain(sessionID, "logs", "transcript.jsonl"), true)
+func openTranscript(root, sessionID string) (*os.File, os.FileInfo) {
+	path, info, ok := managedPath(root, brain(sessionID, "logs", "transcript.jsonl"), true)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
+		return nil, nil
+	}
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		f.Close()
+		return nil, nil
+	}
+	return f, opened
+}
+
+// LatestCheckpoint returns the highest completed native compaction step.
+// Tool output can be much longer than a bufio.Scanner token.
+func LatestCheckpoint(profileDir, sessionID string) (step int, ok bool) {
+	root, valid := profileRoot(profileDir)
+	if !valid || !nativeID.MatchString(sessionID) {
+		return 0, false
+	}
+	f, _ := openTranscript(root, sessionID)
+	if f == nil {
+		return 0, false
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 128<<10)
+	for {
+		line, err := r.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			// ReadSlice borrows the reader's buffer until the next read.
+			line = bytes.Clone(line)
+			var tail []byte
+			tail, err = r.ReadBytes('\n')
+			line = append(line, tail...)
+		}
+		if err != nil && err != io.EOF {
+			return 0, false
+		}
+		if bytes.Contains(line, []byte("CHECKPOINT")) {
+			var entry struct {
+				Step   *int   `json:"step_index"`
+				Source string `json:"source"`
+				Type   string `json:"type"`
+				Status string `json:"status"`
+			}
+			if json.Unmarshal(line, &entry) == nil && entry.Type == "CHECKPOINT" && entry.Status == "DONE" && entry.Source == "SYSTEM" && entry.Step != nil && *entry.Step >= 0 {
+				step, ok = max(step, *entry.Step), true
+			}
+		}
+		if err == io.EOF {
+			return step, ok
+		}
+	}
+}
+
+func lastTranscriptLine(root, sessionID string) *transcriptLine {
+	f, info := openTranscript(root, sessionID)
+	if f == nil {
 		return nil
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		return nil
-	}
 	for _, cap := range []int64{pendingReplyTail, transcriptByteCap} {
 		start := max(0, info.Size()-cap)
 		buf := make([]byte, info.Size()-start)

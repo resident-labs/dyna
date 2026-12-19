@@ -180,9 +180,11 @@ func (h *Harness) newSession(ctx context.Context, p *process, carried, gen strin
 	// A session that cannot open, or whose state cannot be saved, leaves the conversation it would have replaced, in memory and in
 	// agy-session.json: the generation is not taken until its session is, so the same generation again tries anew.
 	prevGen, prevHandoff, prevStatus, prevID, prevTold := h.gen, h.handoff, h.hstatus, h.sessionID, h.told
+	prevCheckpoint := h.lastCheckpoint
 	restore := func(err error) error {
 		h.mu.Lock()
 		h.gen, h.handoff, h.hstatus, h.sessionID, h.told = prevGen, prevHandoff, prevStatus, prevID, prevTold
+		h.lastCheckpoint = prevCheckpoint
 		h.mu.Unlock()
 		h.fm.Lock()
 		h.mirror = mirror
@@ -192,6 +194,7 @@ func (h *Harness) newSession(ctx context.Context, p *process, carried, gen strin
 	// openSession saves the new identity before applying the model. Never
 	// pair that identity with the old conversation's prompt baseline.
 	h.told = told{gen: h.told.gen + 1}
+	h.lastCheckpoint = 0
 	h.handoff, h.gen = carried, gen
 	switch {
 	case carried != "":

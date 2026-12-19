@@ -1,7 +1,10 @@
 package agy
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,7 +34,7 @@ func systemSetup(t *testing.T, r *rig, method string) string {
 
 func sessionConfig(c *Config) {
 	c.LegacyBox = false
-	c.SessionPrefix = "You are a Dyna agent.\nAfter a summary, run dyna context show skills."
+	c.SessionPrefix = "You are a Dyna agent.\n" + contract.SessionRecovery
 	c.Instructions = c.SessionPrefix + "\n\nYour role: root\nEdit rules on the engine host."
 	c.MCPServers = append(c.MCPServers, MCPServer{Name: "sandbox", URL: "http://127.0.0.1:7781/sandbox/", Headers: c.MCPServers[0].Headers})
 }
@@ -94,6 +97,98 @@ func TestNativeInstructionsSurviveSummaryAndResume(t *testing.T) {
 	start(t, h, "again", input(5, "say again"))
 	if got := lastPrompt(t, r); got != "say again" {
 		t.Fatal(got)
+	}
+}
+
+func writeCheckpoint(t *testing.T, c Config, sessionID string, step int) {
+	t.Helper()
+	logs := filepath.Join(c.GeminiDir, "antigravity-acp", "brain", sessionID, ".system_generated", "logs")
+	if err := os.MkdirAll(logs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	line := fmt.Sprintf(`{"step_index":%d,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE"}`, step)
+	if err := os.WriteFile(filepath.Join(logs, "transcript.jsonl"), []byte(line+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSilentCheckpointRestoresInstructionsOnAcceptedPrompt(t *testing.T) {
+	ctx := t.Context()
+	var restores int
+	const project = "/box/work/AGENTS.md"
+	h, r, c := open(t, nil, func(c *Config) {
+		sessionConfig(c)
+		c.ProjectFiles = []string{project}
+		c.ReadFiles = func(context.Context, contract.TurnID, []string) (map[string][]byte, error) {
+			return map[string][]byte{project: []byte("current project rules")}, nil
+		}
+		c.RestoreSkills = func(context.Context) ([]contract.ContextSection, error) {
+			restores++
+			return []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "fresh skill"}}, nil
+		}
+	})
+	if err := h.Bind(ctx, contract.ConversationStart{Generation: "g"}); err != nil {
+		t.Fatal(err)
+	}
+	sections := []contract.ContextSection{
+		{Key: contract.ContextSkills, Text: "available: audit"},
+		{Key: contract.ContextGoal, Text: "finish work"},
+		{Key: contract.ContextLoadedSkills, Text: "stale skill"},
+	}
+	h.SetPromptSections(ctx, sections)
+	start(t, h, "initial", input(1, "say first"))
+	writeCheckpoint(t, c, h.sessionID, 504)
+	start(t, h, "slash", input(2, "/help"))
+	if got := lastPrompt(t, r); got != "/help" || restores != 0 {
+		t.Fatal(restores, got)
+	}
+	checkHead := func(want int) {
+		t.Helper()
+		got := lastPrompt(t, r)
+		if restores != want || strings.Contains(got, "stale skill") || strings.Contains(got, "[Context update]") || strings.Contains(got, c.SessionPrefix) {
+			t.Fatalf("restores=%d, prompt=%s", restores, got)
+		}
+		for _, part := range []string{"<dyna_instructions>\nYour role: root", "<project_context>", project, "current project rules", "<skills>\navailable: audit", "<loaded_skills>\nfresh skill", "<dyna_goal>\nfinish work", "<user_request>"} {
+			if strings.Count(got, part) != 1 {
+				t.Fatalf("expected %q once in %s", part, got)
+			}
+		}
+	}
+	if res := start(t, h, "rejected", input(3, "refusal")); res.Outcome != contract.TurnFailed {
+		t.Fatal(res)
+	}
+	checkHead(1)
+	if meta, err := readMeta(c.SessionDir); err != nil || meta.LastCheckpoint != 0 {
+		t.Fatalf("failed prompt consumed checkpoint: %+v %v", meta, err)
+	}
+	start(t, h, "retry", input(4, "say retry"))
+	checkHead(2)
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if meta, err := readMeta(c.SessionDir); err != nil || meta.LastCheckpoint != 504 || meta.Restore {
+		t.Fatalf("missing accepted checkpoint: %+v %v", meta, err)
+	}
+	c.New, c.Resume, c.HandoffGen = false, h.SessionFile(), "g"
+	h, err := Open(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	sections[1].Text, sections[2].Text = "next goal", "fresh skill"
+	h.SetPromptSections(ctx, sections)
+	start(t, h, "resumed", input(5, "say resumed"))
+	if got := lastPrompt(t, r); restores != 2 || !strings.Contains(got, "[Context update]\nChanged section dyna_goal:") || strings.Contains(got, "<dyna_instructions>") {
+		t.Fatal(restores, got)
+	}
+	sections[1].Text = "finish work"
+	h.SetPromptSections(ctx, sections)
+	writeCheckpoint(t, c, h.sessionID, 7114)
+	start(t, h, "next", input(6, "say next"))
+	checkHead(3)
+	start(t, h, "unchanged", input(7, "say again"))
+	if got := lastPrompt(t, r); restores != 3 || got != "say again" {
+		t.Fatal(restores, got)
 	}
 }
 

@@ -16,7 +16,7 @@ type ContextPromptResponse = ContextSnapshotResponse
 
 // SessionRecovery is shared by the session preamble and the eager AGY bash tool.
 // It contains no role-specific details or grants.
-const SessionRecovery = "After a summary, run `dyna context show preamble` for your current role and session instructions and `dyna context show skills` for available skills. Use read on the listed SKILL.md path."
+const SessionRecovery = "Dyna restores your role, AGENTS.md and skills on the next user message after a summary; if you need them mid-turn right after a summary, run `dyna context show preamble` or `dyna context show skills` and use read on the listed SKILL.md path."
 
 type ContextSectionKey string
 
