@@ -803,9 +803,11 @@ type EventsListResponse struct {
 // WaitForChannel keeps startup visible until the agent has initialized its harness.
 // Older agents omit it and retain the ready-on-hello handshake.
 type BoxHelloRequest struct {
+	// HostJobs means the agent can reattach to running host commands.
+	HostJobs bool `json:"hostJobs,omitempty"`
 	// ComputeOnly means this agent can start the workspace without a model or native state.
 	ComputeOnly bool `json:"computeOnly,omitempty"`
-	// Workspace identifies one running compute process. Its job handles and in-flight tools do not survive a restart.
+	// Workspace identifies one running compute process. Its local job handles and in-flight tools do not survive a restart.
 	Workspace string `json:"workspace,omitempty"`
 	// Conversations means the agent binds a generation before checking the input ledger.
 	Conversations  bool `json:"conversations,omitempty"`
@@ -927,7 +929,20 @@ type TextOnlyModel struct {
 	Images   bool          `json:"images,omitempty"`
 }
 
+// BoxHostJob restores a shell handle by waiting on the original hostexec operation.
+type BoxHostJob struct {
+	Job         ShellJobID `json:"job"`
+	ClientID    string     `json:"clientId"`
+	Host        HostName   `json:"host"`
+	Command     string     `json:"command"`
+	Description string     `json:"description,omitempty"`
+	Cwd         string     `json:"cwd"`
+	Timeout     int        `json:"timeout"` // seconds
+	Started     time.Time  `json:"started"`
+}
+
 type BoxHelloResponse struct {
+	HostJobs []BoxHostJob `json:"hostJobs,omitempty"`
 	// ComputeOnly requires the agent to start no harness and restore no native conversation.
 	ComputeOnly   bool   `json:"computeOnly,omitempty"`
 	Discord       bool   `json:"discord,omitempty"` // this room has a connection

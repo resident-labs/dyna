@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
 	boxhostexec "github.com/resident-labs/dyna/box/hostexec"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/approve"
 	"github.com/resident-labs/dyna/engine/hostexec"
 	"github.com/resident-labs/dyna/engine/store"
-	"strings"
-	"time"
 )
 
 type HostexecRunner interface {
@@ -30,6 +32,8 @@ func (s *Service) matchHostexec(ctx context.Context, room contract.RoomID, who c
 	return hostexec.Match(grants, host, s.now())
 }
 
+var hostJobID = regexp.MustCompile(`^job_[0-9a-f]{12}$`)
+
 func (s *Service) HostexecRun(ctx context.Context, who contract.Principal, req contract.HostexecRunRequest) (contract.HostexecRunResponse, *contract.Error) {
 	if who.Kind != contract.PrincipalSession {
 		return contract.HostexecRunResponse{}, forbidden()
@@ -37,6 +41,19 @@ func (s *Service) HostexecRun(ctx context.Context, who contract.Principal, req c
 	session, err := s.store.Session(ctx, who.Session)
 	if err != nil {
 		return contract.HostexecRunResponse{}, failure(err)
+	}
+	if len(req.ClientID) > 64 {
+		return contract.HostexecRunResponse{}, invalid("client_id is at most 64 characters")
+	}
+	// Rejoining reads an existing result even if the host or grant has gone away.
+	if req.ClientID != "" {
+		op, err := s.approvals.Replay(ctx, who, contract.Operation{Room: session.Room, Kind: (contract.HostexecRunArgs{}).OpKind()}, req.ClientID)
+		if err != nil {
+			return contract.HostexecRunResponse{}, failure(err)
+		}
+		if op.ID != "" {
+			return s.hostexecResult(ctx, op)
+		}
 	}
 	if err := s.store.CheckHostexecAdmission(ctx, who.Session); err != nil {
 		return contract.HostexecRunResponse{}, failure(err)
@@ -47,8 +64,11 @@ func (s *Service) HostexecRun(ctx context.Context, who contract.Principal, req c
 	if req.Host == "" || strings.TrimSpace(req.Command) == "" || req.Timeout < 0 || req.Timeout > contract.DurationMS((2*time.Hour).Milliseconds()) {
 		return contract.HostexecRunResponse{}, invalid("invalid host, command or timeout")
 	}
-	if len(req.ClientID) > 64 {
-		return contract.HostexecRunResponse{}, invalid("client_id is at most 64 characters")
+	if req.Job != "" && !hostJobID.MatchString(string(req.Job)) {
+		return contract.HostexecRunResponse{}, invalid("invalid shell job ID")
+	}
+	if len(req.Description) > contract.HostJobDescriptionLimit {
+		return contract.HostexecRunResponse{}, invalid(fmt.Sprintf("description is at most %d bytes", contract.HostJobDescriptionLimit))
 	}
 	if n := boxhostexec.QuotedLen([]string{"bash", "-c", req.Command}); n > boxhostexec.MaxQuoted {
 		return contract.HostexecRunResponse{}, &contract.Error{Code: contract.ErrCommandTooLong, Message: fmt.Sprintf("the command takes %d bytes once quoted for the host; one environment string holds at most %d", n, boxhostexec.MaxQuoted)}
@@ -64,12 +84,20 @@ func (s *Service) HostexecRun(ctx context.Context, who contract.Principal, req c
 	if err != nil {
 		return contract.HostexecRunResponse{}, failure(err)
 	}
-	a := contract.HostexecRunArgs{Room: session.Room, Host: req.Host, Argv: []string{"bash", "-c", req.Command}, Cwd: req.Cwd, Timeout: req.Timeout, Grant: grant.ID}
+	a := contract.HostexecRunArgs{Job: req.Job, Description: req.Description, Room: session.Room, Host: req.Host, Argv: []string{"bash", "-c", req.Command}, Cwd: req.Cwd, Timeout: req.Timeout, Grant: grant.ID}
 	op, err := s.approvals.SubmitWithClientID(ctx, who, contract.Operation{Room: session.Room, Kind: a.OpKind(), Args: a}, req.ClientID)
 	if err != nil {
 		return contract.HostexecRunResponse{}, failure(err)
 	}
-	// A request that repeats a client ID gets the run it started, whichever process runs it, and waits for it.
+	if req.ClientID == "" {
+		return contract.HostexecRunResponse{Operation: op}, nil
+	}
+	return s.hostexecResult(ctx, op)
+}
+
+// A concurrent submit can win the key between the first lookup and submission.
+// Both paths wait on the original operation and check its durable delivery.
+func (s *Service) hostexecResult(ctx context.Context, op contract.Operation) (contract.HostexecRunResponse, *contract.Error) {
 	if op.Result == nil && ctx.Err() == nil {
 		waited, err := s.approvals.Wait(ctx, op.ID)
 		if err != nil {
@@ -78,7 +106,17 @@ func (s *Service) HostexecRun(ctx context.Context, who contract.Principal, req c
 		waited.Args = op.Args
 		op = waited
 	}
-	return contract.HostexecRunResponse{Operation: op}, nil
+	// The operation can finish before either submit or Wait sees it. Only
+	// a delivery committed with the result replaces the shell job wake.
+	answer := contract.HostexecRunResponse{Operation: op}
+	if op.Result != nil && ctx.Err() == nil {
+		var err error
+		answer.Notified, err = s.store.OperationNotified(ctx, op.Room, op.ID)
+		if err != nil {
+			return contract.HostexecRunResponse{}, failure(err)
+		}
+	}
+	return answer, nil
 }
 
 // hostexecStopWait is how long a stop waits for a run that has been submitted but not started.

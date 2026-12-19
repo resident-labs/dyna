@@ -51,7 +51,21 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 				event.Body = body
 			}
 		}
-		result, err := tx.ExecContext(ctx, "UPDATE turns SET ended_at=?,outcome=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,sections=NULL WHERE id=? AND session=? AND ended_at IS NULL", event.Time.UnixMilli(), output.Outcome, output.Model, output.Usage.InputTokens, output.Usage.OutputTokens, output.Usage.CacheReadTokens, output.Usage.CacheWriteTokens, output.Turn, session)
+		// A job can report its end after compute took the snapshot but before
+		// this write. Its report left the count to us while the turn was open.
+		if len(output.Jobs) > 0 {
+			jobs, err := listIDs[contract.ShellJobID](ctx, tx, `SELECT j.value FROM json_each(?) j
+ WHERE NOT EXISTS (SELECT 1 FROM shell_jobs x WHERE x.session=? AND x.job=j.value)`, mustJSON(output.Jobs), session)
+			if err != nil {
+				return err
+			}
+			output.ShellJobs = len(jobs)
+			body := event.Body.(contract.TurnEnded)
+			body.ShellJobs, body.Jobs = len(jobs), jobs
+			body.HostJobs = slices.DeleteFunc(slices.Clone(output.HostJobs), func(id contract.ShellJobID) bool { return !slices.Contains(jobs, id) })
+			event.Body = body
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE turns SET ended_at=?,outcome=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,shell_jobs=?,sections=NULL WHERE id=? AND session=? AND ended_at IS NULL", event.Time.UnixMilli(), output.Outcome, output.Model, output.Usage.InputTokens, output.Usage.OutputTokens, output.Usage.CacheReadTokens, output.Usage.CacheWriteTokens, output.ShellJobs, output.Turn, session)
 		if err != nil {
 			return err
 		}

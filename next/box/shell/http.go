@@ -198,7 +198,7 @@ func (s *Server) awaitOutput(j *job) Result {
 
 var jobID = regexp.MustCompile(`^job_[0-9a-f]{12}$`)
 
-// unknownJob says why a job is not here. The box keeps no record of jobs from before its start or of other boxes.
+// unknownJob says why a job is not here.
 func unknownJob(id contract.ShellJobID) error {
 	switch {
 	case id == "":
@@ -206,7 +206,7 @@ func unknownJob(id contract.ShellJobID) error {
 	case !jobID.MatchString(string(id)):
 		return invalid(fmt.Sprintf("no job %q: a job ID looks like job_1f3a9c0b7d42, and job list shows the current ones", id))
 	}
-	return refusal{contract.Error{Code: contract.ErrNotFound, Message: fmt.Sprintf("no job %s in this box; a box holds only the jobs it started since it began and the last %d finished ones, and job list shows the current ones. A box that restarted for an update, or was replaced, keeps no jobs from before, so the end notice holds all that is left of their output; commands still running in a replaced box ended with it. A host run (bash with host) is stopped when its box closes, but when the box was lost or its connection dropped the run keeps going on its host, and its end arrives as a notice", id, keepFinished)}}
+	return refusal{contract.Error{Code: contract.ErrNotFound, Message: fmt.Sprintf("no job %s in this box. Use job list to see running jobs and the last %d finished ones. A box restart ends local jobs. Running host jobs keep their IDs through a box refresh or harness switch. Check the end notice for a finished job.", id, keepFinished)}}
 }
 
 // result returns the unread output and the job state.

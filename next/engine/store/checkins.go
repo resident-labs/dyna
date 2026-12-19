@@ -140,7 +140,8 @@ func (s *Store) readCheckinRoom(ctx context.Context, tx *sql.Tx, id contract.Roo
 	}
 	for id, items := range held {
 		session := bySession[id]
-		session.Jobs, session.PRs, session.Blocked = items.Count(contract.ResponsibilityShellJob), items.Count(contract.ResponsibilityPR), items.Blocked()
+		session.Jobs = items.Count(contract.ResponsibilityShellJob) + items.Count(contract.ResponsibilityHostJob)
+		session.PRs, session.Blocked = items.Count(contract.ResponsibilityPR), items.Blocked()
 		session.Asking = items.Count(contract.ResponsibilityQuestion) > 0
 	}
 	goals, err := tx.QueryContext(ctx, checkinGoals, id)

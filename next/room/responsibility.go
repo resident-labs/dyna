@@ -10,6 +10,7 @@ import (
 var responsibilityLabels = map[contract.ResponsibilityKind]string{
 	contract.ResponsibilityTurn:     "turn",
 	contract.ResponsibilityShellJob: "shell job",
+	contract.ResponsibilityHostJob:  "host job",
 	contract.ResponsibilityTerminal: "terminal",
 	contract.ResponsibilityWorkflow: "workflow run",
 	contract.ResponsibilityGoal:     "goal",

@@ -260,6 +260,44 @@ return await agent('do work')`, Profiles: []contract.WorkflowProfile{{Name: "tes
 	b.disconnect()
 }
 
+// The run ended after hello, before this box could rejoin it. Keep the result available to the job tool
+// without waking the session a second time.
+func TestComputeBootRestoresHostJob(t *testing.T) {
+	b := boot(t)
+	var hello contract.BoxHelloRequest
+	reply := b.take(contract.MethodBoxHello, &hello)
+	if !hello.HostJobs {
+		t.Fatal("hello did not request host jobs")
+	}
+	h := contract.BoxHostJob{Job: "job_1f3a9c0b7d42", Host: "h", Command: "make", Description: "Build", ClientID: "original", Cwd: "repo", Timeout: 900, Started: time.Now().Add(-time.Minute)}
+	reply <- contract.BoxHelloResponse{ComputeOnly: true, Room: "room", Session: "ses", HostJobs: []contract.BoxHostJob{h}}
+	var req contract.HostexecRunRequest
+	finish := b.take(contract.MethodHostexecRun, &req)
+	want := contract.HostexecRunRequest{Host: h.Host, Job: h.Job, ClientID: h.ClientID, Command: h.Command, Description: h.Description, Cwd: h.Cwd, Timeout: 900000}
+	if req != want {
+		t.Fatalf("rejoin %+v, want %+v", req, want)
+	}
+	finish <- contract.HostexecRunResponse{Notified: true, Operation: contract.Operation{
+		ID: "op_1", Kind: "hostexec.run", State: contract.OpDone,
+		Args:   contract.HostexecRunArgs{Host: h.Host, Room: "room", Argv: []string{h.Command}, Grant: "grant", Timeout: req.Timeout},
+		Result: &contract.OpResult{ExitCode: 3, Output: "build failed\n"},
+	}}
+	var end contract.ShellJobEndedRequest
+	b.take(contract.MethodShellJobEnded, &end) <- contract.ShellJobEndedResponse{}
+	if end.Job != h.Job || !end.Silent || end.ExitCode != 3 || end.Tail != "build failed\n" {
+		t.Fatalf("end %+v", end)
+	}
+	b.send <- contract.ComputeCall{Workspace: hello.Workspace, Turn: "main", ID: "output", Tool: &contract.ToolRequest{
+		Turn: "main", Call: "output", Tool: "job", Args: json.RawMessage(`{"action":"output","job":"job_1f3a9c0b7d42"}`),
+	}}
+	var answer contract.ComputeAnswerRequest
+	b.take(contract.MethodComputeAnswer, &answer) <- contract.ComputeAnswerResponse{}
+	if answer.Tool == nil || !strings.Contains(string(answer.Tool.Structured), "build failed") {
+		t.Fatalf("job output: %v, tool %+v", answer.Error, answer.Tool)
+	}
+	b.disconnect()
+}
+
 func TestComputeSetupFailure(t *testing.T) {
 	b := boot(t)
 	b.take(contract.MethodBoxHello, nil) <- contract.BoxHelloResponse{ComputeOnly: true, Repos: []contract.BoxRepo{{Name: "repo", Cache: filepath.Join(t.TempDir(), "missing")}}}

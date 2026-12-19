@@ -15,16 +15,21 @@ const (
 	ErrCommandTooLong  ErrorCode = "command_too_long"
 )
 
+const HostJobDescriptionLimit = 1024 // bytes after masking
+
 // HostexecRunRequest runs Command on Host with bash -c.
 type HostexecRunRequest struct {
-	Host     HostName   `json:"host"`
-	Command  string     `json:"command"`
-	Cwd      string     `json:"cwd"`
-	Timeout  DurationMS `json:"timeout"`
-	ClientID string     `json:"clientId,omitempty"` // at most 64 characters; names the run for HostexecStopRequest
+	Job         ShellJobID `json:"job,omitempty"`
+	Description string     `json:"description,omitempty"`
+	Host        HostName   `json:"host"`
+	Command     string     `json:"command"`
+	Cwd         string     `json:"cwd"`
+	Timeout     DurationMS `json:"timeout"`
+	ClientID    string     `json:"clientId,omitempty"` // at most 64 characters; names the run for HostexecStopRequest
 }
 type HostexecRunResponse struct {
 	Operation Operation `json:"operation"`
+	Notified  bool      `json:"notified,omitempty"` // the engine already delivered op.ran to the session
 }
 
 // HostexecStopRequest stops the caller's own run that its HostexecRunRequest named ClientID. A call that only went away
@@ -39,12 +44,14 @@ type HostexecListResponse struct {
 }
 
 type HostexecRunArgs struct {
-	Room    RoomID     `json:"room"`
-	Host    HostName   `json:"host"`
-	Argv    []string   `json:"argv"`
-	Cwd     string     `json:"cwd"`
-	Timeout DurationMS `json:"timeout"`
-	Grant   GrantID    `json:"grant"`
+	Job         ShellJobID `json:"job,omitempty"`
+	Description string     `json:"description,omitempty"`
+	Room        RoomID     `json:"room"`
+	Host        HostName   `json:"host"`
+	Argv        []string   `json:"argv"`
+	Cwd         string     `json:"cwd"`
+	Timeout     DurationMS `json:"timeout"`
+	Grant       GrantID    `json:"grant"`
 	// Collect is set by the engine as it runs, never stored or sent: it is the run that reads back and removes a run's $DYNA_OUT.
 	Collect bool `json:"-"`
 	// Attach is set by the engine as it resumes a run after a restart, never stored or sent: it follows the files of the run the

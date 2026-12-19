@@ -61,7 +61,7 @@ func (s *Store) StopStartingBox(ctx context.Context, box contract.BoxID) (bool, 
 }
 
 // StopStale requests stops for boxes on an old binary, or marked to restart, as soon as nothing runs in them, with no wait.
-// An open child does not hold one back: WakeStopped starts its parent again at once. A wake
+// Children and host jobs can report to the replacement. WakeStopped starts it again at once. A wake
 // on its way does not hold one back: its delivery stays stored, DispatchStale opens no turn on a box nothing needs, and WakeStopped
 // starts it again. The stop applies the update, so a notice that it was coming and that no turn read is dropped.
 func (s *Store) StopStale(ctx context.Context, ids []contract.SessionID) ([]contract.SessionID, error) {
@@ -70,13 +70,16 @@ func (s *Store) StopStale(ctx context.Context, ids []contract.SessionID) ([]cont
 	return s.stopFree(ctx, ids, true, `s.id NOT IN (SELECT session FROM agents WHERE state='running')`)
 }
 
-// WakeStopped starts a stopped box again when a wake is waiting for it, which a stale stop leaves on purpose, or when it has
-// a child that needs it, so a stale stop is a restart for a parent. The rows are the record, so a box stopped just before an engine
-// restart still comes back.
+// WakeStopped starts a stopped box again for pending input, children and host jobs. A stale stop
+// is then a restart, even if the engine itself restarted after the stop.
 // A v2 run that holds the box wants it up: a one-shot run, or a persistent run with an item waiting. A paused room waits for its resume.
 func (s *Store) WakeStopped(ctx context.Context) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE boxes AS b SET want='run' WHERE want='stop' AND state='stopped' AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=b.session AND NOT `+heldAgyBox+` AND s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND (EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken')) OR EXISTS (SELECT 1 FROM sessions c WHERE c.parent=s.id AND `+childNeedsParent+`) OR EXISTS (SELECT 1 FROM wf_runs wr WHERE wr.session=s.id AND `+workflow2Holds+`)))`)
+		_, err := tx.ExecContext(ctx, `UPDATE boxes AS b SET want='run' WHERE want='stop' AND state='stopped' AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=b.session AND NOT `+heldAgyBox+` AND s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND (
+			EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken'))
+			OR EXISTS (SELECT 1 FROM sessions c WHERE c.parent=s.id AND `+childNeedsParent+`)
+			OR s.id IN (SELECT o.by_id FROM operations o JOIN hostexec_runs h ON h.op=o.id WHERE `+activeHostJob+`)
+			OR EXISTS (SELECT 1 FROM wf_runs wr WHERE wr.session=s.id AND `+workflow2Holds+`)))`)
 		return err
 	})
 }
@@ -251,18 +254,66 @@ func (s *Store) CompactionDue(ctx context.Context, id contract.SessionID) (contr
 
 // NoteBoxHello records what a box said when it started: the handoff generation its container was made for, the harness it was
 // told to run, and whether it can hand a conversation over.
-func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contract.BoxHelloRequest, harness contract.Harness) error {
+func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contract.BoxHelloRequest, harness contract.Harness, hostJobs ...contract.BoxHostJob) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		// Jobs belong to the compute process, not its model. Retry of the
-		// same hello preserves them; a new process has no local job handles.
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET shell_jobs=0 WHERE shell_jobs>0 AND id=(SELECT session FROM boxes WHERE id=?1)
- AND (?2='' OR NOT EXISTS (SELECT 1 FROM box_workspaces WHERE box=?1 AND generation=?2))`, box, req.Workspace); err != nil {
+		// A new workspace drops every job it cannot restore, including host
+		// runs that finished while detached. A retry can lose more host runs
+		// since the first hello but must not erase newly launched local jobs.
+		var session contract.SessionID
+		var retry bool
+		if err := tx.QueryRowContext(ctx, `SELECT b.session,?2!='' AND EXISTS
+ (SELECT 1 FROM box_workspaces w WHERE w.box=b.id AND w.generation=?2) FROM boxes b WHERE b.id=?1`, box, req.Workspace).Scan(&session, &retry); err != nil {
 			return err
+		}
+		keys := make(map[contract.ShellJobID]string, len(hostJobs))
+		for _, job := range hostJobs {
+			keys[job.Job] = job.ClientID
+		}
+		restored := mustJSON(keys)
+		var previous sql.NullString
+		if retry {
+			err := tx.QueryRowContext(ctx, `SELECT ref FROM client_replays WHERE method=? AND caller_kind='session' AND caller_id=? AND client_id=?`, contract.MethodBoxHello, session, req.Workspace).Scan(&previous)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+		} else if err := tx.QueryRowContext(ctx, `SELECT `+lastJobSnapshot+` FROM sessions s WHERE s.id=?`, session).Scan(&previous); err != nil {
+			return err
+		}
+		retired, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO shell_jobs(session,job)
+ SELECT ?1,j.value FROM json_each(?2,'$.jobs') j WHERE json_type(?2,'$.jobs')='array'
+ AND j.value NOT IN (SELECT key FROM json_each(?3))`, session, previous, restored)
+		if err != nil {
+			return err
+		}
+		n, err := retired.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET shell_jobs=CASE WHEN ? THEN max(0,shell_jobs-?) ELSE ? END WHERE id=?`, retry, n, len(keys), session); err != nil {
+			return err
+		}
+		if !retry && len(keys) > 0 {
+			// Remember the offered handles for a lost hello response. A legacy
+			// run had no stored handle. Link its replacement to the old name
+			// only for an unambiguous pair, never guess between reply targets.
+			if _, err := tx.ExecContext(ctx, `WITH old(id) AS (SELECT value FROM json_each(?5,'$.hostJobs')),
+ fresh(id,client) AS (SELECT key,value FROM json_each(?4)),
+ legacy(id) AS (SELECT f.id FROM fresh f WHERE f.id NOT IN old AND NOT EXISTS (
+   SELECT 1 FROM client_replays r JOIN operations o ON o.id=r.ref
+   WHERE r.method=?7 AND r.caller_kind='session' AND r.caller_id=?2 AND r.client_id=f.client
+   AND json_extract(CAST(o.args AS TEXT),'$.job') IS NOT NULL))
+ INSERT OR REPLACE INTO client_replays(method,caller_kind,caller_id,client_id,ref,created_at)
+ VALUES(?1,'session',?2,?3,json_object('jobs',(SELECT json_group_array(id) FROM fresh),
+ 'legacy',(SELECT min(id) FROM (SELECT id FROM old EXCEPT SELECT id FROM fresh) HAVING count(*)=1),
+ 'replacement',(SELECT min(id) FROM legacy HAVING count(*)=1)),?6)`,
+				contract.MethodBoxHello, session, req.Workspace, restored, previous, time.Now().UnixMilli(), contract.MethodOpSubmit); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE boxes SET launch_gen=?,harness=?,can_handoff=?,agy=0 WHERE id=?", req.LaunchGen, harness, req.CanHandoff, box); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO box_workspaces(box,generation,conversations) VALUES(?,?,?)
+		_, err = tx.ExecContext(ctx, `INSERT INTO box_workspaces(box,generation,conversations) VALUES(?,?,?)
  ON CONFLICT(box) DO UPDATE SET generation=excluded.generation,conversations=excluded.conversations`, box, req.Workspace, req.Conversations)
 		return err
 	})

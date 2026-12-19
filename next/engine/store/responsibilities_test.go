@@ -46,6 +46,10 @@ func turnEnded(t *testing.T, s *Store, session string, jobs ...string) {
 	}
 }
 
+const addHostJob = `INSERT INTO grants(id,kind,room,to_kind,to_id,hosts,by_kind,by_id,created_at) VALUES('g','hostexec','r','session','s','["h"]','owner','',1);
+INSERT INTO operations(id,kind,room,by_kind,by_id,class,state,card,args,args_sha256,created_at,expires_at) VALUES('op_a','hostexec.run','r','session','s','auto','running','{}','{"job":"job_a"}',X'00',1,999);
+INSERT INTO hostexec_runs(op,grant_id,host,scope,started_at,timeout_ms) VALUES('op_a','g','h','scope',1,999)`
+
 func TestEachKindAppearsAndClears(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -59,6 +63,8 @@ func TestEachKindAppearsAndClears(t *testing.T) {
 		{"question", "INSERT INTO questions(id,room,session,text,state,asked_at) VALUES('q','r','s','why','pending',0)", "UPDATE questions SET state='answered'", contract.Responsibility{Kind: contract.ResponsibilityQuestion, Group: contract.ResponsibilityOwesWork, ID: "q"}},
 		{"blocked question", "INSERT INTO questions(id,room,session,text,state,asked_at,blocked) VALUES('q','r','s','why','pending',0,1)", "UPDATE questions SET state='withdrawn'", contract.Responsibility{Kind: contract.ResponsibilityQuestion, Group: contract.ResponsibilityOwesWork, ID: "q", Blocked: true}},
 		{"child", addChild, "UPDATE sessions SET closed_at=1 WHERE id='c'", contract.Responsibility{Kind: contract.ResponsibilityChild, Group: contract.ResponsibilityNeedsBox, ID: "c"}},
+		{"host job", addHostJob, "UPDATE hostexec_runs SET ended_at=2", contract.Responsibility{Kind: contract.ResponsibilityHostJob, Group: contract.ResponsibilityNeedsBox, ID: "job_a"}},
+		{"legacy host job", addHostJob + "; UPDATE operations SET args='{}'", "UPDATE hostexec_runs SET stopped='revoked'", contract.Responsibility{Kind: contract.ResponsibilityHostJob, Group: contract.ResponsibilityNeedsBox, ID: "op_a"}},
 		{"unnamed job", "UPDATE sessions SET shell_jobs=1 WHERE id='s'", "UPDATE sessions SET shell_jobs=0", contract.Responsibility{Kind: contract.ResponsibilityShellJob, Group: contract.ResponsibilityNeedsBox}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,7 +148,7 @@ func (c *countingQueries) QueryContext(ctx context.Context, query string, args .
 func TestTheBatchedFormMatchesTheSingleFormInOneQuery(t *testing.T) {
 	ctx := context.Background()
 	s := responsibilityStore(t)
-	if _, err := s.writer.Exec(addTurn + ";" + addGoal + ";" + addPR + ";" + addChild + `;
+	if _, err := s.writer.Exec(addTurn + ";" + addGoal + ";" + addPR + ";" + addChild + ";" + addHostJob + `;
 INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',10,'c','x','y','active',0,0),('r',9,'other','x','y','active',0,0);
 INSERT INTO questions(id,room,session,text,state,asked_at,blocked) VALUES('q','r','other','why','pending',0,1);
 UPDATE sessions SET shell_jobs=1 WHERE id='other'`); err != nil {
@@ -171,7 +177,7 @@ UPDATE sessions SET shell_jobs=1 WHERE id='other'`); err != nil {
 	for _, item := range batch["s"] {
 		kinds = append(kinds, string(item.Kind)+" "+item.ID)
 	}
-	want := []string{"turn t", "goal g1", "pr repo#1", "child c"}
+	want := []string{"turn t", "host_job job_a", "goal g1", "pr repo#1", "child c"}
 	if !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("order %v", kinds)
 	}
@@ -195,6 +201,7 @@ func TestBoxStopAndTheClosesAgreeWithTheList(t *testing.T) {
 		{"issue", "INSERT INTO issue_owners(repo,number,session,url,title,author,state) VALUES('repo',2,'s','u','t','a','open')", true, true, true},
 		{"question", "INSERT INTO questions(id,room,session,text,state,asked_at) VALUES('q','r','s','why','pending',0)", true, false, false},
 		{"child", addChild, false, false, false},
+		{"host job", addHostJob, false, false, false},
 		{"job", "UPDATE sessions SET shell_jobs=1 WHERE id='s'", false, false, false},
 		{"turn", strings.Replace(addTurn, "'t','s',0", "'t','s',5", 1), false, false, false},
 	} {
@@ -212,8 +219,8 @@ func TestBoxStopAndTheClosesAgreeWithTheList(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if held.NeedsBox() == tc.stops {
-				t.Fatalf("list %+v, stops %v", held, tc.stops)
+			if held.NeedsBox() == tc.stops || held.holdsSevenDay() == tc.week || held.holdsEviction() == tc.evicts {
+				t.Fatalf("list %+v does not match the stop and close rules for %s", held, tc.name)
 			}
 			stopped, err := s.StopQuiet(ctx, []contract.SessionID{"s"}, cutoff)
 			if err != nil || (len(stopped) == 1) != tc.stops {
@@ -258,6 +265,67 @@ func TestAnUpdateRestartsAParentAtOnce(t *testing.T) {
 	}
 }
 
+// A new workspace can restore a host job before any turn has named it. Its count alone must
+// not create a local job that prevents another refresh.
+func TestAHostJobWakesTheReplacementBox(t *testing.T) {
+	ctx := t.Context()
+	s := responsibilityStore(t)
+	if _, err := s.writer.Exec(addHostJob + "; UPDATE sessions SET shell_jobs=1 WHERE id='s'"); err != nil {
+		t.Fatal(err)
+	}
+	held, err := s.Responsibilities(ctx, "s")
+	if err != nil || !held.NeedsBox() || held.RunsInBox() || len(held) != 1 || held[0].Kind != contract.ResponsibilityHostJob {
+		t.Fatalf("restored job: %+v, %v", held, err)
+	}
+	stopped, err := s.StopStale(ctx, []contract.SessionID{"s"})
+	if err != nil || len(stopped) != 1 {
+		t.Fatalf("stopped %v: %v", stopped, err)
+	}
+	for _, tc := range []struct {
+		change string
+		want   BoxWant
+	}{
+		{"UPDATE boxes SET state='stopped'; UPDATE rooms SET paused_at=1", WantStop},
+		{"UPDATE rooms SET paused_at=NULL", WantRun},
+		{"UPDATE boxes SET want='stop'; UPDATE hostexec_runs SET ended_at=2", WantStop},
+	} {
+		if _, err := s.writer.Exec(tc.change); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WakeStopped(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var want BoxWant
+		if err := s.Read().QueryRow("SELECT want FROM boxes WHERE session='s'").Scan(&want); err != nil || want != tc.want {
+			t.Fatalf("after %s: want %q, expected %q: %v", tc.change, want, tc.want, err)
+		}
+	}
+}
+
+func TestAnUnnamedLocalJobStillHoldsTheBoxAlongsideAHostJob(t *testing.T) {
+	ctx := t.Context()
+	s := responsibilityStore(t)
+	if _, err := s.writer.Exec(addHostJob + "; UPDATE sessions SET shell_jobs=2 WHERE id='s'"); err != nil {
+		t.Fatal(err)
+	}
+	held, err := s.Responsibilities(ctx, "s")
+	if err != nil || !held.RunsInBox() || held.Count(contract.ResponsibilityShellJob) != 1 || held.Count(contract.ResponsibilityHostJob) != 1 {
+		t.Fatalf("mixed jobs: %+v, %v", held, err)
+	}
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		sessions, _, err := s.readCheckinRoom(ctx, tx, "r")
+		if err != nil {
+			return err
+		}
+		if len(sessions) != 1 || sessions[0].Jobs != 2 {
+			return fmt.Errorf("check-in: %+v", sessions)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The reconciler runs this over every ready box on each pass, so no branch may scan a table.
 func TestTheListWalksIndexes(t *testing.T) {
 	s := responsibilityStore(t)
@@ -266,7 +334,7 @@ func TestTheListWalksIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	scan := regexp.MustCompile(`SCAN (t|g|p|i|q|c|r|s|x)\b`)
+	scan := regexp.MustCompile(`SCAN (t|g|p|i|q|c|r|s|x|o)\b`)
 	for rows.Next() {
 		var id, parent, unused int
 		var detail string
@@ -287,7 +355,7 @@ func TestEveryKindHasARule(t *testing.T) {
 		}
 		seen[rule.kind] = true
 	}
-	for _, kind := range []contract.ResponsibilityKind{contract.ResponsibilityTurn, contract.ResponsibilityShellJob, contract.ResponsibilityTerminal, contract.ResponsibilityWorkflow, contract.ResponsibilityGoal, contract.ResponsibilityPR, contract.ResponsibilityIssue, contract.ResponsibilityQuestion, contract.ResponsibilityChild} {
+	for _, kind := range []contract.ResponsibilityKind{contract.ResponsibilityTurn, contract.ResponsibilityShellJob, contract.ResponsibilityHostJob, contract.ResponsibilityTerminal, contract.ResponsibilityWorkflow, contract.ResponsibilityGoal, contract.ResponsibilityPR, contract.ResponsibilityIssue, contract.ResponsibilityQuestion, contract.ResponsibilityChild} {
 		if !seen[kind] {
 			t.Fatalf("no rule for %s", kind)
 		}

@@ -9,6 +9,7 @@ type ResponsibilityKind string
 const (
 	ResponsibilityTurn     ResponsibilityKind = "turn"
 	ResponsibilityShellJob ResponsibilityKind = "shell_job"
+	ResponsibilityHostJob  ResponsibilityKind = "host_job"
 	ResponsibilityTerminal ResponsibilityKind = "terminal"
 	ResponsibilityWorkflow ResponsibilityKind = "workflow"
 	ResponsibilityGoal     ResponsibilityKind = "goal"

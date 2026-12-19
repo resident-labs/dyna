@@ -190,10 +190,17 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 		harness = ""
 		session.Handoff, session.HandoffGen = false, 0
 	}
-	if err := s.store.NoteBoxHello(ctx, session.Box, req, harness); err != nil {
+	var hostJobs []contract.BoxHostJob
+	if req.HostJobs {
+		hostJobs, err = s.store.RunningHostJobs(ctx, session.ID)
+		if err != nil {
+			return contract.BoxHelloResponse{}, failure(err)
+		}
+	}
+	if err := s.store.NoteBoxHello(ctx, session.Box, req, harness, hostJobs...); err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	return contract.BoxHelloResponse{ComputeOnly: computeOnly, Harness: harness, Discord: discordAvailable, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.CoreAgent, Root: vars.Role == prompt.Root, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: !computeOnly && session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
+	return contract.BoxHelloResponse{HostJobs: hostJobs, ComputeOnly: computeOnly, Harness: harness, Discord: discordAvailable, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.CoreAgent, Root: vars.Role == prompt.Root, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: !computeOnly && session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
 }
 
 func (s *Service) sessionTools(ctx context.Context, session contract.SessionID, account store.GitHubIdentity) (github, discord bool) {
