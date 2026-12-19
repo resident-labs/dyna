@@ -20,10 +20,12 @@ func commandsCommand() *cobra.Command {
 				return errors.New("query is required")
 			}
 			out := cmd.OutOrStdout()
+			ownerMatch := false
 			var walk func(c *cobra.Command) error
 			walk = func(c *cobra.Command) error {
 				for _, child := range c.Commands() {
-					if child.Hidden || child.Name() == "help" || child.Name() == "completion" {
+					ownerOnly := child.Annotations[ownerSocketHint] != ""
+					if (child.Hidden && !ownerOnly) || child.Name() == "help" || child.Name() == "completion" {
 						continue
 					}
 					if child.Runnable() {
@@ -36,7 +38,9 @@ func commandsCommand() *cobra.Command {
 								break
 							}
 						}
-						if matched {
+						if matched && ownerOnly {
+							ownerMatch = true
+						} else if matched {
 							summary := conciseCommandShort(child.Short)
 							var err error
 							if summary != "" {
@@ -55,7 +59,16 @@ func commandsCommand() *cobra.Command {
 				}
 				return nil
 			}
-			return walk(cmd.Root())
+			if err := walk(cmd.Root()); err != nil {
+				return err
+			}
+			// Exact infrastructure queries like web or engine also occur as
+			// substrings of owner command paths and descriptions.
+			if ownerMatch && !outsideOwnerCLI(strings.Join(words, " ")) {
+				_, err := fmt.Fprintln(out, "Additional owner-only commands match on the engine host; room roots run dyna on the engine host (see dyna-admin).")
+				return err
+			}
+			return nil
 		},
 	}
 }
