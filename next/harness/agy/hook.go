@@ -187,16 +187,6 @@ func decodeToolArgs(raw json.RawMessage) any {
 	return args
 }
 
-// canonicalMCPToolName formats an unwrapped MCP tool name in PiG's transcript format:
-// sandbox tools use plain names (read, write, edit, bash, job) and all other MCP servers
-// use mcp__<server>__<tool>.
-func canonicalMCPToolName(server, tool string) string {
-	if server == "sandbox" {
-		return tool
-	}
-	return "mcp__" + server + "__" + tool
-}
-
 // RunHook reads a PreToolUse payload from in and writes the JSON decision to out.
 // It always produces a valid decision (failing closed on read or parse errors).
 func RunHook(in io.Reader, out io.Writer, allowedServersEnv string) {

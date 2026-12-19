@@ -152,7 +152,9 @@ func RunVibe(in io.Reader, out io.Writer) {
 				continue
 			}
 			if text == "read-picture" || text == "read-picture-compact" {
+				a.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "read1", "_meta": map[string]string{"tool_name": "sandbox_read"}, "status": "in_progress", "rawInput": map[string]string{"path": "sample.jpg"}})
 				result, err := a.servers["sandbox"].call("read", map[string]any{"path": "sample.jpg"})
+				a.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "read1", "status": "completed", "rawOutput": "lossy result"})
 				if err != nil || result.IsError || len(result.Content) == 0 {
 					return
 				}

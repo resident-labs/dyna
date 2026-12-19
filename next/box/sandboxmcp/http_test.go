@@ -20,6 +20,7 @@ import (
 	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/acp"
 )
 
 func postRPC(t *testing.T, h http.Handler, body map[string]any) mcphttp.Response {
@@ -198,7 +199,8 @@ func TestReadImageSendsPixelsOnce(t *testing.T) {
 	if bytes.Contains(out.StructuredContent, []byte(encoded)) {
 		t.Fatal("structuredContent repeats the native image data")
 	}
-	srv.BindImageCheck(func() bool { return false })
+	capture := func() acp.Sandbox { return acp.Sandbox{Vision: func() bool { return false }} }
+	srv.capture.Store(&capture)
 	if denied := callTool(t, srv, "read", map[string]any{"path": "sample.png"}); !denied.IsError || len(denied.Content) != 1 || denied.Content[0].Type != "text" || len(denied.StructuredContent) != 0 {
 		t.Fatal("image reached an unsupported model")
 	}

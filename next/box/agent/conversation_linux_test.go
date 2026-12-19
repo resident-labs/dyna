@@ -26,6 +26,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/agy"
 	"github.com/resident-labs/dyna/harness/agy/fakeagent"
+	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
 
@@ -250,6 +251,7 @@ func testConversation(t *testing.T, adapter contract.Harness, silent bool) {
 	var transcript []byte
 	var delivered []contract.DeliverySeq
 	var attached, read bool
+	var readID string
 	link := conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor != 2 {
 			t.Errorf("not HTTP/2: %s", r.Proto)
@@ -314,6 +316,9 @@ func testConversation(t *testing.T, adapter contract.Harness, silent bool) {
 			if req.Tool != "read" || req.Turn == "" || string(req.Turn) != r.Header.Get(contract.TurnHeader) {
 				t.Error("unscoped workspace tool")
 			}
+			mu.Lock()
+			readID = req.Call
+			mu.Unlock()
 			json.NewEncoder(w).Encode(tools.Call(r.Context(), req))
 		case "/model/v1/messages":
 			model.ServeHTTP(w, r)
@@ -497,6 +502,14 @@ func testConversation(t *testing.T, adapter contract.Harness, silent bool) {
 		t.Fatalf("missing binding: %v", err)
 	}
 	if adapter != contract.HarnessPig {
+		items, _, _, err := pig.ReadTranscript(bytes.NewReader(transcript), map[contract.DeliverySeq]contract.TurnID{2: "turn_second"}, string(adapter), "", 0, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tools := slices.DeleteFunc(items, func(item pig.TranscriptItem) bool { return item.Kind != contract.TranscriptTool })
+		if len(tools) != 1 || tools[0].Tool != "read" || tools[0].Image == nil || tools[0].Image.Item != readID || tools[0].Image.Media != "image/jpeg" || tools[0].Output != "Read image file [image/jpeg]" {
+			t.Fatalf("expected one preview for compute call %s, got %+v", readID, tools)
+		}
 		// The third prompt runs on a new worker after a silent or reported summary.
 		wire, err := os.ReadFile(filepath.Join(home, "fake.log"))
 		if err != nil {

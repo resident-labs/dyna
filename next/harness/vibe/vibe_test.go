@@ -430,3 +430,30 @@ func TestUnknownServerRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxNamesAndPromptBoundary(t *testing.T) {
+	r := &reply{calls: map[string]string{}}
+	h := &Harness{session: "same", turn: &turn{id: "turn", current: r}}
+	var labels []string
+	h.cfg.Activity = func(_ contract.TurnID, _ contract.ActivityKind, label string) { labels = append(labels, label) }
+	notify := func(id, name string) {
+		h.notify("session/update", []byte(fmt.Sprintf(`{"sessionId":"same","update":{"sessionUpdate":"tool_call","status":"completed","toolCallId":%q,"_meta":{"tool_name":%q},"rawInput":{"path":"src/a.go"},"rawOutput":"done"}}`, id, name)))
+	}
+	notify("unbound", "sandbox_read")
+	capture := h.MirrorSandbox()
+	notify("duplicate", "sandbox_read")
+	notify("other", "dyna_post")
+	if !slices.Equal(labels, []string{"read a.go", "mcp__dyna__post a.go"}) {
+		t.Fatalf("labels: %v", labels)
+	}
+	call := capture()
+	req := contract.ToolRequest{Turn: "turn", Call: "late", Tool: "read"}
+	if !call.Start(req) {
+		t.Fatal("active prompt refused")
+	}
+	h.turn.current = &reply{}
+	call.Finish(req, contract.ToolResult{Content: []contract.ToolContent{{Type: "image", Data: "late"}}})
+	if call.Start(req) || len(h.turn.current.held) != 0 || len(r.held) != 5 {
+		t.Fatal("stale image crossed the prompt boundary")
+	}
+}

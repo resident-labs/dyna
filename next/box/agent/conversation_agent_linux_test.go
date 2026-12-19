@@ -292,6 +292,9 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			if tc.writer {
 				want = append(want, "write", "bash")
 			}
+			if result.ToolCalls != len(want) {
+				t.Errorf("counted %d calls for sandbox tools %v", result.ToolCalls, want)
+			}
 			if tc.post {
 				want = append(want, "post")
 			}

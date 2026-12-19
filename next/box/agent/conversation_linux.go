@@ -247,7 +247,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			cfg.RestoreSkills = client.restoreSkills
 			h, err := vibe.Prepare(cfg)
 			if err == nil {
-				sandbox.BindImageCheck(h.Vision)
+				sandbox.Bind(h)
 				err = h.Connect(startup)
 			}
 			if err == vibe.ErrStateLost {
@@ -275,7 +275,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			return nil, err
 		}
 
-		sandbox.BindAgy(session.Harness)
+		sandbox.Bind(session.Harness)
 		reporter.stateLost = session.StateLost
 		c.native = session
 	}

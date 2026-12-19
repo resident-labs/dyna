@@ -29,7 +29,9 @@ type reply struct {
 	text      strings.Builder
 	message   string
 	calls     map[string]string
-	messages  []map[string]any
+	live      bool // user entries are in the mirror
+	held      []map[string]any
+	err       error
 	compacted string
 }
 
@@ -186,6 +188,11 @@ func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInp
 		}
 	}
 	h.mu.Lock()
+	r.live = true
+	for _, m := range r.held {
+		r.write(h, m)
+	}
+	r.held = nil
 	wasSent := h.sent
 	carried := h.carried
 	h.sent = true
@@ -208,6 +215,10 @@ func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInp
 	h.mu.Lock()
 	t.current = nil
 	h.mu.Unlock()
+	if r.err != nil {
+		h.lost.Store(true)
+		return r.err
+	}
 	var rpc *acp.Error
 	reason := "stop"
 	switch {
@@ -251,14 +262,22 @@ func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInp
 	if final != "" {
 		result.ClosingTexts = append(result.ClosingTexts, final)
 	}
-	r.messages = append(r.messages, map[string]any{"role": "assistant", "stopReason": reason, "content": []map[string]any{{"type": "text", "text": final}}})
-	for _, m := range r.messages {
-		if err := h.record(m); err != nil {
-			h.lost.Store(true)
-			return err
-		}
+	r.write(h, map[string]any{"role": "assistant", "stopReason": reason, "content": []map[string]any{{"type": "text", "text": final}}})
+	if r.err != nil {
+		h.lost.Store(true)
 	}
-	return nil
+	return r.err
+}
+
+// A prompt may receive tool calls before its user entries have been written.
+// Once those entries land, stream results rather than retaining every image
+// and diff until the end of the prompt.
+func (r *reply) write(h *Harness, m map[string]any) {
+	if !r.live {
+		r.held = append(r.held, m)
+	} else if r.err == nil {
+		r.err = h.record(m)
+	}
 }
 
 // The reader calls notify in wire order. In particular, history replayed by
@@ -325,32 +344,81 @@ func (h *Harness) notify(method string, params json.RawMessage) {
 		name, seen := r.calls[id]
 		if !seen {
 			name = u.Meta.Tool
-			if name == "" {
+			if tool, ok := strings.CutPrefix(name, "sandbox_"); ok {
+				if h.mirrorSandbox {
+					r.calls[id] = "" // ignore status-only updates for the same call
+					return
+				}
+				name = pig.MCPToolName("sandbox", tool)
+			} else if tool, ok := strings.CutPrefix(name, "dyna_"); ok {
+				name = pig.MCPToolName("dyna", tool)
+			} else if name == "" {
 				name = u.Kind
 			}
 			r.calls[id] = name
-			if h.cfg.Activity != nil {
-				h.cfg.Activity(t.id, contract.ActivityTool, name)
-			}
-			var args any
-			if len(u.RawInput) > 0 {
-				args = json.RawMessage(harness.MaskJSON(jsontext.Value(u.RawInput)))
-			}
-			content := []map[string]any{}
-			if r.text.Len() != 0 {
-				content = append(content, map[string]any{"type": "text", "text": r.text.String()})
-				r.text.Reset()
-			}
-			content = append(content, map[string]any{"type": "toolCall", "id": id, "name": name, "arguments": args})
-			r.messages = append(r.messages, map[string]any{"role": "assistant", "content": content, "stopReason": "toolUse"})
+			h.startTool(t, id, name, u.RawInput)
 		}
 		if name != "" && (u.Status == "completed" || u.Status == "failed") {
-			failed := u.Status == "failed"
 			r.calls[id] = ""
-			r.messages = append(r.messages, map[string]any{"role": "toolResult", "toolCallId": id, "toolName": name, "isError": failed, "content": []map[string]any{{"type": "text", "text": string(harness.MaskJSON(jsontext.Value(u.RawOutput)))}}})
-			if h.cfg.Finished != nil {
-				h.cfg.Finished(t.id, contract.ToolFinished{Call: id, Failed: failed})
-			}
+			text := string(harness.MaskJSON(jsontext.Value(u.RawOutput)))
+			h.finishTool(t, id, name, contract.ToolResult{IsError: u.Status == "failed", Content: []contract.ToolContent{{Type: "text", Text: text}}})
 		}
+	}
+}
+
+// MirrorSandbox binds each MCP request to this prompt, not merely the turn:
+// Vibe can run several sequential prompts for a single turn.
+func (h *Harness) MirrorSandbox() func() acp.Sandbox {
+	h.mu.Lock()
+	h.mirrorSandbox = true
+	h.mu.Unlock()
+	return func() acp.Sandbox {
+		h.mu.Lock()
+		t := h.turn
+		var r *reply
+		if t != nil {
+			r = t.current
+		}
+		h.mu.Unlock()
+		return acp.Sandbox{
+			Vision: h.Vision,
+			Start: func(req contract.ToolRequest) bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				if r == nil || h.turn != t || t.current != r || t.id != req.Turn {
+					return false
+				}
+				h.startTool(t, req.Call, req.Tool, req.Args)
+				return true
+			},
+			Finish: func(req contract.ToolRequest, result contract.ToolResult) {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				if h.turn == t && t.current == r {
+					h.finishTool(t, req.Call, req.Tool, result)
+				}
+			},
+		}
+	}
+}
+
+func (h *Harness) startTool(t *turn, id, name string, input json.RawMessage) {
+	r := t.current
+	var content []map[string]any
+	if r.text.Len() != 0 {
+		content = append(content, map[string]any{"type": "text", "text": r.text.String()})
+		r.text.Reset()
+	}
+	content = append(content, pig.ToolCallBlock(id, name, input))
+	r.write(h, map[string]any{"role": "assistant", "content": content, "stopReason": "toolUse"})
+	if h.cfg.Activity != nil {
+		h.cfg.Activity(t.id, contract.ActivityTool, pig.ActivityLabel(name, input))
+	}
+}
+
+func (h *Harness) finishTool(t *turn, id, name string, result contract.ToolResult) {
+	t.current.write(h, pig.ToolResultMessage(id, name, result))
+	if h.cfg.Finished != nil {
+		h.cfg.Finished(t.id, contract.ToolFinished{Call: id, Failed: result.IsError})
 	}
 }

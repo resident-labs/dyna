@@ -2,20 +2,30 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box/compute"
+	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/agy"
+	"github.com/resident-labs/dyna/harness/agy/fakeagent"
 )
 
-func TestTranscriptImageRoute(t *testing.T) {
+func imageTurn(t *testing.T) (*Service, context.Context, contract.Principal, contract.DeliverySeq) {
+	t.Helper()
 	s, ctx, caller := transcriptCaller(t)
 	session, err := s.store.Session(ctx, caller.Session)
 	if err != nil {
@@ -44,6 +54,11 @@ func TestTranscriptImageRoute(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return s, ctx, caller, contract.DeliverySeq(seq)
+}
+
+func TestTranscriptImageRoute(t *testing.T) {
+	s, ctx, caller, seq := imageTurn(t)
 	png := "\x89PNG\r\n\x1a\nbytes"
 	encodedImage := base64.StdEncoding.EncodeToString([]byte(png))
 	data := fmt.Sprintf(`{"type":"message","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","deliveryId":"%d"}}`, seq) + "\n" +
@@ -81,5 +96,58 @@ func TestTranscriptImageRoute(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("%s: %d", name, rec.Code)
 		}
+	}
+}
+
+// Run the official protocol against a scripted CLI, including its text-only
+// tool_call_update. The lightbox must work after the harness has shut down.
+func TestAgyTranscriptImageRoute(t *testing.T) {
+	s, ctx, caller, seq := imageTurn(t)
+	t.Setenv(fakeagent.EnvVar, "1")
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	var imageFile bytes.Buffer
+	if err := jpeg.Encode(&imageFile, image.NewRGBA(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sample.jpg"), imageFile.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sandbox := sandboxmcp.New(compute.New(nil).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "turn_a" }, nil)
+	server := httptest.NewServer(sandbox)
+	defer server.Close()
+	h, err := agy.Open(ctx, agy.Config{Binary: binary, Dir: dir, GeminiDir: t.TempDir(), SessionDir: t.TempDir(), New: true,
+		Model: contract.ModelChoice{ID: "gemini-3.8-flash"}, MCPServers: []agy.MCPServer{{Name: "sandbox", URL: server.URL, Headers: map[string]string{"X-Dyna-Conversation": "scoped"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sandbox.Bind(h)
+	if err := h.Bind(ctx, contract.ConversationStart{Generation: "image"}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := h.Start(ctx, "turn_a", []contract.TurnInput{{Delivery: seq, Text: "sandbox-image"}}, nil)
+	if closeErr := h.Close(); err != nil || closeErr != nil || result.Final != "image seen" {
+		t.Fatalf("turn: %+v, %v, %v", result, err, closeErr)
+	}
+	mirror, err := os.ReadFile(h.SessionFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, problem := appendTranscript(s, ctx, caller, filepath.Base(h.SessionFile()), 0, string(mirror)); problem != nil {
+		t.Fatal(problem)
+	}
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	read, problem := s.TranscriptRead(ctx, owner, contract.TranscriptReadRequest{Session: caller.Session, Turn: "turn_a"})
+	if problem != nil || len(read.Steps) != 1 || read.Steps[0].Image == nil {
+		t.Fatalf("steps: %+v, %v", read.Steps, problem)
+	}
+	query := url.Values{"session": {string(caller.Session)}, "turn": {"turn_a"}, "item": {read.Steps[0].Image.Item}}
+	rec := httptest.NewRecorder()
+	s.Files(owner, "").ServeHTTP(rec, httptest.NewRequest("GET", "/v1/files/transcript?"+query.Encode(), nil))
+	if rec.Code != 200 || !bytes.Equal(rec.Body.Bytes(), imageFile.Bytes()) || rec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("image: %d %d bytes %v", rec.Code, rec.Body.Len(), rec.Header())
 	}
 }

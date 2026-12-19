@@ -273,24 +273,16 @@ func (h *Harness) flushIdle() {
 	}
 }
 
-// ImageSender queues a sandbox read's already processed image and returns a receipt.
-type ImageSender func(ctx context.Context, mimeType, data string) (string, error)
-
-// SandboxRead binds the result to the turn that requested it, before the read
-// starts. agy offloads MCP images to files, but takes native images in a steer.
-// The number in the receipt and the prompt pairs concurrent reads without putting
-// an untrusted path in a prompt.
-func (h *Harness) SandboxRead() ImageSender {
-	h.mu.Lock()
-	t := h.turn
-	h.mu.Unlock()
+// agy offloads MCP images to files, but takes native images in a steer.
+// The number pairs concurrent reads without putting a path in a prompt.
+func (h *Harness) sandboxRead(t *turn) func(context.Context, string, string) (string, error) {
 	return func(ctx context.Context, mimeType, data string) (string, error) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		if t == nil || h.turn != t || t.open == 0 || t.closing || t.aborted || t.stopped || t.err != nil || t.fail != nil || h.closed {
+		if !h.acceptingTools(t) {
 			return "", harness.ErrNoTurn
 		}
 		p, sid := h.p, h.sessionID

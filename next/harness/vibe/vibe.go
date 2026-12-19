@@ -38,7 +38,8 @@ type Harness struct {
 	baseline       map[string]string
 	lastCompaction string
 
-	turn *turn
+	mirrorSandbox bool // workspace events come directly from MCP
+	turn          *turn
 }
 
 func (h *Harness) StateLost() bool { return h.lost.Load() }

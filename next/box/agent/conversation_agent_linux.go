@@ -102,7 +102,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 			cfg.ToolInstructions, cfg.Activity, cfg.CancelTimeout = instructions, activity, agentSettle/2
 			h, err := vibe.Prepare(cfg)
 			if err == nil {
-				sandbox.BindImageCheck(h.Vision)
+				sandbox.Bind(h)
 				err = h.Connect(ctx)
 			}
 			if err == vibe.ErrSetup {
@@ -131,7 +131,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 			}
 			h.Activity = activity
 			a.acpHarness = h
-			sandbox.BindAgy(h)
+			sandbox.Bind(h)
 		}
 		h := a.acpHarness
 		// The shared agent loop adds recovery once to the first prompt.
