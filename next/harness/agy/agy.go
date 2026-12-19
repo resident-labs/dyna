@@ -116,7 +116,8 @@ type Harness struct {
 	commands   map[string]bool
 	closed     bool
 
-	delivered acp.Deliveries
+	lastCheckpoint int // latest native compaction covered by an accepted prompt
+	delivered      acp.Deliveries
 }
 
 var _ harness.Harness = (*Harness)(nil)
@@ -243,6 +244,7 @@ func Prepare(c Config) (*Harness, error) {
 	} else {
 		h.told.context, h.told.runtime = meta.Sections, meta.Runtime
 		h.told.restore = meta.Restore
+		h.lastCheckpoint = meta.LastCheckpoint
 	}
 	return h, nil
 }

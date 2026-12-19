@@ -72,7 +72,7 @@ Your workspace tools are read, write, edit, bash and job. Use bash for Dyna, Git
 - **GitHub CLI.** Run gh -R owner/repo ... to inspect PRs, issues, checks, Actions logs and comments under your room's GitHub permissions.
 - **Room MCP servers (/box/mcp).** Shared room MCP servers are mounted read-only at /box/mcp with /box/mcp/search, /box/mcp/tools/, /box/mcp/resources/ and /box/mcp/skills/. Run any tool script with --help for its schema and invoke it directly. Root-only MCP servers stay off /box/mcp; root inspects and calls them via dyna mcp show, search, read and invoke.
 
-After a summary, run `dyna context show preamble` for your current role and session instructions and `dyna context show skills` for available skills. Use read on the listed SKILL.md path.
+Dyna restores your role, AGENTS.md and skills on the next user message after a summary; if you need them mid-turn right after a summary, run `dyna context show preamble` or `dyna context show skills` and use read on the listed SKILL.md path.
 
 # Git and shared work
 

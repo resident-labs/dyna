@@ -523,17 +523,21 @@ func TestAClearedGenerationStaysClearedAcrossAReplacementAndARestart(t *testing.
 func TestABindAgyRefusesLeavesTheGenerationUntaken(t *testing.T) {
 	t.Setenv("FAKE_AGY_NEW_FAIL", "2")
 	h, r, c := open(t, nil, nil)
+	writeCheckpoint(t, c, h.sessionID, 7114)
 	start(t, h, "t1", input(1, "say before"))
 	before, _ := readMeta(c.SessionDir)
 	binding := contract.ConversationStart{Generation: "g2", Recovery: "G2_RECOVERY"}
 	if err := h.Bind(t.Context(), binding); err == nil {
 		t.Fatal("the refused session was bound")
 	}
-	if after, _ := readMeta(c.SessionDir); h.Generation() != "" || after.Gen != before.Gen || after.SessionID != before.SessionID || after.Mirror != before.Mirror {
+	if after, _ := readMeta(c.SessionDir); h.Generation() != "" || after.Gen != before.Gen || after.SessionID != before.SessionID || after.Mirror != before.Mirror || after.LastCheckpoint != 7114 {
 		t.Fatalf("generation %q, saved %+v, before %+v", h.Generation(), after, before)
 	}
 	if err := h.Bind(t.Context(), binding); err != nil {
 		t.Fatal(err)
+	}
+	if after, err := readMeta(c.SessionDir); err != nil || after.LastCheckpoint != 0 {
+		t.Fatalf("replacement inherited previous checkpoint: %+v %v", after, err)
 	}
 	start(t, h, "t2", input(2, "say after"))
 	if got := lastPrompt(t, r); !strings.Contains(got, "G2_RECOVERY") || h.Generation() != "g2" || len(r.calls(t, "session/new")) != 3 {
