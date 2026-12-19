@@ -98,8 +98,9 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 		want  string
 	}{
 		{[]string{"", "room", "room repo", "host", "session", "service", "pool"}, parentNote},
-		{[]string{"room repo add", "room set", "account", "account list", "profile", "profile set", "session set-branch", "host set", "owner", "device", "connect", "agy", "vibe", "websearch", "addon", "room signing"}, directNote},
+		{[]string{"room repo add", "room set", "account", "account list", "profile", "profile set", "session set-branch", "host set", "owner", "device", "connect", "agy", "vibe", "websearch", "addon", "room signing", "signing", "signing key"}, directNote},
 		{[]string{"goal", "post", "pr", "room repo list", "engine", "proxy", "proxy reset", "web", "web search", "agy seed", "computer start", "subscription events"}, ""},
+		{[]string{"host relocate-engine", "workflow", "workflow node", "op", "op list"}, ""},
 	} {
 		for _, path := range tc.paths {
 			for _, scope := range []cliScope{scopeBox, scopeOwner, scopeAgent} {
@@ -217,7 +218,8 @@ func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
 		query      string
 		ownerMatch bool
 	}{
-		{"room repo", true}, {"profile", true}, {"account", true}, {"session", true}, {"websearch", true},
+		{"room repo", true}, {"profile", true}, {"account", true}, {"session", true}, {"websearch", true}, {"signing key", true},
+		{"host relocate-engine", false}, {"workflow node", false}, {"op list", false},
 		{"history", false}, {"engine", false}, {"proxy", false}, {"web", false}, {"no-such-command", false},
 	} {
 		for _, scope := range []cliScope{scopeBox, scopeOwner, scopeAgent} {
@@ -229,7 +231,7 @@ func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
 				if !strings.HasSuffix(out, footer+"\n") || strings.Count(out, "dyna-admin") != 1 {
 					t.Errorf("box search for %q should end with a single owner hint: %q", tc.query, out)
 				}
-				for _, hidden := range []string{"room repo add", "room repo remove", "room repo ci", "account list", "profile set", "session set-branch", "websearch set-key"} {
+				for _, hidden := range []string{"room repo add", "room repo remove", "room repo ci", "account list", "profile set", "session set-branch", "websearch set-key", "signing key"} {
 					if strings.Contains(out, "dyna "+hidden) {
 						t.Errorf("box search for %q leaked %q", tc.query, hidden)
 					}

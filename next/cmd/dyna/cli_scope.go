@@ -42,11 +42,13 @@ func detectCLIScope(socket string) cliScope {
 
 const ownerSocketHint = "dyna-owner-socket"
 
-// These are engine plumbing or local commands, not owner administration.
+// Not every command omitted from the box tool bindings needs the owner socket.
 func outsideOwnerCLI(path string) bool {
 	switch strings.TrimPrefix(path, "dyna ") {
-	case "box-agent", "agy-hook", "engine", "proxy", "provider", "mcpfs", "build-cache", "stage-binary", "stage-host-binaries", "runtime-upgrade", "ci-egress", "share", "signing", "web",
-		"computer start", "computer stream", "subscription events":
+	case "box-agent", "agy-hook", "engine", "proxy", "provider", "mcpfs", "build-cache", "stage-binary", "stage-host-binaries", "runtime-upgrade", "ci-egress", "share", "web",
+		"computer start", "computer stream", "host relocate-engine", "subscription events":
+		return true
+	case "workflow node", "op list": // UserAccess methods without CLI bindings
 		return true
 	}
 	return false
