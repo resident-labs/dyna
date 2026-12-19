@@ -56,7 +56,8 @@ type Executor struct {
 
 	mu sync.Mutex
 	// files holds PiG's file tools for each folder a scope starts relative paths from.
-	files map[string]map[string]extension.ToolDefinition
+	files     map[string]map[string]extension.ToolDefinition
+	mutations sync.Map // resolved path -> chan struct{}, closed when a write or edit returns
 	// readers remember, for each recent turn, the running jobs whose output it already read.
 	readers map[contract.TurnID]*shell.OutputReader
 	turns   []contract.TurnID // the readers' turns, oldest first
@@ -195,6 +196,9 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		e.files[scope.Dir] = files
 	}
 	e.mu.Unlock()
+	if req.Tool == "write" || req.Tool == "edit" {
+		return e.mutate(ctx, scope.Dir, files[req.Tool], req, args)
+	}
 	return execute(ctx, files[req.Tool], req, args)
 }
 

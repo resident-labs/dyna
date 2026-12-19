@@ -14,7 +14,8 @@ import (
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/harness/agy"
+	"github.com/resident-labs/dyna/harness"
+	"github.com/resident-labs/dyna/harness/acp"
 )
 
 // Tool is one tool declaration returned by tools/list.
@@ -38,8 +39,7 @@ type Server struct {
 	list      []Tool
 	names     string // the declared tools' names, comma-separated
 	transport mcphttp.Transport
-	agy       atomic.Pointer[agy.Harness]
-	vision    atomic.Pointer[func() bool]
+	capture   atomic.Pointer[func() acp.Sandbox]
 }
 
 // New returns the server of the workspace tools names grants, nil for a session's own, whose calls tools runs in the turn
@@ -74,13 +74,12 @@ func (s *Server) EnableCoreTools() {
 	}
 }
 
-// BindAgy enables native image delivery once agy has opened. The HTTP server
-// already serves tool discovery during startup.
-func (s *Server) BindAgy(h *agy.Harness) { s.agy.Store(h) }
-
-// BindImageCheck prevents the CLI from describing a tool result with a
-// different model when the selected model cannot see images itself.
-func (s *Server) BindImageCheck(allowed func() bool) { s.vision.Store(&allowed) }
+// Bind makes this endpoint the harness's source of sandbox transcript events.
+// The HTTP server already serves tool discovery during startup.
+func (s *Server) Bind(h interface{ MirrorSandbox() func() acp.Sandbox }) {
+	capture := h.MirrorSandbox()
+	s.capture.Store(&capture)
+}
 
 // Tools returns the server's tool declarations.
 func (s *Server) Tools() []Tool {
@@ -105,10 +104,28 @@ func errResult(msg string) Result {
 	return Result{Content: []Content{{Type: "text", Text: msg}}, IsError: true}
 }
 
-func (s *Server) call(ctx context.Context, name string, args json.RawMessage, sendImage agy.ImageSender) Result {
-	// An MCP call carries no ID of the model's, so each takes one of its own here, as the model's direct call.
-	id := "mcp_" + rand.Text()
-	result := s.tools.Call(ctx, contract.ToolRequest{Turn: s.turn(), Call: id, Root: id, Tool: name, Args: args})
+func (s *Server) call(ctx context.Context, req contract.ToolRequest, sandbox acp.Sandbox) Result {
+	if sandbox.Start != nil && !sandbox.Start(req) {
+		return errResult(harness.ErrNoTurn.Error())
+	}
+	result := s.tools.Call(ctx, req)
+	wire := response(ctx, req.Tool, result, sandbox)
+	if sandbox.Finish != nil {
+		// A refusal (including a model that cannot take the image) is a
+		// failed call, not a successful preview. Otherwise mirror compute's
+		// original blocks, never the native-image receipt sent to the CLI.
+		if wire.IsError {
+			result = contract.ToolResult{IsError: true}
+			for _, part := range wire.Content {
+				result.Content = append(result.Content, contract.ToolContent(part))
+			}
+		}
+		sandbox.Finish(req, result)
+	}
+	return wire
+}
+
+func response(ctx context.Context, name string, result contract.ToolResult, sandbox acp.Sandbox) Result {
 	if result.Error != "" {
 		return errResult(withEditShapeHint(name, result.Error))
 	}
@@ -116,15 +133,15 @@ func (s *Server) call(ctx context.Context, name string, args json.RawMessage, se
 	for _, block := range result.Content {
 		switch block.Type {
 		case "image":
-			if allowed := s.vision.Load(); allowed != nil && !(*allowed)() {
+			if sandbox.Vision != nil && !sandbox.Vision() {
 				return errResult("image support is not confirmed for the selected model")
 			}
 			if name == "read" {
 				// The structured image repeats the native image and text note in full.
 				result.Structured = nil
 			}
-			if name == "read" && sendImage != nil {
-				receipt, err := sendImage(ctx, block.MimeType, block.Data)
+			if name == "read" && sandbox.SendImage != nil {
+				receipt, err := sandbox.SendImage(ctx, block.MimeType, block.Data)
 				if err != nil {
 					return errResult(err.Error())
 				}
@@ -148,9 +165,10 @@ func (s *Server) call(ctx context.Context, name string, args json.RawMessage, se
 
 // ServeHTTP serves the streamable HTTP MCP endpoint.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var sendImage agy.ImageSender
-	if h := s.agy.Load(); h != nil {
-		sendImage = h.SandboxRead()
+	turn := s.turn()
+	var sandbox acp.Sandbox
+	if capture := s.capture.Load(); capture != nil {
+		sandbox = (*capture)()
 	}
 	s.transport.Serve(w, r, mcphttp.Endpoint{
 		Name:         "sandbox",
@@ -170,7 +188,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return func(context.Context) Result { return errResult("Unknown tool. Valid tools: " + s.names) }, true
 			}
 			return func(ctx context.Context) Result {
-				return s.call(ctx, p.Name, p.Arguments, sendImage)
+				id := "mcp_" + rand.Text()
+				return s.call(ctx, contract.ToolRequest{Turn: turn, Call: id, Root: id, Tool: p.Name, Args: p.Arguments}, sandbox)
 			}, true
 		},
 	})

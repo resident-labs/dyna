@@ -444,3 +444,35 @@ func TestAnAgentsBashWaitsForItsCommandInItsOwnEnvironment(t *testing.T) {
 		t.Fatalf("an agent's bash declares the session's: %s %s", declared.Description, declared.Parameters)
 	}
 }
+
+func TestWriteDiffTracksSerializedContents(t *testing.T) {
+	dir := t.TempDir()
+	d := New(nil).Bind(contract.ToolScope{Dir: dir})
+	write := func(text string) string {
+		result := call(t, d, "turn_a", "write", map[string]string{"path": "file", "content": text})
+		var details struct{ Diff string }
+		if result.Error != "" || result.IsError || len(result.Details) != 0 && json.Unmarshal(result.Details, &details) != nil {
+			t.Errorf("unexpected write result: %+v", result)
+		}
+		return details.Diff
+	}
+	if got := write("before"); got != "+1 before" {
+		t.Fatalf("new file: %q", got)
+	}
+	var group sync.WaitGroup
+	var a, b string
+	group.Go(func() { a = write("a") })
+	group.Go(func() { b = write("b") })
+	group.Wait()
+	if !(a == "-1 before\n+1 a" && b == "-1 a\n+1 b" || b == "-1 before\n+1 b" && a == "-1 b\n+1 a") {
+		t.Fatalf("writes did not match their own replacements: %q %q", a, b)
+	}
+	for _, contents := range []string{"unchanged", "binary\x00", strings.Repeat("x", maxDiffBytes+1)} {
+		if err := os.WriteFile(filepath.Join(dir, "file"), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := write("unchanged"); got != "" {
+			t.Fatalf("unexpected diff of %d bytes", len(got))
+		}
+	}
+}

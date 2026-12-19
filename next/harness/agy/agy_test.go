@@ -2057,7 +2057,8 @@ func TestSandboxImageBeforeUserSteerOrCancel(t *testing.T) {
 				done <- res
 			}()
 			<-started
-			send := h.SandboxRead()
+			capture := h.MirrorSandbox()
+			send := capture().SendImage
 			stopped, stop := context.WithCancel(ctx)
 			stop()
 			if _, err := send(stopped, "image/png", "eA=="); !errors.Is(err, context.Canceled) {
@@ -2101,5 +2102,36 @@ func TestSandboxImageBeforeUserSteerOrCancel(t *testing.T) {
 				t.Fatalf("wire order: %v", sent)
 			}
 		})
+	}
+}
+
+func TestMirroredSandboxLifecycleAndRetry(t *testing.T) {
+	var labels []string
+	active := &turn{id: "same", open: 1, cur: "before", textClosed: true, calls: map[string]*call{}, activity: func(_ contract.TurnID, _ contract.ActivityKind, label string) { labels = append(labels, label) }}
+	h := &Harness{turn: active, mirror: filepath.Join(t.TempDir(), "agy.jsonl")}
+	capture := h.MirrorSandbox()
+	h.toolUpdate(active, "cli", "call_mcp_tool", "", "other", "in_progress", []byte(`{"ServerName":"sandbox","ToolName":"bash","Arguments":{"command":"ls"}}`), nil, nil)
+	request := contract.ToolRequest{Turn: "same", Call: "mcp_one", Tool: "bash", Args: []byte(`{"command":"ls","description":"List files"}`)}
+	call := capture()
+	if !call.Start(request) || active.openCalls != 1 || !active.answered || active.cur != "" || active.textClosed || active.lastUpdate.IsZero() {
+		t.Fatal("sandbox start missed tool lifecycle")
+	}
+	h.toolUpdate(active, "cli", "", "", "", "completed", nil, nil, nil)
+	if active.openCalls != 1 {
+		t.Fatal("CLI receipt settled an executor call")
+	}
+	call.Finish(request, contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "files"}}})
+	if active.openCalls != 0 || active.err != nil || len(active.blocks) != 0 || !slices.Equal(labels, []string{"bash List files"}) {
+		t.Fatalf("sandbox finish: %v, %v", active.err, labels)
+	}
+	request.Call = "mcp_late"
+	if !call.Start(request) {
+		t.Fatal("second call refused")
+	}
+	// A cancellation can race a result and a retry can reuse the turn ID.
+	h.turn = &turn{id: "same", open: 1}
+	call.Finish(request, contract.ToolResult{Content: []contract.ToolContent{{Type: "image", Data: "late"}}})
+	if call.Start(request) || h.entries != 2 || len(h.turn.blocks) != 0 {
+		t.Fatal("stale MCP request crossed the retry boundary")
 	}
 }

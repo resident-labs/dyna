@@ -116,7 +116,8 @@ type Harness struct {
 	commands   map[string]bool
 	closed     bool
 
-	lastCheckpoint int // latest native compaction covered by an accepted prompt
+	mirrorSandbox  bool // workspace events come directly from MCP
+	lastCheckpoint int  // latest native compaction covered by an accepted prompt
 	delivered      acp.Deliveries
 }
 

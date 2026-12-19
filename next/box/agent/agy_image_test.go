@@ -22,6 +22,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/agy"
 	"github.com/resident-labs/dyna/harness/agy/fakeagent"
+	"github.com/resident-labs/dyna/harness/pig"
 )
 
 // The CLI can't read a large steer from its stdin until its HTTP call returns.
@@ -56,7 +57,7 @@ func TestAgySandboxImage(t *testing.T) {
 			case "refused":
 				t.Setenv("FAKE_AGY_IMAGE_ERROR", "1")
 			}
-			sandbox := sandboxmcp.New(compute.New(nil).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "" }, nil)
+			sandbox := sandboxmcp.New(compute.New(nil).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "turn" }, nil)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("X-Dyna-Conversation") != "scoped" {
 					http.Error(w, "missing conversation scope", http.StatusForbidden)
@@ -79,7 +80,7 @@ func TestAgySandboxImage(t *testing.T) {
 			if err := h.Bind(ctx, contract.ConversationStart{Generation: "image"}); err != nil {
 				t.Fatal(err)
 			}
-			sandbox.BindAgy(h)
+			sandbox.Bind(h)
 			if tc == "stale" {
 				// Begin the HTTP request in one turn and finish reading its body
 				// in the next. The sender must already be bound to the first.
@@ -125,21 +126,27 @@ func TestAgySandboxImage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bytes.Count(mirror, []byte(`"role":"user"`)) != 1 || bytes.Contains(mirror, []byte(encoded)) {
-				t.Fatalf("unexpected user input or image in mirror (%d bytes)", len(mirror))
+			if bytes.Count(mirror, []byte(`"role":"user"`)) != 1 || bytes.Contains(mirror, []byte("queued as a native image")) {
+				t.Fatalf("unexpected user input or internal receipt in mirror (%d bytes)", len(mirror))
 			}
 			wire, err := os.ReadFile(log)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if tc == "unsupported" {
-				if done || !bytes.Contains(mirror, []byte(`"isError":true`)) || !bytes.Contains(mirror, []byte("does not support")) || bytes.Count(wire, []byte(`"method":"session/prompt"`)) != 1 {
+				if done || bytes.Contains(mirror, []byte(encoded)) || !bytes.Contains(mirror, []byte(`"isError":true`)) || !bytes.Contains(mirror, []byte("does not support")) || bytes.Count(wire, []byte(`"method":"session/prompt"`)) != 1 {
 					t.Fatalf("unsupported: %s", mirror)
 				}
 				return
 			}
-			if !bytes.Contains(mirror, []byte("Read image file [image/jpeg]")) || !bytes.Contains(mirror, []byte("queued")) {
-				t.Fatalf("no receipt: %s", mirror)
+			deliveries := map[contract.DeliverySeq]contract.TurnID{42: "turn"}
+			items, _, _, err := pig.ReadTranscript(bytes.NewReader(mirror), deliveries, "agy", "", 0, 10)
+			if err != nil || len(items) == 0 || items[0].Tool != "read" || items[0].Image == nil || items[0].Output != "Read image file [image/jpeg]" || items[0].Failed || items[0].ImageData != "" || bytes.Count(mirror, []byte(encoded)) != 1 {
+				t.Fatalf("bad read preview: %+v, %v", items, err)
+			}
+			full, _, _, err := pig.ReadTranscript(bytes.NewReader(mirror), deliveries, "agy", items[0].Image.Item, 0, 1)
+			if err != nil || len(full) != 1 || full[0].ImageData != encoded {
+				t.Fatalf("lightbox image not preserved: %v", err)
 			}
 			if tc == "refused" {
 				if done {

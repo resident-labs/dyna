@@ -11,6 +11,12 @@ import (
 	"github.com/resident-labs/dyna/harness/pig"
 )
 
+// acceptingTools also checks prompt identity: a cancelled turn may be retried
+// with the same ID. Harness.mu is held.
+func (h *Harness) acceptingTools(t *turn) bool {
+	return t != nil && h.turn == t && !h.closed && !h.quarantine && t.open > 0 && !t.closing && !t.aborted && !t.stopped && t.err == nil && t.fail == nil
+}
+
 // A Stop quarantines a still-settling turn. Never answer for an old session,
 // a tool from idle work, or a turn that has already ended.
 func (h *Harness) handler() acp.Handler {
@@ -19,8 +25,7 @@ func (h *Harness) handler() acp.Handler {
 		Active: func(sessionID string) bool {
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			t := h.turn
-			return sessionID == h.sessionID && !h.closed && !h.quarantine && t != nil && t.open > 0 && !t.closing && !t.aborted && !t.stopped && t.err == nil && t.fail == nil
+			return sessionID == h.sessionID && h.acceptingTools(h.turn)
 		},
 		Allow: func(name string, input json.RawMessage) bool {
 			return isAllowedTool(name, input, allowed, h.cfg.SearchWeb)
@@ -164,16 +169,22 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 		if name == "" {
 			name = kind
 		}
-		args := decodeToolArgs(input)
+		var args any
 		unwrapped := false
 		if server, tool, inner, ok := unwrapMCPTool(name, input, allowedMCPServers(h.cfg.MCPServers)); ok && tool != "" {
-			name = canonicalMCPToolName(server, tool)
+			if server == "sandbox" && h.mirrorSandbox {
+				// Later updates can carry only the ID and status.
+				t.calls[id] = &call{closed: true}
+				return
+			}
+			name = pig.MCPToolName(server, tool)
 			args = inner
 			unwrapped = true
+		} else {
+			args = decodeToolArgs(input)
 		}
 		args = stripSummary(args)
 		c = &call{name: name, execute: kind == "execute"}
-		t.answered = true
 		// A command that is not a daemon, or a schedule, runs on after the prompt ends (T3 AntigravityProtocol.ts:60-76).
 		var in struct{ IsDaemon bool }
 		_ = json.Unmarshal(input, &in)
@@ -182,12 +193,9 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 			t.outlive++
 		}
 		t.calls[id] = c
-		t.openCalls++
-		t.cur, t.textClosed = "", false
-		t.blocks = append(t.blocks, block{kind: "toolCall", call: map[string]any{"type": "toolCall", "id": id, "name": name, "arguments": args}})
+		raw, _ := json.Marshal(args)
 		var label string
 		if unwrapped {
-			raw, _ := json.Marshal(args)
 			label = pig.ActivityLabel(name, raw)
 		} else {
 			label = name
@@ -195,7 +203,7 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 				label += " " + first
 			}
 		}
-		t.activity(t.id, contract.ActivityTool, label)
+		t.startTool(id, name, raw, label)
 	}
 	if c.closed || (status != "completed" && status != "failed") {
 		return
@@ -208,7 +216,6 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 	// agy reports run_command as completed even when the shell exits non-zero (T3 AntigravityProtocol.ts #48973).
 	failed := status == "failed" || ((c.execute || kind == "execute") && parsedOut && out.ExitCode != nil && *out.ExitCode != 0)
 	c.closed, c.failed = true, failed
-	t.openCalls--
 	if c.outlives {
 		t.outlive--
 		// A finished background command wakes agy, which replies by itself; the reply's usage_update ends it
@@ -217,7 +224,6 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 			t.reply = true
 		}
 	}
-	t.flush(h)
 	var text []string
 	var parts []toolContent
 	if json.Unmarshal(content, &parts) == nil {
@@ -234,15 +240,63 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 			text = append(text, string(output))
 		}
 	}
-	err := t.write(h, map[string]any{
-		"role": "toolResult", "toolCallId": id, "toolName": c.name, "isError": failed, "detached": t.detached,
-		"content": []map[string]any{{"type": "text", "text": strings.Join(text, "\n")}},
-	})
-	if err != nil && t.err == nil {
+	t.finishTool(h, id, c.name, contract.ToolResult{IsError: failed, Content: []contract.ToolContent{{Type: "text", Text: strings.Join(text, "\n")}}})
+}
+
+// MirrorSandbox switches sandbox calls from ACP notifications to the actual
+// MCP requests. Capture the turn before reading the request, just as for a
+// native image steer. A late completion must never write into the next turn.
+func (h *Harness) MirrorSandbox() func() acp.Sandbox {
+	h.mu.Lock()
+	h.mirrorSandbox = true
+	h.mu.Unlock()
+	return func() acp.Sandbox {
+		h.mu.Lock()
+		t := h.turn
+		h.mu.Unlock()
+		return acp.Sandbox{
+			SendImage: h.sandboxRead(t),
+			Start: func(req contract.ToolRequest) bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				if !h.acceptingTools(t) || t.id != req.Turn {
+					return false
+				}
+				t.lastUpdate = time.Now()
+				t.startTool(req.Call, req.Tool, req.Args, pig.ActivityLabel(req.Tool, req.Args))
+				return true
+			},
+			Finish: func(req contract.ToolRequest, result contract.ToolResult) {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				if h.turn == t {
+					t.lastUpdate = time.Now()
+					t.finishTool(h, req.Call, req.Tool, result)
+					t.signal()
+				}
+			},
+		}
+	}
+}
+
+func (t *turn) startTool(id, name string, args json.RawMessage, label string) {
+	t.answered = true
+	t.openCalls++
+	t.cur, t.textClosed = "", false
+	t.blocks = append(t.blocks, block{kind: "toolCall", call: pig.ToolCallBlock(id, name, args)})
+	t.activity(t.id, contract.ActivityTool, label)
+}
+
+func (t *turn) finishTool(h *Harness, id, name string, result contract.ToolResult) {
+	t.openCalls--
+	t.flush(h)
+	message := pig.ToolResultMessage(id, name, result)
+	message["detached"] = t.detached
+	if err := t.write(h, message); err != nil && t.err == nil {
 		t.err = err
 	}
 	if t.toolFinish != nil {
-		t.toolFinish(t.id, contract.ToolFinished{Call: id, Failed: failed})
+		t.toolFinish(t.id, contract.ToolFinished{Call: id, Failed: result.IsError})
 	}
 }
 
