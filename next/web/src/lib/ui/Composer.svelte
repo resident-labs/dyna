@@ -265,6 +265,7 @@
   .name { flex: none; font-weight: 600; font-size: 14px; color: oklch(var(--id-name) var(--hue)); }
   .group { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: color-mix(in srgb, var(--focus) 14%, transparent); color: var(--focus); }
   mark { color: inherit; background: color-mix(in srgb, currentColor 17%, transparent); }
+  .option.active .everyone mark { background: color-mix(in srgb, currentColor 6%, transparent); }
   .status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
   /* v1's draft chip: a left rule in the focus color, the label, and the post folded to three lines. */
   .quote { margin-bottom: 8px; padding: 6px 10px; border: 1px solid var(--line); border-left: 3px solid var(--focus); border-radius: 6px; background: var(--sidebar); }
