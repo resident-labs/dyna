@@ -4,7 +4,6 @@
   import { onDestroy, onMount, tick, untrack, type Snippet } from "svelte";
   import { call } from "../client.ts";
   import { transcriptReader } from "../transcript-reader.ts";
-  import { decodeEvent } from "../event.ts";
   import { workflowLink } from "../workflows/workflow.ts";
   import { hue } from "../identity.ts";
   import { visibleAttachments, boxRow, dayLabel, formatTime, fullTime, waits } from "../feed.ts";
@@ -22,7 +21,7 @@
   import PostData from "./PostData.svelte";
   import PostAttachments from "./PostAttachments.svelte";
   import MediaViewer from "./MediaViewer.svelte";
-  import { conversationMedia, readMedia, type MediaItem, type MediaRow } from "../media.ts";
+  import { conversationMedia, readMedia, type MediaRow } from "../media.ts";
   import { titleOf } from "../steps.ts";
   import ThreadViewport from "./ThreadViewport.svelte";
   import ThreadWork from "./ThreadWork.svelte";
@@ -282,26 +281,16 @@
     }
   });
   let mediaRows: MediaRow[] = $derived(turns.flatMap(turn => [
-    ...(turn.inputs ?? []).map(input => ({ key: input.id, event: input.id, room: input.room, from: input.from, at: input.at, attachments: input.attachments ?? [] })),
+    ...(turn.inputs ?? []).map(input => ({ key: input.id, room: input.room, from: input.from, at: input.at, attachments: input.attachments ?? [] })),
     ...(turn.items ?? []).flatMap(item => item.image ? [readMedia(session, turn.id, item.at, titleOf(item).full, item.image)] : []),
-    ...(turn.items ?? []).flatMap(item => [item, ...(item.posts ?? [])]).map(item => ({ key: item.id, event: item.event ?? item.id, room: item.room ?? store.room, from: item.from ?? { kind: "engine" as const }, at: item.at, attachments: item.attachments ?? [] })),
-  ]).concat(tailPosts.map(({ post }) => ({ key: post.id, event: post.id, room: post.room ?? store.room, from: post.from, at: post.at, attachments: post.body.attachments ?? [] })))
-    .concat(pendingPosts.map(post => ({ key: pendingKey(post.id), event: pendingKey(post.id), room: store.room, from: { kind: "owner" as const }, at: post.at, attachments: post.request.attachments ?? [] }))));
+    ...(turn.items ?? []).flatMap(item => [item, ...(item.posts ?? [])]).map(item => ({ key: item.id, room: item.room ?? store.room, from: item.from ?? { kind: "engine" as const }, at: item.at, attachments: item.attachments ?? [] })),
+  ]).concat(tailPosts.map(({ post }) => ({ key: post.id, room: post.room ?? store.room, from: post.from, at: post.at, attachments: post.body.attachments ?? [] })))
+    .concat(pendingPosts.map(post => ({ key: pendingKey(post.id), room: store.room, from: { kind: "owner" as const }, at: post.at, attachments: post.request.attachments ?? [] }))));
   let media = $derived(conversationMedia([...mediaRows].sort((a, b) => a.at.localeCompare(b.at))));
   let mediaIndex: number | undefined = $state();
   function openMedia(key: string, position: number) { const index = media.findIndex(item => item.key === key && item.position === position); if (index >= 0) mediaIndex = index; }
   const mediaName = (id: string) => store.names.get(id) ?? "Session";
   const mediaRoot = (id?: string) => { const entry = id ? store.sessions.get(id) : undefined; return !!entry && !entry.parent; };
-  let newest = $derived(new Map(turns.flatMap(turn => (turn.items ?? []).flatMap(item => [item, ...(item.posts ?? [])]).flatMap(item => (item.attachments ?? []).flatMap(file => file.visual ? [[file.visual.id, file.visual] as const] : [])))));
-  async function loadVisual(item: MediaItem) {
-    const matches = media.filter(entry => entry.file.visual?.id === item.file.visual?.id && entry.event);
-    const versions = await Promise.all(matches.map(async entry => {
-      const page = await call("events.list", { room: entry.room ?? store.room, event: entry.event, afterSeq: 0, limit: 1 });
-      const event = page.events?.[0] && decodeEvent(page.events[0]);
-      return event?.type === "post.created" && event.id === entry.event && entry.file.visual ? { event, visual: entry.file.visual } : undefined;
-    }));
-    return versions.filter(entry => entry !== undefined).reverse();
-  }
   const sender = (kind: string, id?: string) => kind === "owner" ? "you" : id ? store.names.get(id) ?? "Session" : "Dyna";
   const sameDay = (a: string, b: string) => new Date(a).toDateString() === new Date(b).toDateString();
   const pendingKey = (id: number) => `pending:${id}`;
@@ -310,11 +299,11 @@
   }
 </script>
 
-{#snippet message(key: string, text: string, attachments: Attachment[] | null | undefined, event?: string, at?: string, data?: import("../contract.gen.ts").JSONData, dataRef?: import("../contract.gen.ts").PostDataRef | null, dataAttachment?: number | null, from: Principal = { kind: "session", session })}
+{#snippet message(key: string, text: string, attachments: Attachment[] | null | undefined, room: string, at?: string, data?: import("../contract.gen.ts").JSONData, dataRef?: import("../contract.gen.ts").PostDataRef | null, dataAttachment?: number | null, from: Principal = { kind: "session", session })}
   <Markdown rhythm="thread" {text} source={{ key, from, at: at ?? "" }} />
   {#if data !== undefined || dataRef}{#key dataRef?.file.sha256}<PostData value={data} reference={dataRef} />{/key}{/if}
   {@const shownAttachments = visibleAttachments(attachments ?? [],dataAttachment)}
-  {#if shownAttachments.length}<PostAttachments onmedia={position => openMedia(key, shownAttachments[position].position)} attachments={shownAttachments.map(({file})=>file)} {newest} {event} {at} />{/if}
+  {#if shownAttachments.length}<PostAttachments onmedia={position => openMedia(key, shownAttachments[position].position)} attachments={shownAttachments.map(({file})=>file)} {room} session={from.session} />{/if}
 {/snippet}
 
 {#snippet textRetry(turn: TranscriptTurn, item: string)}
@@ -379,7 +368,7 @@
     {@const to = item.kind === "post" ? postDestination(item, session, store.room, roomName, id => sender("session", id)) : undefined}
     {#snippet destination()}<div class="post-destination"><PostTarget to={to!} onjump={item.room && item.seq ? () => onpostlocation(item.room!, item.seq!) : undefined} /></div>{/snippet}
     {#snippet content()}
-      {@render message(item.id, chunks[item.id + "/text"] ?? item.text ?? "", item.attachments, item.event ?? item.id, item.at, item.data, item.dataRef, item.dataAttachment, item.from ?? { kind: "session", session })}
+      {@render message(item.id, chunks[item.id + "/text"] ?? item.text ?? "", item.attachments, item.room ?? store.room, item.at, item.data, item.dataRef, item.dataAttachment, item.from ?? { kind: "session", session })}
       {@render textRetry(turn, item.id)}
     {/snippet}
     {#snippet body()}{#if to}{@render destination()}{/if}{@render content()}{/snippet}
@@ -393,7 +382,7 @@
 {#snippet inputRow(turn: TranscriptTurn, key: string, part: string, input: TranscriptInput)}
   {@const shown = timelineInput(input, id => sender("session", id), chunks[part + "/text"])}
   {#snippet body()}
-    {@render message(key, shown.text, input.attachments, input.id, input.at, input.data, input.dataRef, input.dataAttachment, input.from)}
+    {@render message(key, shown.text, input.attachments, input.room ?? store.room, input.at, input.data, input.dataRef, input.dataAttachment, input.from)}
     {@render textRetry(turn, part)}
   {/snippet}
   {#if shown.kind === "feed"}
@@ -417,7 +406,7 @@
   {#if !before || !sameDay(before, at)}<p class="day">{dayLabel(at, clock())}</p>{/if}
 {/snippet}
 
-{#if mediaIndex !== undefined}<MediaViewer room={store.room} {loadVisual} items={media} initial={mediaIndex} name={mediaName} root={mediaRoot} onclose={() => mediaIndex = undefined} onjump={jumpMedia} />{/if}
+{#if mediaIndex !== undefined}<MediaViewer room={store.room} items={media} initial={mediaIndex} name={mediaName} root={mediaRoot} onclose={() => mediaIndex = undefined} onjump={jumpMedia} />{/if}
 
 <div class="thread-frame" bind:clientWidth={frameWidth}>
 {#if frameWidth >= 880 && turns.length > 5}<TimelineMinimap turns={minimapTurns} current={currentTurn} onselect={(id) => scroller.querySelector<HTMLElement>(`article[data-turn="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" })} />{/if}
@@ -481,14 +470,14 @@
     {#each requesting as request (request.id)}<div class="question"><RequestCard {admin} {request} {store} {now} feed /></div>{/each}
     {#if waitingSince}{@render dayMark(waitingSince, turns.at(-1)?.started)}{/if}
     {#each tailPosts as { post, queued } (post.id)}
-      {#snippet body()}{@render message(post.id, post.body.text, post.body.attachments, post.id, post.at, post.body.data, undefined, post.body.dataAttachment, post.from)}{/snippet}
+      {#snippet body()}{@render message(post.id, post.body.text, post.body.attachments, post.room ?? store.room, post.at, post.body.data, undefined, post.body.dataAttachment, post.from)}{/snippet}
       {#snippet note()}<p class="owner-note queued">{queuedNote}</p>{/snippet}
       {#if post.from.kind === "owner"}{@render ownerMessage(post.id, post.at, false, body, queued && !closed ? note : undefined)}
       {:else if post.from.kind === "session" && post.from.session === session && !post.body.via?.run}<div class="agent-message" data-media-key={post.id}>{@render body()}</div>
       {:else}{@render inbound(post.id, post.from, post.at, body, !!post.body.attachments?.length, post.body)}{/if}
     {/each}
     {#each pendingPosts as post (post.id)}
-      {#snippet body()}{@render message(pendingKey(post.id), post.request.text, post.request.attachments, undefined, post.at, post.request.data, undefined, undefined, { kind: "owner" })}{/snippet}
+      {#snippet body()}{@render message(pendingKey(post.id), post.request.text, post.request.attachments, store.room, post.at, post.request.data, undefined, undefined, { kind: "owner" })}{/snippet}
       {#snippet unsent()}<p class="owner-note unsent" role="alert">Not sent<button class="retry" onclick={() => void view.retry(post.id)}>Retry</button><button class="retry" onclick={() => view.discard(post.id)}>Discard</button></p>{/snippet}
       {#snippet slow()}<SlowSend at={post.at} />{/snippet}
       {@render ownerMessage(pendingKey(post.id), undefined, !post.failed && post.seq === undefined, body, post.failed ? unsent : post.seq === undefined ? slow : undefined)}

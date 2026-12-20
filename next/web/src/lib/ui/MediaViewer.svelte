@@ -4,17 +4,14 @@
   import Icon from "./Icon.svelte";
   import MediaContent from "./MediaContent.svelte";
   import { sharedFolder, parentPath, sharedURL } from "../shared.ts";
-  import VisualCardMedia from "./VisualCardMedia.svelte";
-  import type { VisualVersion } from "../visual.ts";
-  import { call } from "../client.ts";
   import { fileSize, formatTime } from "../feed.ts";
   import { FIT, actualScale, clampView, toggleZoom, wheelFactor, zoomAt } from "../zoom.ts";
   import type { Point, Size, View } from "../zoom.ts";
   import { hasSource, mediaKind, mediaSrc, mediaStep, sourceToggle, type MediaItem } from "../media.ts";
 
-  let { items, initial, name, root, room, loadVisual, onclose, onjump, onback }: {
+  let { items, initial, name, root, room, onclose, onjump, onback }: {
     items: MediaItem[]; initial: number; name: (session: string) => string;
-    root: (session?: string) => boolean; room: string; loadVisual: (item: MediaItem) => Promise<VisualVersion[]>; onclose: () => void; onjump?: (key: string) => void; onback?: (path: string) => void;
+    root: (session?: string) => boolean; room: string; onclose: () => void; onjump?: (key: string) => void; onback?: (path: string) => void;
   } = $props();
   const showFolder = sharedFolder();
   let imageFailed = $state(false);
@@ -27,18 +24,9 @@
   let kind = $derived(mediaKind(item.file));
   let gestures = $derived(kind === "image" || kind === "video");
   let author = $derived(item.from.kind === "owner" ? "you" : item.from.session ? name(item.from.session) : "Dyna");
-  let versions = $state<VisualVersion[]>([]), visualFailed = $state(false), visualAttempt = $state(0);
-  $effect(() => {
-    const selected = item; visualAttempt;
-    if (!selected.file.visual) { versions = []; return; }
-    let active = true; versions = []; visualFailed = false;
-    void loadVisual(selected).then(result => { if (active) { versions = result; visualFailed = !result.length; } }, () => { if (active) visualFailed = true; });
-    return () => { active = false; };
-  });
   let src = $derived(mediaSrc(item));
   let folder = $derived(item.sharedPath !== undefined ? item.sharedPath : undefined);
   let download = $derived(item.sharedPath !== undefined ? sharedURL(item.room ?? room, item.sharedPath, true) : src);
-  let original = $derived(item.file.visual ? undefined : src);
   let fit = $derived(natural.width && natural.height ? Math.min(1, box.width / natural.width, box.height / natural.height) : 1);
   let content = $derived({ width: natural.width * fit, height: natural.height * fit });
   const pointers = new Map<number, Point>();
@@ -46,7 +34,14 @@
   let distance = 0, start: Point | undefined, moved = 0, lastTap = 0, background = false, outside = false;
   const local = (x: number, y: number) => { const r = stage.getBoundingClientRect(); return { x: x - r.left - r.width / 2, y: y - r.top - r.height / 2 }; };
   function zoom(factor: number, at: Point = { x: 0, y: 0 }) { view = zoomAt(view, factor, at, box, content); }
-  function move(n: number) { background = false; if (!items.length) return; imageFailed = false; selected = items[found < 0 ? (n > 0 ? 0 : items.length - 1) : (found + n + items.length) % items.length]; view = FIT; natural = { width: 0, height: 0 }; menu = false; rendered = true; }
+  function move(n: number) {
+    background = false;
+    if (!items.length) return;
+    const next = items[found < 0 ? (n > 0 ? 0 : items.length - 1) : (found + n + items.length) % items.length];
+    if (mediaSrc(next) !== src) natural = { width: 0, height: 0 };
+    selected = next;
+    imageFailed = false; view = FIT; menu = false; rendered = true;
+  }
   function key(e: KeyboardEvent) {
     if (e.target instanceof HTMLVideoElement || e.target instanceof HTMLIFrameElement) return;
     const step = mediaStep(e.key, items.length, e.target instanceof HTMLElement && e.target.scrollWidth > e.target.clientWidth);
@@ -121,7 +116,6 @@
       {#if onjump}<button class="jump desktop" onclick={() => { onjump?.(item.key); dialog.close(); }}>Jump to post</button>{/if}
       <div class="spacer"></div>
       {#if hasSource(kind)}<button class="tool" aria-pressed={!rendered} aria-label={sourceToggle(kind, rendered)} title={sourceToggle(kind, rendered)} onclick={() => rendered = !rendered}><Icon name={rendered ? "code" : "eye"} /></button>{/if}
-      {#if !item.file.visual}
       {#if kind === "image"}
         <div class="zoom desktop" role="group" aria-label="Image zoom">
           <button aria-label="Zoom out" title="Zoom out" onclick={() => zoom(1/1.5)}><Icon name="minus" /></button><button class="fit" disabled={view.scale === 1} onclick={() => view = FIT}>Fit</button><button aria-label="Zoom in" title="Zoom in" onclick={() => zoom(1.5)}><Icon name="plus" /></button>
@@ -129,23 +123,31 @@
       {/if}
       <a class="tool" href={download} download={item.file.name} aria-label="Download" title="Download"><Icon name="download" /></a>
       <a class="tool desktop" href={src} target="_blank" rel="noopener" aria-label="Open original" title="Open original"><Icon name="external" /></a>
-      {/if}
       {#if folder !== undefined}<button class="tool desktop" onclick={() => showFolder(folder!)} title="Show in folder" aria-label="Show in folder"><Icon name="folder" /></button>{/if}
       <div class="more phone"><button class="tool" aria-label="More options" aria-expanded={menu} onclick={() => menu = !menu}><Icon name="more" /></button>
-        {#if menu}<div class="menu">{#if folder !== undefined}<button title="Show in folder" onclick={() => showFolder(folder!)}>Show in folder</button>{/if}{#if original}<a href={original} target="_blank" rel="noopener">Open original</a>{/if}{#if onjump}<button onclick={() => { onjump?.(item.key); dialog.close(); }}>Jump to post</button>{/if}</div>{/if}
+        {#if menu}<div class="menu">{#if folder !== undefined}<button title="Show in folder" onclick={() => showFolder(folder!)}>Show in folder</button>{/if}<a href={src} target="_blank" rel="noopener">Open original</a>{#if onjump}<button onclick={() => { onjump?.(item.key); dialog.close(); }}>Jump to post</button>{/if}</div>{/if}
       </div>
       <button class="tool" aria-label="Close" title="Close" onclick={() => dialog.close()} bind:this={closer}><Icon name="close" /></button>
     </header>
     <div class="stage" class:media-gesture={gestures} bind:this={stage} use:wheel onpointerdown={down} onpointermove={drag} onpointerup={up} onpointercancel={up} onclick={e => { if (background && e.target === stage && moved < 8) dialog.close(); }} role="presentation">
       <MediaContent {item} {rendered} onclose={() => dialog.close()}>
-        {#snippet visual()}        <div class="visual-stage">{#if visualFailed}<div class="visual-error">The card did not load. <button onclick={() => visualAttempt++}>Retry</button></div>
-        {:else if versions.length && item.file.visual}{#key item.key + ":" + item.file.visual.version}<VisualCardMedia {versions} selected={item.file.visual.version} room={item.room ?? room} send={async (text, event) => { await call("post", { room: item.room ?? room, text, visualReply: event }); }} />{/key}{/if}</div>{/snippet}
-        {#snippet image()}{#if imageFailed}<div class="visual-error">The file did not load. {#if folder !== undefined}<button onclick={() => showFolder(parentPath(folder!))}>Show in folder</button>{/if}</div>{:else}        <img {src} alt={item.file.name} draggable="false" onerror={() => imageFailed = true} onload={event => { if (event.currentTarget instanceof HTMLImageElement) natural = { width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight }; }}
-          style:width={natural.width ? `${content.width}px` : undefined} style:height={natural.height ? `${content.height}px` : undefined}
-          style:transform="translate({view.x}px, {view.y}px) scale({view.scale})" />{/if}{/snippet}
+        {#snippet image()}
+          {#if imageFailed}
+            <div class="error">The file did not load. {#if folder !== undefined}<button onclick={() => showFolder(parentPath(folder!))}>Show in folder</button>{/if}</div>
+          {:else}
+            {#key src}
+              <img {src} alt={item.file.name} draggable="false" onerror={() => imageFailed = true}
+                onload={({ currentTarget }) => {
+                  if (currentTarget instanceof HTMLImageElement) natural = { width: currentTarget.naturalWidth, height: currentTarget.naturalHeight };
+                }}
+                style:width={natural.width ? `${content.width}px` : undefined} style:height={natural.height ? `${content.height}px` : undefined}
+                style:transform="translate({view.x}px, {view.y}px) scale({view.scale})" />
+            {/key}
+          {/if}
+        {/snippet}
       </MediaContent>
     </div>
-    {#if !item.file.visual || items.length > 1}<footer><span class="name">{#if !item.file.visual}{item.file.name}{/if}</span>{#if !item.file.visual && item.sizeKnown !== false}<span class="count">{" · "}{fileSize(item.file.bytes)}</span>{/if}{#if items.length > 1}<span class="count">{#if !item.file.visual}{" · "}{/if}{index + 1} of {items.length}</span>{/if}</footer>{/if}
+    <footer><span class="name">{item.file.name}</span>{#if item.sizeKnown !== false}<span class="count">{" · "}{fileSize(item.file.bytes)}</span>{/if}{#if items.length > 1}<span class="count">{" · "}{index + 1} of {items.length}</span>{/if}</footer>
   </div>
   {#if items.length > 1}<button class="arrow previous" aria-label="Previous media" title="Previous" onclick={() => move(-1)}><Icon name="backChevron" size={20} /></button><button class="arrow following" aria-label="Next media" title="Next" onclick={() => move(1)}><Icon name="forwardChevron" size={20} /></button>{/if}
 </dialog>
@@ -179,12 +181,10 @@
   button:disabled { opacity: .45; cursor: default; }
   .stage { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; min-height: 0; overflow: hidden; background: var(--sidebar); }
   .stage.media-gesture { touch-action: none; user-select: none; }
-  img { display: block; object-fit: contain; }
+  img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
   img { transform-origin: center; }
-  /* A drawing has no page of its own: without the scheme the browser paints a white one behind it in a dark theme. It takes no focus, so Escape keeps working. */
-  .visual-stage { width: 100%; height: 100%; overflow: hidden; }
-  .visual-error { padding: 24px; color: var(--muted); font-size: 13px; }
-  .visual-error button { text-decoration: underline; }
+  .error { padding: 24px; color: var(--muted); font-size: 13px; }
+  .error button { text-decoration: underline; }
   footer { display: flex; justify-content: center; align-items: center; min-width: 0; height: 36px; padding: 0 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; white-space: nowrap; }
   .name { overflow: hidden; text-overflow: ellipsis; }
   .count { flex: none; white-space: pre; font-variant-numeric: tabular-nums; }

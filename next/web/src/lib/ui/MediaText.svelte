@@ -20,14 +20,9 @@
   let delimiter = $derived(tableDelimiter(file));
   let table = $derived(rendered && kind === "table" && delimiter && preview ? parseTable(preview.text, delimiter, preview.truncated) : undefined);
   let note = $derived(preview ? previewNote(file, preview, table) : "");
-  let highlighted = $state("");
-  $effect(() => {
-    const text = preview?.text;
-    let active = true;
-    highlighted = "";
-    if (text) void highlight(text, file.name.split(".").at(-1) ?? "").then(html => { if (active) highlighted = DOMPurify.sanitize(html); });
-    return () => { active = false; };
-  });
+  let language = $derived(file.name.split(".").at(-1) ?? "");
+  // This lazy derivation runs only when the source reader is visible.
+  let highlighted = $derived(highlight(preview?.text ?? "", language).then(html => DOMPurify.sanitize(html)));
   let columns = $derived(Array.from({ length: table?.width ?? 0 }, (_, column) => column));
 </script>
 
@@ -51,8 +46,15 @@
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="scroll" tabindex="0" role="region" aria-label={file.name}><div class="page"><Markdown rhythm="thread" text={preview.text} mentions={false} references={false} /></div></div>
     {:else}
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <pre class="scroll" tabindex="0" role="region" aria-label={file.name}>{#if highlighted}{@html highlighted}{:else}{preview.text}{/if}</pre>
+      {#await highlighted}
+        <div class="state">Loading…</div>
+      {:then html}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <pre class="scroll" tabindex="0" role="region" aria-label={file.name}>{@html html}</pre>
+      {:catch}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <pre class="scroll" tabindex="0" role="region" aria-label={file.name}>{preview.text}</pre>
+      {/await}
     {/if}
   </div>
 {/if}

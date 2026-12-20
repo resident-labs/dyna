@@ -5,35 +5,34 @@
   import MediaOffice from "./MediaOffice.svelte";
   import { isOfficeKind, mediaKind, mediaSrc, type MediaItem } from "../media.ts";
   import { sharedFolder, parentPath } from "../shared.ts";
-  let { item, rendered, image, visual, onclose }: { item: MediaItem; rendered: boolean; image?: Snippet; visual?: Snippet; onclose?: () => void } = $props();
+  let { item, rendered, image, onclose }: { item: MediaItem; rendered: boolean; image?: Snippet; onclose?: () => void } = $props();
   const showFolder = sharedFolder();
   let src = $derived(mediaSrc(item)), kind = $derived(mediaKind(item.file));
   let folder = $derived(item.sharedPath !== undefined ? parentPath(item.sharedPath) : undefined);
-  let failed = $state(false), loading = $state(false);
+  let uncheckedShared = $derived(item.sharedPath !== undefined && item.available === undefined);
+  // Only frames hide HTTP failures. Images and videos report their own errors.
+  let probe = $derived(uncheckedShared && rendered && (kind === "html" || kind === "svg" || (kind === "pdf" && navigator.pdfViewerEnabled)));
+  let failed = $state(false), ready = $state<string>();
   $effect(() => {
-    failed = false; loading = false;
-    // Text and office modes already check their fetch response. Frames and download-only cards cannot
-    // report HTTP failures, so check a byte before showing those shared-file modes.
-    if (item.sharedPath === undefined || ["text", "markdown", "table"].includes(kind) || isOfficeKind(kind) || !rendered) return;
+    const url = src;
+    failed = false;
+    ready = undefined;
+    if (!probe) return;
     const controller = new AbortController();
-    loading = true;
-    void fetch(src, { signal: controller.signal, headers: { Range: "bytes=0-0" } }).then(response => {
-      if (!controller.signal.aborted) { failed = !response.ok && response.status !== 416; loading = false; }
+    void fetch(url, { signal: controller.signal, headers: { Range: "bytes=0-0" } }).then(response => {
+      if (!controller.signal.aborted) { failed = !response.ok && response.status !== 416; ready = url; }
       void response.body?.cancel();
-    }, () => { if (!controller.signal.aborted) { failed = true; loading = false; } });
+    }, () => { if (!controller.signal.aborted) { failed = true; ready = url; } });
     return () => controller.abort();
   });
 </script>
-      {#if loading}<div class="error">Loading…</div>
-      {:else if failed}<div class="error">The file did not load. {#if folder !== undefined}<button onclick={() => showFolder(folder!)}>Show in folder</button>{/if}</div>
-      {:else if item.file.visual && rendered}
-        {@render visual?.()}
+      {#if probe && ready !== src}<div class="error">Loading…</div>
+      {:else if failed || item.available === false}<div class="error">The file did not load. {#if folder !== undefined}<button onclick={() => showFolder(folder!)}>Show in folder</button>{/if}</div>
       {:else if kind === "video"}
-        {#key src}<video {src} controls preload="metadata" autoplay></video>{/key}
+        {#key src}<video {src} controls preload="metadata" autoplay onerror={() => failed = true}></video>{/key}
       {:else if kind === "image"}
         {#if image}{@render image()}{:else}<img {src} alt={item.file.name} onerror={() => failed = true} />{/if}
       {:else if (kind === "html" || kind === "svg") && rendered}
-        <!-- As a visual card's frame, on the file route, which serves the file sandboxed. -->
         {#key src}
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <iframe class:drawing={kind === "svg"} tabindex={kind === "svg" ? -1 : undefined} {src} title={item.file.name} sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>

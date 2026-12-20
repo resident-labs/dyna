@@ -164,7 +164,7 @@ for (const extension of ["md", "png", "html", "bin"]) {
  await missing.locator(`a[data-shared-path="design/missing-room-files.${extension}"]`).first().click();
  const dialog = missing.getByRole("dialog", { name: "Media viewer", exact: true });
  await dialog.getByText("The file did not load.", { exact: false }).waitFor();
- await dialog.locator(".state, .error, .visual-error").getByRole("button", { name: "Show in folder", exact: true }).click();
+ await dialog.locator(".state, .error").getByRole("button", { name: "Show in folder", exact: true }).click();
  await dialog.waitFor({ state: "detached" });
  assert.equal(await row(missing, "design").getAttribute("aria-pressed"), "true");
 }
