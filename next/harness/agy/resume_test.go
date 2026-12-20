@@ -16,7 +16,7 @@ import (
 
 // An idle worker begins with private state owned by one generation. The
 // exact mirror, not the latest file in the directory, is what it reopens.
-func savedRuntime(t *testing.T) (Config, sessionMeta, *rig) {
+func savedRuntime(t *testing.T) (Config, SessionMeta, *rig) {
 	t.Helper()
 	h, r, c := open(t, nil, func(c *Config) { c.LegacyBox = false })
 	if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "generation-1"}); err != nil {
@@ -131,6 +131,14 @@ func TestExactResumeHandoffDelivery(t *testing.T) {
 				if err := os.WriteFile(c.Resume, []byte(data), 0600); err != nil {
 					t.Fatal(err)
 				}
+			}
+			mirror, err := os.Open(c.Resume)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mirror.Close()
+			if !meta.CanResume(c.HandoffGen, filepath.Base(c.Resume), mirror) {
+				t.Fatal("refresh would reject a resumable handoff")
 			}
 			h, err := Open(t.Context(), c)
 			if err != nil {
@@ -499,7 +507,7 @@ func TestSilentCheckpointWithoutPromptBaseline(t *testing.T) {
 					t.Fatal(err, h.StateLost())
 				}
 			} else {
-				var meta sessionMeta
+				var meta SessionMeta
 				c, meta, r = savedRuntime(t)
 				meta.Sections = nil // Older metadata had no promptSections.
 				if err := writeMeta(c.SessionDir, meta); err != nil {

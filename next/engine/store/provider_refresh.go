@@ -62,9 +62,12 @@ func (s *Store) BeginProviderRefresh(ctx context.Context, target private.Account
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		query := `SELECT ` + activationColumns + ` FROM provider_activations p WHERE provider=? AND account=?`
 		args := []any{target.Account.Provider, target.Account.ID}
-		if target.Account.Provider == contract.ProviderVibe {
+		switch target.Account.Provider {
+		case contract.ProviderAgy:
+			query += ` AND EXISTS (SELECT 1 FROM agy_accounts WHERE id=p.account)`
+		case contract.ProviderVibe:
 			query += ` AND EXISTS (SELECT 1 FROM vibe_accounts WHERE id=p.account)`
-		} else {
+		default:
 			query += ` AND EXISTS (SELECT 1 FROM accounts a WHERE a.id=p.account AND a.provider=p.provider AND a.proxy_id=?)`
 			args = append(args, target.ProxyID)
 		}
@@ -128,9 +131,9 @@ func (s *Store) BeginProviderRefresh(ctx context.Context, target private.Account
 			if a.Provider == nil || a.Account == nil || a.Generation == nil {
 				return ErrRefreshBusy
 			}
-			// Legacy PiG can use any proxy provider, but never Vibe's isolated
+			// Legacy PiG can use any proxy provider, but never an isolated ACP
 			// runtime. Only trust the harness and model committed at dispatch.
-			if row.Provider == contract.ProviderVibe && binding.Harness == contract.HarnessPig && binding.Model.ID != "" &&
+			if (row.Provider == contract.ProviderVibe || row.Provider == contract.ProviderAgy) && binding.Harness == contract.HarnessPig && binding.Model.ID != "" &&
 				(binding.Model.Provider == contract.ModelProviderAnthropic || binding.Model.Provider == contract.ModelProviderOpenAI) &&
 				*a.Provider == "" && *a.Account == "" && *a.Generation == 0 {
 				continue

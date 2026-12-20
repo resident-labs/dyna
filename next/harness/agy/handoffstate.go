@@ -33,7 +33,7 @@ type handoffOpen struct {
 
 // planOpen decides, from the stored state and the request, how Open starts. delivered says the mirror records the stored
 // generation as taken by agy: a crash between the answer and the session file.
-func planOpen(c Config, meta sessionMeta, delivered bool) handoffOpen {
+func planOpen(c Config, meta SessionMeta, delivered bool) handoffOpen {
 	stored, status, text := meta.Gen, meta.Status, meta.Handoff
 	if status == "" && text != "" {
 		status = handoffPending
@@ -76,7 +76,7 @@ func (h *Harness) writeState() error {
 }
 
 func (h *Harness) writeStateLocked() error {
-	return writeMeta(h.cfg.SessionDir, sessionMeta{
+	return writeMeta(h.cfg.SessionDir, SessionMeta{
 		SessionID: h.sessionID, Mirror: filepath.Base(h.mirrorPath()),
 		Handoff: h.handoff, Gen: h.gen, Status: h.hstatus, Cleared: h.cleared,
 		Sections: h.told.context, Runtime: h.told.runtime, Restore: h.told.restore, LastCheckpoint: h.lastCheckpoint,

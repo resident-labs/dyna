@@ -444,7 +444,10 @@ func TestVibeRefreshAlongsideLocalPiG(t *testing.T) {
 func seedRefreshWorkers(t *testing.T, r *gateRig, source private.Activation) {
 	t.Helper()
 	b := store.ConversationBinding{Harness: contract.HarnessPig, Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "claude-opus"}, Activation: source}
-	if source.Provider == contract.ProviderVibe {
+	if source.Provider == contract.ProviderAgy {
+		b.Harness = contract.HarnessAgy
+		b.Model = contract.ModelChoice{Provider: contract.ModelProviderGoogle, ID: "gemini-3.8-flash"}
+	} else if source.Provider == contract.ProviderVibe {
 		b.Harness = contract.HarnessVibe
 		b.Model = contract.ModelChoice{Provider: contract.ModelProviderMistral, ID: "devstral"}
 	}
@@ -465,13 +468,16 @@ func seedRefreshWorkers(t *testing.T, r *gateRig, source private.Activation) {
 }
 
 func TestRefreshKeepsSessionAndNamedAgent(t *testing.T) {
-	for _, harness := range []contract.Harness{contract.HarnessPig, contract.HarnessVibe} {
+	for _, harness := range []contract.Harness{contract.HarnessPig, contract.HarnessVibe, contract.HarnessAgy} {
 		t.Run(string(harness), func(t *testing.T) {
 			var r *gateRig
 			var f *refreshRuntimes
 			var req contract.AccountsRefreshRequest
 			provider := contract.ProviderAnthropic
-			if harness == contract.HarnessVibe {
+			if harness == contract.HarnessAgy {
+				provider = contract.ProviderAgy
+				r, f, req = agyRefreshRig(t)
+			} else if harness == contract.HarnessVibe {
 				var account contract.AccountID
 				r, account, _ = newVibeGateRig(t)
 				f = &refreshRuntimes{fakeRuntimes: r.runtimes}
@@ -616,35 +622,41 @@ func TestRefreshReportsAlreadyMissingAndHonorsClear(t *testing.T) {
 }
 
 func TestRefreshInterruptedLaunchKeepsExpectedWorkers(t *testing.T) {
-	for _, at := range []string{"before stop a", "after stop a", "before start a", "after start a"} {
-		t.Run(at, func(t *testing.T) {
-			r, f, req := refreshRig(t)
-			old := f.names[contract.ProviderAnthropic]
-			seedRefreshWorkers(t, r, old)
-			f.crashAt = at
-			done := make(chan struct{})
-			go func() { defer close(done); r.actions.AccountsRefresh(r.ctx, owner, req) }()
-			<-done
-			if !f.crashed || len(f.finished) != 0 {
-				t.Fatal("did not protect source")
-			}
-			f.crashAt = ""
-			f.check = func([]private.RefreshWorker) ([]private.RefreshWorker, error) {
-				t.Fatal("reclassified required workers during recovery")
-				return nil, nil
-			}
-			sqlExec(t, r.st, `DELETE FROM agent_conversations`)
-			pending, err := r.actions.RecoverProviderSwitches(r.ctx)
-			if err != nil || !slices.Equal(pending, []private.Activation{old}) || r.actions.recoverLostRuntime(r.ctx, old) {
-				t.Fatal(err, pending)
-			}
-			if (len(f.aborted) == 1) != strings.Contains(at, "start") || !slices.Equal(f.finished, []private.Activation{old}) || len(f.restored) != 1 || f.restored[0].Generation != "session-gen" {
-				t.Fatal(f.aborted, f.finished, f.restored)
-			}
-			if c, err := r.st.SessionConversation(r.ctx, "s1"); err != nil || c.Generation != "session-gen" || c.Activation != f.names[old.Provider] || c.Activation == old {
-				t.Fatal(c, err)
-			}
-		})
+	for _, provider := range []contract.AccountProvider{contract.ProviderAnthropic, contract.ProviderAgy} {
+		setup := refreshRig
+		if provider == contract.ProviderAgy {
+			setup = agyRefreshRig
+		}
+		for _, at := range []string{"before stop", "after stop", "before start", "after start"} {
+			t.Run(string(provider)+"/"+at, func(t *testing.T) {
+				r, f, req := setup(t)
+				old := f.names[provider]
+				seedRefreshWorkers(t, r, old)
+				f.crashAt = at + " " + string(req.Account)
+				done := make(chan struct{})
+				go func() { defer close(done); r.actions.AccountsRefresh(r.ctx, owner, req) }()
+				<-done
+				if !f.crashed || len(f.finished) != 0 {
+					t.Fatal("did not protect source")
+				}
+				f.crashAt = ""
+				f.check = func([]private.RefreshWorker) ([]private.RefreshWorker, error) {
+					t.Fatal("reclassified required workers during recovery")
+					return nil, nil
+				}
+				sqlExec(t, r.st, `DELETE FROM agent_conversations`)
+				pending, err := r.actions.RecoverProviderSwitches(r.ctx)
+				if err != nil || !slices.Equal(pending, []private.Activation{old}) || r.actions.recoverLostRuntime(r.ctx, old) {
+					t.Fatal(err, pending)
+				}
+				if (len(f.aborted) == 1) != strings.Contains(at, "start") || !slices.Equal(f.finished, []private.Activation{old}) || len(f.restored) != 1 || f.restored[0].Generation != "session-gen" {
+					t.Fatal(f.aborted, f.finished, f.restored)
+				}
+				if c, err := r.st.SessionConversation(r.ctx, "s1"); err != nil || c.Generation != "session-gen" || c.Activation != f.names[old.Provider] || c.Activation == old {
+					t.Fatal(c, err)
+				}
+			})
+		}
 	}
 }
 
@@ -744,5 +756,101 @@ func TestRefreshAbandonmentNeverBypassesThePublishedReceipt(t *testing.T) {
 	f.failStart = true
 	if _, problem := r.activate("b"); problem == nil || !slices.Equal(f.finished, []private.Activation{old}) {
 		t.Fatal("did not retire the abandoned source", problem, f.finished)
+	}
+}
+
+func agyRefreshRig(t *testing.T) (*gateRig, *refreshRuntimes, contract.AccountsRefreshRequest) {
+	t.Helper()
+	r, id := newAgyGateRig(t)
+	a := r.actions
+	a.service.runtime.ctx = t.Context()
+	f := &refreshRuntimes{fakeRuntimes: r.runtimes}
+	a.SetProviderRuntimes(f, contract.HarnessAgy)
+	if _, p := r.activate(id); p != nil {
+		t.Fatal(p)
+	}
+	a.credentials = func(context.Context) ([]model.Credential, error) { t.Fatal("looked up agy in proxy"); return nil, nil }
+	f.calls = nil
+	return r, f, contract.AccountsRefreshRequest{Account: id, Generation: f.names[contract.ProviderAgy].Generation, Confirm: true}
+}
+
+func TestRefreshAgyRequiresExclusiveSignIn(t *testing.T) {
+	for _, recreate := range []bool{false, true} {
+		r, f, confirm := agyRefreshRig(t)
+		a := r.actions
+		confirm.Recreate = recreate
+		preview := contract.AccountsRefreshRequest{Account: confirm.Account, Recreate: recreate}
+		if out, p := a.AccountsRefresh(r.ctx, owner, preview); p != nil || out.Generation != confirm.Generation || out.Account != confirm.Account {
+			t.Fatal(out, p)
+		}
+		end, ok := a.service.AgyExclusive()
+		if !ok {
+			t.Fatal("preview retained lock")
+		}
+		for _, req := range []contract.AccountsRefreshRequest{preview, confirm} {
+			if _, p := a.AccountsRefresh(r.ctx, owner, req); p == nil || p.Code != contract.ErrConflict || !strings.Contains(p.Message, errAgyBusy.Error()) {
+				t.Fatal(p)
+			}
+		}
+		end()
+		token := a.service.layout.HostAgyToken(string(confirm.Account))
+		if err := os.Remove(token); err != nil {
+			t.Fatal(err)
+		}
+		if _, p := a.AccountsRefresh(r.ctx, owner, confirm); p == nil || p.Code != contract.ErrConflict || len(f.calls) != 0 {
+			t.Fatal(p, f.calls)
+		}
+		writeFile(t, token, "fixture")
+		f.probe = func(call string) {
+			if release, ok := a.service.AgyExclusive(); ok {
+				release()
+				t.Errorf("not exclusive during %s", call)
+			}
+		}
+		if out, p := a.AccountsRefresh(r.ctx, owner, confirm); p != nil || out.Generation <= confirm.Generation || len(f.calls) != 2 {
+			t.Fatal(out, p, f.calls)
+		}
+	}
+}
+
+func TestRefreshAgyExplicitRecreateAbandonsHeldTransfer(t *testing.T) {
+	r, f, req := agyRefreshRig(t)
+	old := f.names[contract.ProviderAgy]
+	seedRefreshWorkers(t, r, old)
+	f.refuseStart = true
+	if _, p := r.actions.AccountsRefresh(r.ctx, owner, req); p == nil {
+		t.Fatal("unsafe transfer succeeded")
+	}
+	f.refuseStart = false
+	if _, p := r.actions.AccountsRefresh(r.ctx, owner, req); p == nil || p.Code != contract.ErrConflict || len(f.finished) != 0 {
+		t.Fatal(p, f.finished)
+	}
+	req.Recreate = true
+	if out, p := r.actions.AccountsRefresh(r.ctx, owner, req); p != nil || out.Generation <= old.Generation || len(f.restored) != 0 || !slices.Equal(f.finished, []private.Activation{old}) {
+		t.Fatal(out, p, f.finished)
+	}
+}
+
+func TestRefreshCustomPiG(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	const custom contract.AccountProvider = "custom-example"
+	sqlExec(t, r.st, `UPDATE accounts SET provider=? WHERE id='z'`, custom)
+	a := r.actions
+	a.service.runtime.ctx = t.Context()
+	f := &refreshRuntimes{fakeRuntimes: r.runtimes}
+	a.SetProviderRuntimes(f, contract.HarnessPig)
+	if _, p := r.activate("z"); p != nil {
+		t.Fatal(p)
+	}
+	for _, recreate := range []bool{false, true} {
+		req := contract.AccountsRefreshRequest{Account: "z", Recreate: recreate}
+		out, p := a.AccountsRefresh(r.ctx, owner, req)
+		if p != nil || out.Generation != f.names[custom].Generation {
+			t.Fatal(out, p)
+		}
+		req.Generation, req.Confirm = out.Generation, true
+		if next, p := a.AccountsRefresh(r.ctx, owner, req); p != nil || next.Generation <= out.Generation || next.Generation != f.names[custom].Generation {
+			t.Fatal(next, p)
+		}
 	}
 }
