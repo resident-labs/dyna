@@ -219,10 +219,42 @@ func TestRecoveryFindsTheTurnByItsFirstInput(t *testing.T) {
 	}
 }
 
-// A steer and a follow-up are recorded with their deliveries too.
-func TestSteerAndFollowUpRecordTheirDeliveries(t *testing.T) {
+func TestClosingAnswerLeavesQueuedInputsForTheNextTurn(t *testing.T) {
+	inputs := []contract.TurnInput{{Delivery: 3, Text: "late steer"}, {Delivery: 4, Text: "late follow"}}
+	model := pigtest.NewModel([]pigtest.Block{{Text: "first answer"}}, []pigtest.Block{{Text: "second answer"}})
+	var h *Harness
+	model.BeforeResponse = func(n int) {
+		if n == 1 {
+			if err := errors.Join(h.Steer(t.Context(), inputs[0]), h.FollowUp(t.Context(), inputs[1])); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	h = open(t, model)
+	if got := start(t, h, "first", "batched"); got.Final != "first answer" || len(model.Requests()) != 1 {
+		t.Fatalf("first turn: %+v, requests: %d", got, len(model.Requests()))
+	}
+	for id, want := range map[contract.DeliverySeq]bool{1: true, 2: true, 3: false, 4: false} {
+		if got, err := h.Delivered(t.Context(), id); err != nil || got != want {
+			t.Errorf("delivery %d: %v %v", id, got, err)
+		}
+	}
+	got, err := h.Start(t.Context(), "turn_b", inputs, func() {})
+	if err != nil || got.Final != "second answer" || len(model.Requests()) != 2 {
+		t.Fatalf("next turn: %+v, requests: %d, err: %v", got, len(model.Requests()), err)
+	}
+	body, _ := json.Marshal(model.Requests()[1].Messages)
+	for _, input := range inputs {
+		if strings.Count(string(body), input.Text) != 1 {
+			t.Errorf("want %q exactly once in %s", input.Text, body)
+		}
+	}
+}
+
+func TestWorkflowSteerAndFollowUpRecordTheirDeliveries(t *testing.T) {
 	model := pigtest.NewModel([]pigtest.Block{{Tool: "queue", Input: `{}`}}, []pigtest.Block{{Text: "steered"}}, []pigtest.Block{{Text: "followed"}})
 	c := config(t, model, "")
+	c.Workflow = true
 	var h *Harness
 	c.Extensions = []extension.InlineExtension{extension.NamedInlineExtension{Name: "test-queue", Factory: func(api extension.API) error {
 		api.RegisterTool(extension.ToolDefinition{
@@ -292,24 +324,46 @@ func TestASteerTheTurnDidNotReadIsNotKept(t *testing.T) {
 	}
 }
 
-// An input the session queued after the run's last look at its queue, but before the run returned, reaches no request.
-// The run's end drops it, so it is not recorded and the next turn does not read it late.
-func TestAnInputQueuedAsTheRunEndsLeavesWithIt(t *testing.T) {
-	model := pigtest.NewModel([]pigtest.Block{{Text: "first"}}, []pigtest.Block{{Text: "second"}})
-	h := open(t, model)
-	_, err := h.run(context.Background(), "turn_a", func(ctx context.Context) error {
-		err := h.session.Prompt(ctx, "go", nil)
-		return errors.Join(err, h.Steer(ctx, contract.TurnInput{Delivery: 8, Text: "late steer"}))
-	})
-	if err != nil {
-		t.Fatal(err)
+// Hold a steer between PiG's queue update and its actual enqueue. The closing listener
+// must not block on that steer, but PiG must not poll the queues before it is cleared.
+func TestClosingAnswerRacesWithSteer(t *testing.T) {
+	model := pigtest.NewModel([]pigtest.Block{{Text: "answer"}})
+	queued, release := make(chan struct{}), make(chan struct{})
+	sent := make(chan error, 1)
+	var h *Harness
+	model.BeforeResponse = func(n int) {
+		if n == 1 {
+			go func() { sent <- h.Steer(t.Context(), contract.TurnInput{Delivery: 2, Text: "racing"}) }()
+			<-queued
+		}
 	}
-	if done, err := h.Delivered(context.Background(), 8); err != nil || done {
-		t.Fatalf("the late steer is recorded: %v %v", done, err)
-	}
-	start(t, h, "next")
-	if body, _ := json.Marshal(model.Requests()[1].Messages); strings.Contains(string(body), "late steer") {
-		t.Fatalf("the next turn read the late steer from the queue")
+	h = open(t, model)
+	defer h.session.Subscribe(func(event agent.AgentEvent) {
+		switch e := event.(type) {
+		case agent.QueueUpdateEvent:
+			if len(e.Steering) == 1 && e.Steering[0] == "racing" {
+				close(queued)
+				<-release
+			}
+		case agent.MessageEndEvent:
+			if e.Message.Assistant == nil || len(model.Requests()) != 1 {
+				return
+			}
+			close(release)
+			if err := <-sent; err != nil {
+				t.Error(err)
+			}
+			late := contract.TurnInput{Delivery: 3, Text: "too late"}
+			if err := h.Steer(t.Context(), late); !errors.Is(err, harness.ErrNoTurn) {
+				t.Errorf("steer at message end: %v", err)
+			}
+			if err := h.FollowUp(t.Context(), late); !errors.Is(err, harness.ErrNoTurn) {
+				t.Errorf("follow-up at message end: %v", err)
+			}
+		}
+	})()
+	if got := start(t, h, "go"); got.Final != "answer" || len(model.Requests()) != 1 {
+		t.Fatalf("turn: %+v, requests: %d", got, len(model.Requests()))
 	}
 }
 

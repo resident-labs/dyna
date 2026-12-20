@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/MichaelKinsy/PiG/agent"
-	"github.com/MichaelKinsy/PiG/ai"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -140,7 +139,7 @@ func (h *Harness) Recover(id contract.TurnID, inputs []contract.TurnInput) (cont
 func recoverTurn(r io.Reader, id contract.TurnID, first contract.DeliverySeq) (contract.TurnEnded, bool, error) {
 	t := newTurn(id, func(contract.TurnID, contract.ActivityKind, string) {})
 	want := strconv.FormatInt(int64(first), 10)
-	found, answered := false, false
+	found := false
 	err := lines(r, func(entry recorded) {
 		if delivery, ok := entry.delivery(); ok && delivery == want {
 			found = true
@@ -150,16 +149,7 @@ func recoverTurn(r io.Reader, id contract.TurnID, first contract.DeliverySeq) (c
 			return
 		}
 		t.message(m)
-		answered = false
-		if m.Assistant != nil && m.Assistant.StopReason == ai.StopReasonStop {
-			answered = true
-			for _, block := range m.Assistant.Content {
-				if _, ok := block.(ai.ToolCall); ok {
-					answered = false
-				}
-			}
-		}
 	})
 	ended := t.batch.apply(&t.result)
-	return t.result, answered || ended, err
+	return t.result, t.answered || ended, err
 }

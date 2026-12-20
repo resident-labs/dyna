@@ -26,6 +26,7 @@ type turn struct {
 	result         contract.TurnEnded
 	batch          endBatch
 	reply          replyText
+	answered       bool // the latest message is a tool-free stop
 	finishPrompt   context.CancelFunc
 	collectClosing bool // schema workers only
 }
@@ -66,6 +67,7 @@ func (t *turn) event(e agent.AgentEvent) {
 }
 
 func (t *turn) message(m agent.AgentMessage) {
+	t.answered = false
 	switch {
 	case m.User != nil:
 		t.batch = endBatch{}
@@ -80,7 +82,8 @@ func (t *turn) message(m agent.AgentMessage) {
 		if current != "" {
 			t.result.LastText = current
 		}
-		if t.collectClosing && closing && a.StopReason == ai.StopReasonStop {
+		t.answered = closing && a.StopReason == ai.StopReasonStop
+		if t.collectClosing && t.answered {
 			t.result.ClosingTexts = append(t.result.ClosingTexts, current)
 		}
 		t.result.Usage.Model = a.ModelID
@@ -151,8 +154,7 @@ func (b *endBatch) apply(result *contract.TurnEnded) bool {
 	return true
 }
 
-// replyText builds a turn's final text. A steer is read as soon as the agent stops, inside the same turn, so the next
-// message must not replace what already answered an earlier input.
+// replyText preserves earlier answers in workflow turns and session files that already read a steer after a stop.
 type replyText struct {
 	kept, closing string
 }

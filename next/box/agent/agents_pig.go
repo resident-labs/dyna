@@ -69,6 +69,7 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 type sendAgentPost func(context.Context, string, string, []string) error
 
 func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, github *http.Client, schema *jsonschema.Schema, toolCall func(), post sendAgentPost) (agentSession, error) {
+	c.Workflow = true
 	if read := githubRead(github, turn); read != nil {
 		c.Extensions = append(c.Extensions, extension.NamedInlineExtension{Name: read.Name, Factory: func(api extension.API) error {
 			api.RegisterTool(*read)
