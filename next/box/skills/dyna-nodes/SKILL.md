@@ -10,7 +10,7 @@ Boxes and CI runners run on SSH hosts. Add hosts manually or via a node pool scr
 
 ## Pool waiting states
 
-Check `boxReason` in `dyna session list --json` (`cpu`, `memory`, `disk`, `gpu`, `no-gpu` indicate exhausted capacity):
+Check `boxReason` in `dyna session list ROOM --json` (omit `ROOM` only inside a box). `cpu`, `memory`, `disk`, `gpu` and `no-gpu` indicate exhausted capacity:
 - `pool-node`: pool is creating a node (up to 15m) or at `--max`. Check `dyna pool list` and close idle sessions or ask the owner to raise `--max`.
 - `pool-failed`: creation failed (retries after 1m, doubling to 1h). Check `dyna pool list` and the engine journal (`pool NAME:` lines).
 

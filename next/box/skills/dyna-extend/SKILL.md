@@ -46,11 +46,11 @@ Save with `dyna skill save PATH` where `PATH` is a folder, a single `SKILL.md`, 
 
 Re-saving or re-adding an existing name overwrites it in place with no version history (re-enables disabled items, keeps `--root-only`). Keep a copy of the skill folder, MCP definition or hosts from `list` before modifying.
 
-These owner-CLI commands run on the engine host (`dyna-admin`, omit `--room ROOM` for global items, `KIND` is `skill`, `package` or `mcp`):
+These owner-CLI commands run on the engine host (`dyna-admin`, `KIND` is `skill`, `package` or `mcp`):
 
-- Set or clear a skill's run-on hosts: `dyna skill set NAME [--host HOST]... [--room ROOM]` (no `--host` clears)
-- Copy a skill folder from a host: `dyna skill save HOST:PATH [--room ROOM]`
-- Disable/enable or toggle root-only: `dyna addon set KIND NAME [--room ROOM] --enabled on|off --root-only on|off`
+- Set or clear a skill's run-on hosts (omit `--room ROOM` for global): `dyna skill set NAME [--host HOST]... [--room ROOM]` (no `--host` clears)
+- Copy a skill folder from a host: `dyna skill save HOST:PATH (--room ROOM | --global)`
+- Disable/enable or toggle root-only (omit `--room ROOM` for global): `dyna addon set KIND NAME [--room ROOM] --enabled on|off --root-only on|off`
 
 ## Pi package holds
 

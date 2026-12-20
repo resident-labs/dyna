@@ -9,9 +9,7 @@ Boxes run as `node` (uid 1000) with no root or `sudo`, so `apt-get install` and 
 
 ## One-off tool for this task
 
-Install under `$HOME` (`/box/home`): unpack a release tarball onto `PATH`, or fetch `.deb`s with `apt-get -o Dir::State::Lists=$HOME/apt/lists -o Dir::Cache=$HOME/apt/cache download PKG` (use `apt-cache` with the same `-o` flags for dependencies) and unpack via `dpkg -x *.deb ~/pkgs` (`PATH=~/pkgs/usr/bin:$PATH`, `LD_LIBRARY_PATH=~/pkgs/usr/lib/$(uname -m)-linux-gnu`).
-
-Files under `/box` survive `dyna session refresh` and image updates, but are lost on `dyna session restart` and are private to your box. When the room will reuse the tool, update the room image.
+Install under `$HOME` (`/box/home`) via a release tarball or extracted `.deb`s under `~/pkgs`. Files under `/box` survive `dyna session refresh` and image updates, but are lost on `dyna session restart` and stay private to your box. When the room will reuse the tool, update the room image.
 
 ## Room box image
 
@@ -29,13 +27,13 @@ Ask your parent first because the whole room gets the change (root decides itsel
    - Base already includes git, Node, Python 3, `build-essential`, `sccache`, `rg`, `fd`, `jq`, `sqlite3`, `shellcheck`, `rsync`, `wget`, `zip`, `zstd`, `tree`, `lsof`, `dig` and `nc`.
    - Install outside `/box` because the box volume mounts over `/box`. For Rust, run `rustup-init -y --no-modify-path` with `CARGO_HOME=/usr/local/cargo`, set `ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH`, and `chown -R node:node` both (boxes bind `CARGO_HOME` to the host cache).
    - Limits: name uses `[a-z0-9_.-]`, symlinks are dropped, folder packs to <=3 MiB, room caps at 16 images / 128 MiB. Optional folder files: `box-needs` (`nested-containers` or `kvm` — placement does not filter for these devices, so restrict room hosts first via `dyna-admin`) and `size` (default box size).
-3. **Save, test and roll out**: `dyna image save NAME ./dir`. Push your branch first, then test on a small child or `dyna session refresh` (first build per host takes minutes, and a broken image fails box start and requires parent `dyna session restart`, which discards the volume). Root rolls out to the room with `dyna session refresh --room ROOM`. Undo by re-saving the old folder and refreshing.
+3. **Save, test and roll out**: `dyna image save NAME ./dir`. Push your branch first, then test on a small child or `dyna session refresh SESSION` (first build per host takes minutes, and a broken image fails box start and requires parent `dyna session restart`, which discards the volume). Root rolls out to the room with `dyna session refresh --room ROOM`. Undo by re-saving the old folder and refreshing.
 
 **Keep one box image per room.** With 2 or more box images, any box without a compose `build` (including root, which never uses compose) fails with "the room has several images, so a compose file must choose one". Put an empty `service-only` file in service-only image folders so they don't count here. `dyna image remove NAME` on the last box image returns to base. CI runner images (`ci-runner`) are in `dyna-ci`.
 
 ## Box sizes and GPUs
 
-Pass `--size SIZE` and `--gpu GIB` to `dyna session start`. `dyna session set-size SESSION SIZE` shrinks a live box, while growing requires a new session. Without `--size`, root's child gets `small` and other children get `agent` (unless the image has a `size` file).
+Pass `--size SIZE` and `--gpu GIB` to `dyna session start`. `dyna session set-size SESSION SIZE` shrinks a box (admission counts it at once, and container CPU/memory limits take effect at the box's next start), while growing requires a new session. Without `--size`, root's child gets `small` and other children get `agent` (unless the image has a `size` file).
 
 | Size | CPUs | Mem reserved | Mem limit | Disk request |
 |---|---:|---:|---:|---:|
