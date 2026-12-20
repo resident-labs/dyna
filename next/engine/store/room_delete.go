@@ -168,7 +168,6 @@ var deleteRoom = []string{
 	`DELETE FROM events WHERE room=?1`,
 	`DROP INDEX room_delete_file_seq`,
 	`DROP INDEX room_delete_delivery_seq`,
-	`DELETE FROM visuals WHERE room=?1`,
 	`DELETE FROM agent_grants WHERE agent IN (SELECT id FROM agents WHERE session IN (SELECT id FROM sessions WHERE room=?1))`,
 	`DELETE FROM agents WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM deferred_model_turns WHERE turn IN (SELECT t.id FROM turns t JOIN sessions s ON t.session=s.id WHERE s.room=?1)`,

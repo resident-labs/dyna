@@ -54,7 +54,7 @@ func (t Tree) reply(in DeliveryInput, r Recipient) contract.ReplyChannel {
 	reply.Target = in.Event.From
 	reply.Home = in.Home
 	switch {
-	case in.Surface == contract.SurfaceDM || in.Surface == contract.SurfaceCard || in.Event.From.Kind == contract.PrincipalOwner:
+	case in.Surface == contract.SurfaceDM || in.Event.From.Kind == contract.PrincipalOwner:
 		reply.Kind = contract.ReplyFinal
 		reply.ReplyTo = in.ReplyTo
 		if in.Surface == contract.SurfaceFeed && reply.ReplyTo == "" {

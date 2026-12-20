@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -74,7 +73,11 @@ func (s *Service) Files(caller contract.Principal, room contract.RoomID) http.Ha
 				http.Error(w, "invalid file", http.StatusBadRequest)
 				return
 			}
-			sum, n, err := s.saveFile(r.Context(), target, r.Body, 25<<20)
+			limit := int64(25 << 20)
+			if media == "text/html" {
+				limit = 36 << 20
+			}
+			sum, n, err := s.saveFile(r.Context(), target, r.Body, limit)
 			switch {
 			case errors.Is(err, errFileTooLarge):
 				http.Error(w, "too large", http.StatusRequestEntityTooLarge)
@@ -98,54 +101,9 @@ func (s *Service) Files(caller contract.Principal, room contract.RoomID) http.Ha
 			return
 		}
 		hash := strings.TrimPrefix(r.URL.Path, "/v1/files/")
-		if strings.HasPrefix(hash, "visual/") {
-			id := strings.TrimPrefix(hash, "visual/")
-			seq, err := s.store.VisualPostSeq(r.Context(), contract.EventID(id), room, caller.Kind == contract.PrincipalOwner)
-			if err != nil {
-				http.NotFound(w, r)
-				return
-			}
-			event, err := s.store.Event(r.Context(), seq)
-			if err != nil {
-				http.NotFound(w, r)
-				return
-			}
-			post := event.Body.(contract.PostCreated)
-			for _, file := range post.Attachments {
-				if file.Visual == nil {
-					continue
-				}
-				f, err := os.Open(s.layout.File(event.Room, file.SHA256))
-				if err != nil {
-					http.NotFound(w, r)
-					return
-				}
-				defer f.Close()
-				doc, err := io.ReadAll(f)
-				if err != nil {
-					http.Error(w, "unavailable", 500)
-					return
-				}
-				info, err := f.Stat()
-				if err != nil {
-					http.NotFound(w, r)
-					return
-				}
-				w.Header().Set("Content-Security-Policy", visual.CSP(file.Visual.AllowNet)+"; frame-ancestors 'self'")
-				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Set("Referrer-Policy", "no-referrer")
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				mode := visual.Default
-				switch r.URL.Query().Get("theme") {
-				case "light":
-					mode = visual.Light
-				case "dark":
-					mode = visual.Dark
-				}
-				http.ServeContent(w, r, file.Name, info.ModTime(), bytes.NewReader(visual.ColorScheme(doc, mode)))
-				return
-			}
-			http.NotFound(w, r)
+		preview := r.URL.Query().Get("visual") == "1"
+		if hash == "inline" && preview {
+			serveVisual(w, []byte(visual.InlineShell))
 			return
 		}
 		if hash == "transcript" {
@@ -173,16 +131,25 @@ func (s *Service) Files(caller contract.Principal, room contract.RoomID) http.Ha
 			http.Error(w, "unavailable", 500)
 			return
 		}
-		w.Header().Set("Content-Type", media)
-		if media == "text/html" {
-			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:")
-		}
 		f, err := os.Open(s.layout.File(home, hash))
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
 		defer f.Close()
+		w.Header().Set("Content-Type", media)
+		if media == "text/html" {
+			if preview {
+				doc, err := io.ReadAll(f)
+				if err != nil {
+					http.Error(w, "unavailable", 500)
+					return
+				}
+				serveVisual(w, visual.PrepareHTML(doc))
+				return
+			}
+			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:")
+		}
 		info, err := f.Stat()
 		if err != nil {
 			http.Error(w, "unavailable", 500)
@@ -190,4 +157,12 @@ func (s *Service) Files(caller contract.Principal, room contract.RoomID) http.Ha
 		}
 		http.ServeContent(w, r, hash, info.ModTime(), f)
 	})
+}
+
+func serveVisual(w http.ResponseWriter, doc []byte) {
+	w.Header().Set("Content-Security-Policy", visual.CSP)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(doc)
 }

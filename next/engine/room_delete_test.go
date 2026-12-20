@@ -320,11 +320,6 @@ func (r *deleteRig) fillRoom(t *testing.T, ctx context.Context, room contract.Ro
 	if _, e := r.s.Post(ctx, deleteOwner, contract.PostRequest{Room: room, Text: "findme", Attachments: []contract.Attachment{file}}); e != nil {
 		t.Fatal(e)
 	}
-	visual := r.upload(t, room, "<title>Card</title>")
-	visual.Media, visual.Visual = "text/html", &contract.VisualCard{Height: 120}
-	if _, e := r.s.Post(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: worker}, contract.PostRequest{Room: room, Text: "card", Attachments: []contract.Attachment{visual}}); e != nil {
-		t.Fatal(e)
-	}
 	if _, e := r.s.Post(ctx, deleteOwner, contract.PostRequest{Room: other, Text: "to the room", Mentions: []string{"@room:worker"}}); e != nil {
 		t.Fatal(e)
 	}

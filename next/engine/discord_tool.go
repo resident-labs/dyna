@@ -322,7 +322,7 @@ func (s *Service) DiscordSend(ctx context.Context, caller contract.Principal, re
 			if !validHash(attachment.SHA256) {
 				return contract.DiscordSendResponse{}, invalid("invalid attachment")
 			}
-			info, problem := s.postFile(ctx, caller, session.Room, attachment.SHA256, "attachment not found")
+			info, problem := s.postFile(ctx, caller, session.Room, attachment.SHA256)
 			if problem != nil {
 				return contract.DiscordSendResponse{}, problem
 			}

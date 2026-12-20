@@ -335,7 +335,7 @@ func (s *Service) AgentPost(ctx context.Context, caller contract.Principal, req 
 		return contract.AgentPostResponse{}, invalid("a post can carry at most 16 attachments")
 	}
 	for _, file := range req.Attachments {
-		if _, problem := s.postFile(ctx, caller, session.Room, file.SHA256, "attachment not found"); problem != nil {
+		if _, problem := s.postFile(ctx, caller, session.Room, file.SHA256); problem != nil {
 			return contract.AgentPostResponse{}, problem
 		}
 	}

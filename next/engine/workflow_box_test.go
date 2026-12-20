@@ -107,7 +107,7 @@ func (m *crewUpstream) lastBody(task string) (string, string) {
 	return m.bodies[task][0], m.bodies[task][1]
 }
 
-// realCrew runs the add-on and visual tests against real Podman, the real box agent, the real routes and the real Pi the image ships,
+// realCrew runs the add-on tests against real Podman, the real box agent, the real routes and the real Pi the image ships,
 // with a model upstream that follows a script. Its repository, when it has one, is a bare one served by git itself, behind the
 // engine's real git route.
 //
