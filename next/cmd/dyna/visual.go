@@ -2,27 +2,23 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
 	"github.com/resident-labs/dyna/box/visual"
-	"github.com/resident-labs/dyna/contract"
 	"github.com/spf13/cobra"
 )
 
 func visualCommand() *cobra.Command {
-	var allowNet bool
+	var width int
+	var theme string
 	cmd := &cobra.Command{Use: "visual"}
-	check := &cobra.Command{Use: "check FILE", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		data, err := visual.ReadFile(args[0])
+	preview := &cobra.Command{Use: "preview FILE", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		doc, err := visual.ReadHTML(args[0])
 		if err != nil {
 			return err
 		}
-		if _, _, err = visual.Meta(args[0], data); err != nil {
-			return err
-		}
-		result, err := visual.Inspect(cmd.Context(), data, visual.CSP(allowNet), allowNet)
+		result, err := visual.Preview(cmd.Context(), doc, width, theme)
 		if err != nil {
 			return err
 		}
@@ -30,35 +26,19 @@ func visualCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		write := func(name string, data []byte) error {
-			path := filepath.Join(dir, name)
-			if err := os.WriteFile(path, data, 0600); err != nil {
-				return err
-			}
-			_, err := fmt.Fprintln(cmd.OutOrStdout(), path)
+		path := filepath.Join(dir, "preview.png")
+		if err = os.WriteFile(path, result.PNG, 0600); err != nil {
 			return err
 		}
-		printVisualChecks(cmd.OutOrStdout(), result.Checks)
-		if err := write("banner.webp", result.Banner); err != nil {
-			return err
-		}
-		if err := write("thumbnail.webp", result.Thumb); err != nil {
-			return err
-		}
-		for _, shot := range result.Widths {
-			if err := write(fmt.Sprintf("%d.webp", shot.Width), shot.Image); err != nil {
-				return err
-			}
+		out := cmd.OutOrStdout()
+		fmt.Fprintf(out, "%s\ncontentHeight: %d\n", path, result.ContentHeight)
+		for _, line := range result.Console {
+			fmt.Fprintln(out, line)
 		}
 		return nil
 	}}
-	check.Flags().BoolVar(&allowNet, "allow-net", false, "Allow HTTPS resources")
-	cmd.AddCommand(check)
+	preview.Flags().IntVar(&width, "width", 800, "Viewport width in pixels")
+	preview.Flags().StringVar(&theme, "theme", "dark", "Color scheme (dark or light)")
+	cmd.AddCommand(preview)
 	return cmd
-}
-
-func printVisualChecks(w io.Writer, checks []contract.VisualCheck) {
-	for _, check := range checks {
-		fmt.Fprintf(w, "%s: %s %s\n", check.Name, check.Status, check.Detail)
-	}
 }

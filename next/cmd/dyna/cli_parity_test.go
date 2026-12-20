@@ -159,14 +159,14 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 	if boxPRTrack := helpOf(scopeBox, "pr", "track"); strings.Contains(boxPRTrack, "--session") || strings.Contains(boxPRTrack, "--room") {
 		t.Fatalf("box pr track help should hide owner-only flags:\n%s", boxPRTrack)
 	}
-	if boxPost := helpOf(scopeBox, "post"); strings.Contains(boxPost, "(paths)") || strings.Contains(boxPost, "visualUpdate") || strings.Contains(boxPost, "--visual-reply") || !strings.Contains(boxPost, "--end-turn") {
-		t.Fatalf("box post help should use CLI flags and hide owner-only --visual-reply:\n%s", boxPost)
+	if boxPost := helpOf(scopeBox, "post"); strings.Contains(boxPost, "(paths)") || !strings.Contains(boxPost, "--file") || !strings.Contains(boxPost, "--html") || !strings.Contains(boxPost, "--end-turn") {
+		t.Fatalf("box post help should use CLI flags:\n%s", boxPost)
 	}
 	if boxGrant := helpOf(scopeBox, "hostexec", "grant"); !strings.Contains(boxGrant, "--to") || strings.Contains(boxGrant, "--room") || strings.Contains(boxGrant, "owner only") {
 		t.Fatalf("box hostexec grant help should keep --to (not owner-only) and hide --room:\n%s", boxGrant)
 	}
-	if agentPost := helpOf(scopeAgent, "post"); strings.Contains(agentPost, "--end-turn") || strings.Contains(agentPost, "--client-id") || strings.Contains(agentPost, "--mention") || strings.Contains(agentPost, "--home") || strings.Contains(agentPost, "--visual-reply") || strings.Contains(agentPost, "visual card") || !strings.Contains(agentPost, "--attach") {
-		t.Fatalf("workflow agent post help should hide end-turn, client-id, routing flags and visual cards:\n%s", agentPost)
+	if agentPost := helpOf(scopeAgent, "post"); strings.Contains(agentPost, "--end-turn") || strings.Contains(agentPost, "--client-id") || strings.Contains(agentPost, "--mention") || strings.Contains(agentPost, "--home") || !strings.Contains(agentPost, "--attach") {
+		t.Fatalf("workflow agent post help should hide end-turn, client-id, routing flags:\n%s", agentPost)
 	}
 
 	agentTop := helpOf(scopeAgent)
@@ -344,11 +344,11 @@ func TestHiddenWebSearchCLICompatibilityStillWorks(t *testing.T) {
 
 func TestPostParityFlagsStdinAndJSON(t *testing.T) {
 	p := &parityClient{postResp: contract.PostResponse{Event: "ev_42", Seq: 9, EndedTurn: "turn_1"}}
-	out, err := execParityCLI(p, "from stdin\n", "post", "-", "--end-turn", "--reply-to", "ev_1", "--home", "dm", "--visual-reply", "ev_v", "--client-id", "cid_1", "--mention", "alice", "--json")
+	out, err := execParityCLI(p, "from stdin\n", "post", "-", "--end-turn", "--reply-to", "ev_1", "--home", "dm", "--client-id", "cid_1", "--mention", "alice", "--json")
 	if err != nil {
 		t.Fatalf("post: %v (%s)", err, out)
 	}
-	if p.post.Text != "from stdin" || !p.post.EndTurn || p.post.ReplyTo != "ev_1" || p.post.Home != (contract.Conversation{Kind: contract.ConversationDM}) || p.post.VisualReply != "ev_v" || p.post.ClientID != "cid_1" || !reflect.DeepEqual(p.post.Mentions, []string{"alice"}) {
+	if p.post.Text != "from stdin" || !p.post.EndTurn || p.post.ReplyTo != "ev_1" || p.post.Home != (contract.Conversation{Kind: contract.ConversationDM}) || p.post.ClientID != "cid_1" || !reflect.DeepEqual(p.post.Mentions, []string{"alice"}) {
 		t.Fatalf("unexpected post request: %+v", p.post)
 	}
 	var got contract.PostResponse

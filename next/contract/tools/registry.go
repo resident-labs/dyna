@@ -28,7 +28,7 @@ type BoxHandler uint8
 
 const (
 	NoBoxHandler BoxHandler = iota
-	VisualCheck
+	VisualPreview
 	ComputerOpen
 	ComputerClick
 	ComputerType
@@ -76,19 +76,16 @@ type MethodEntry struct {
 
 // PostInput is what a caller names. A desc tag on a request field becomes that field's description in the tool schema.
 type PostInput struct {
-	Room         contract.RoomID       `json:"room" desc:"Room name or ID; defaults to yours. Only root can post plain text to another room's root in its feed."`
-	Text         string                `json:"text"`
-	Mentions     []string              `json:"mentions,omitempty" desc:"Sessions to address, by name or ID, or the words parent, children and siblings. You may address your parent, your siblings (your parent's other children) and everyone below them, and your own children and everyone below them; root may address any session in its room, and a workflow only its parent. The engine refuses anyone else, such as your grandparent: post to your parent to pass it on. Only root posts to another room, and only to that room's root. Omit to post to the owner."`
-	Home         contract.Conversation `json:"home,omitempty" desc:"A session may name only its own DM ({kind: dm}). Default: feed with mentions; otherwise this turn's owner conversation, then the last one, then the feed."`
-	ReplyTo      contract.EventID      `json:"replyTo,omitempty"`
-	ClientID     string                `json:"clientId,omitempty"`
-	VisualUpdate contract.EventID      `json:"visualUpdate,omitempty"`
-	VisualReply  contract.EventID      `json:"visualReply,omitempty"`
-	Forward      contract.EventID      `json:"forward,omitempty" desc:"Forward a feed post or your room's DM by ID, with optional text. Cross-room forwards omit files."`
-	Paths        []string              `json:"paths,omitempty" desc:"Individual files to attach. Put folders and patterns in the message text instead."`
-	HTML         string                `json:"html,omitempty"`
-	AllowNet     bool                  `json:"allowNet,omitempty"`
-	EndTurn      bool                  `json:"endTurn,omitempty" desc:"End the turn on this post; unavailable for cross-room posts."` // read by the box's Pi extension, which alone can end a turn
+	Room     contract.RoomID       `json:"room" desc:"Room name or ID; defaults to yours. Only root can post plain text to another room's root in its feed."`
+	Text     string                `json:"text,omitempty"`
+	Mentions []string              `json:"mentions,omitempty" desc:"Sessions to address, by name or ID, or the words parent, children and siblings. You may address your parent, your siblings (your parent's other children) and everyone below them, and your own children and everyone below them; root may address any session in its room, and a workflow only its parent. The engine refuses anyone else, such as your grandparent: post to your parent to pass it on. Only root posts to another room, and only to that room's root. Omit to post to the owner."`
+	Home     contract.Conversation `json:"home,omitempty" desc:"A session may name only its own DM ({kind: dm}). Default: feed with mentions; otherwise this turn's owner conversation, then the last one, then the feed."`
+	ReplyTo  contract.EventID      `json:"replyTo,omitempty"`
+	ClientID string                `json:"clientId,omitempty"`
+	Forward  contract.EventID      `json:"forward,omitempty" desc:"Forward a feed post or your room's DM by ID, with optional text. Cross-room forwards omit files."`
+	Paths    []string              `json:"paths,omitempty" desc:"Individual files to attach. Put folders and patterns in the message text instead."`
+	HTML     string                `json:"html,omitempty"`
+	EndTurn  bool                  `json:"endTurn,omitempty" desc:"End the turn on this post; unavailable for cross-room posts."` // read by the box's Pi extension, which alone can end a turn
 }
 
 // SkillSaveInput is what a caller names. A box reads a local path itself, so the engine gets the folder.
@@ -107,8 +104,10 @@ type ImageSaveInput struct {
 	Room contract.RoomID `json:"room,omitempty"`
 }
 
-type FileRequest struct {
-	File string `json:"file" desc:"Absolute, or relative to your working directory."`
+type PreviewRequest struct {
+	Width int    `json:"width,omitempty"`
+	Theme string `json:"theme,omitempty" desc:"dark or light"`
+	File  string `json:"file" desc:"Absolute, or relative to your working directory."`
 }
 
 // The generic type is the concrete request struct named at each row.

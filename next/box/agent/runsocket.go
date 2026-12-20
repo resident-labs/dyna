@@ -139,8 +139,8 @@ func (c *Client) agentSocketHandler(id contract.AgentID) http.Handler {
 				refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
 				return
 			}
-			if len(req.Mentions) > 0 || req.Home.Kind != "" || req.ReplyTo != "" || req.Forward != "" || req.VisualUpdate != "" || req.VisualReply != "" || req.EndTurn {
-				refuse(w, http.StatusForbidden, &contract.Error{Code: contract.ErrForbidden, Message: "a workflow agent posts only to its parent: give text and files, and no mentions, home, reply, visual or endTurn"})
+			if len(req.Mentions) > 0 || req.Home.Kind != "" || req.ReplyTo != "" || req.Forward != "" || req.EndTurn {
+				refuse(w, http.StatusForbidden, &contract.Error{Code: contract.ErrForbidden, Message: "a workflow agent posts only to its parent: give text and files, and no mentions, home, reply, forward or endTurn"})
 				return
 			}
 			if err := c.AgentPost(r.Context(), contract.AgentPostRequest{ID: id, Text: req.Text, Data: req.Data, Attachments: req.Attachments}); err != nil {

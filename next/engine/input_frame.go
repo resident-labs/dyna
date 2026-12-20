@@ -228,8 +228,6 @@ func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID,
 		surface = "in your DM"
 	case contract.SurfaceSession:
 		surface = "as a session brief or result"
-	case contract.SurfaceCard:
-		surface = "through a card"
 	case contract.SurfaceEngine:
 		surface = "as a system notice"
 	case contract.SurfaceService:

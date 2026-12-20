@@ -1,7 +1,8 @@
 <script lang="ts" module>
   import { createContext } from "svelte";
   import DOMPurify from "dompurify";
-  import { parse, renderOnce, showMentions, showTextLinks } from "../markdown.ts";
+  import InlineVisual from "./InlineVisual.svelte";
+  import { messageBlocks, parse, renderOnce, showMentions, showTextLinks } from "../markdown.ts";
   import { withCopyButtons } from "../codeCopy.ts";
   import { highlight } from "../highlight.ts";
   import { hue } from "../identity.ts";
@@ -56,20 +57,19 @@
   let { text, rhythm, mentions = true, references = true, source }: { text: string; rhythm?: "thread"; mentions?: boolean; references?: boolean; source?: MessageSource } = $props();
   const links = mentionLinks();
   const openPath = pathLinks();
-  let parts = $derived(render(text));
-  // A text with no @name never reads the room, so a change in its sessions passes it by.
-  let mentioned = $derived(parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : new Map()));
-  let html = $derived(showTextLinks(mentioned, {
-    room: source ? links().room : undefined,
-    references,
+  let blocks = $derived((references ? messageBlocks(text) : [{ markdown: text }]).map(block => {
+    if (!("markdown" in block)) return block;
+    const parts = render(block.markdown);
+    const mentioned = parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : new Map());
+    return { prose: showTextLinks(mentioned, { room: source ? links().room : undefined, references }) };
   }));
   let container: HTMLDivElement;
   $effect(() => {
-    html;
+    blocks;
     // The page's CSP refuses style attributes in markup, so each name takes its hue here, before the first paint.
-    for (const name of parts.length > 1 ? container.querySelectorAll<HTMLElement>("a[data-mention]") : []) name.style.setProperty("--hue", String(hue(name.dataset.mention ?? "")));
-    const blocks = container.querySelectorAll<HTMLElement>("pre code[class*='language-']");
-    for (const block of blocks) {
+    for (const name of container.querySelectorAll<HTMLElement>("a[data-mention]")) name.style.setProperty("--hue", String(hue(name.dataset.mention ?? "")));
+    const codeBlocks = container.querySelectorAll<HTMLElement>("pre code[class*='language-']");
+    for (const block of codeBlocks) {
       const language = [...block.classList].find(name => name.startsWith("language-"))?.slice(9) ?? "";
       const source = block.textContent ?? "";
       void highlight(source, language).then(result => {
@@ -79,9 +79,16 @@
   });
 </script>
 
-<div class="markdown" class:thread={rhythm === "thread"} bind:this={container} use:clicks={{ links, openPath: path => { if (source) openPath(path, source); } }}>{@html html}</div>
+<div class="markdown" class:thread={rhythm === "thread"} bind:this={container} use:clicks={{ links, openPath: path => { if (source) openPath(path, source); } }}>
+  {#each blocks as block}
+    {#if "prose" in block}{@html block.prose}
+    {:else if block.html === undefined}<div class="pending" role="status">Preparing visual…</div>
+    {:else}{#key block.html}<InlineVisual html={block.html} title={block.title} />{/key}{/if}
+  {/each}
+</div>
 
 <style>
+  .pending { color: var(--muted); font-size: 13px; padding: 8px 0; }
   .markdown { overflow-wrap: anywhere; line-height: 1.45; }
   .markdown :global(:is(p, ul, ol, table, pre, blockquote, .code-block)) { margin: 0 0 8px; }
   .markdown :global(:is(p, ul, ol, table, pre, blockquote, .code-block):last-child) { margin-bottom: 0; }

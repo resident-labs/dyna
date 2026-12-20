@@ -447,7 +447,7 @@ func (s *Service) HookPost(ctx context.Context, sub contract.SubscriptionID, id 
 	if strings.TrimSpace(req.Text) == "" {
 		return contract.PostResponse{}, invalid("post text is required")
 	}
-	if len(req.Attachments) > 0 || req.Home != (contract.Conversation{}) || req.ReplyTo != "" || req.ClientID != "" || req.ToolCallID != "" || req.VisualUpdate != "" || req.VisualReply != "" || req.EndTurn {
+	if len(req.Attachments) > 0 || req.Home != (contract.Conversation{}) || req.ReplyTo != "" || req.ClientID != "" || req.ToolCallID != "" || req.EndTurn {
 		return contract.PostResponse{}, invalid("a run posts text and mentions only")
 	}
 	tree, err := s.store.RoomTree(ctx, id)
@@ -476,7 +476,7 @@ func (s *Service) HookPost(ctx context.Context, sub contract.SubscriptionID, id 
 		return contract.PostResponse{}, failure(err)
 	}
 	deliveries := tree.Deliveries(room.DeliveryInput{Event: event, Surface: contract.SurfaceService, Recipients: recipients, HasMentions: len(mentions) > 0, Home: home})
-	posted, seq, err := s.store.PostOnce(ctx, event, deliveries, "", "")
+	posted, seq, err := s.store.PostOnce(ctx, event, deliveries)
 	if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}

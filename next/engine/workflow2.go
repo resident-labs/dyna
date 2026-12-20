@@ -937,7 +937,7 @@ func (s *Service) Workflow2Post(ctx context.Context, caller contract.Principal, 
 		return response, invalid("a post can carry at most 16 attachments")
 	}
 	for _, file := range req.Attachments {
-		if _, problem := s.postFile(ctx, caller, run.Room, file.SHA256, "attachment not found"); problem != nil {
+		if _, problem := s.postFile(ctx, caller, run.Room, file.SHA256); problem != nil {
 			return response, problem
 		}
 	}

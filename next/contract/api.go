@@ -140,7 +140,6 @@ const (
 	ErrSessionClosing       ErrorCode = "session_closing"
 	ErrStale                ErrorCode = "stale"
 	ErrGitHubQuota          ErrorCode = "github_quota" // the message names the reset time
-	ErrVisualSuperseded     ErrorCode = "visual_superseded"
 	ErrUnavailable          ErrorCode = "unavailable"
 	ErrReconnectUnavailable ErrorCode = "reconnect_unavailable"
 	ErrModelsUnavailable    ErrorCode = "models_unavailable"
@@ -153,7 +152,6 @@ const (
 type Error struct {
 	Code         ErrorCode            `json:"code"`
 	Message      string               `json:"message"`
-	Visual       *VisualSuperseded    `json:"visual,omitempty"`
 	Limited      *RoomLimited         `json:"limited,omitempty"`
 	GitHubWrites *GitHubWritesRefused `json:"githubWrites,omitempty"`
 }
@@ -174,12 +172,6 @@ func ReadError(body io.Reader) Error {
 // ForeignRoom refuses a session that names a room other than its own.
 func ForeignRoom(room, own RoomID) *Error {
 	return &Error{Code: ErrForbidden, Message: fmt.Sprintf("room %q is not your room; yours is %s; omit room to use yours", room, own)}
-}
-
-type VisualSuperseded struct {
-	Event   EventID `json:"event"`
-	Version int     `json:"version"`
-	Seq     int64   `json:"seq"`
 }
 
 // RoomLimited names the accounts and hosts whose limit holds no other open room. An empty limit means every room,
@@ -720,12 +712,10 @@ type PostRequest struct {
 	Home           Conversation `json:"home,omitempty"`
 	ReplyTo        EventID      `json:"replyTo,omitempty"`
 	Attachments    []Attachment `json:"attachments,omitempty"`
-	ClientID       string       `json:"clientId,omitempty"`     // at most 64 characters; a repeat from the same author in a room returns the first post
-	ToolCallID     string       `json:"toolCallId,omitempty"`   // Pi transcript call that sent this post
-	VisualUpdate   EventID      `json:"visualUpdate,omitempty"` // original visual ID, for a new version
-	VisualReply    EventID      `json:"visualReply,omitempty"`  // visual version this post answers
-	Forward        EventID      `json:"forward,omitempty"`      // a post to quote under "Forwarded from"; Text is the sender's note
-	EndTurn        bool         `json:"endTurn,omitempty"`      // session asks for engine-verified turn completion on this post
+	ClientID       string       `json:"clientId,omitempty"`   // at most 64 characters; a repeat from the same author in a room returns the first post
+	ToolCallID     string       `json:"toolCallId,omitempty"` // Pi transcript call that sent this post
+	Forward        EventID      `json:"forward,omitempty"`    // a post to quote under "Forwarded from"; Text is the sender's note
+	EndTurn        bool         `json:"endTurn,omitempty"`    // session asks for engine-verified turn completion on this post
 }
 type PostResponse struct {
 	Event     EventID `json:"event"`

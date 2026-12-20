@@ -53,7 +53,11 @@ export async function resolveFiles(room: string, request: FileRequest, signal: A
       // Other failures go to the viewer's normal missing-file and Show in folder recovery.
       const response = await fetch(sharedURL(room, path), { signal, headers: { Range: "bytes=0-0" } });
       void response.body?.cancel();
-      if (response.status !== 400) return { items: [sharedMedia(room, path, source, sharedFileSize(response), response.headers.get("Last-Modified") ?? undefined)], initial: 0 };
+      if (response.status !== 400) {
+        const item = sharedMedia(room, path, source, sharedFileSize(response), response.headers.get("Last-Modified") ?? undefined);
+        item.available = response.ok || response.status === 416;
+        return { items: [item], initial: 0 };
+      }
     }
   }
   return { folder, entries: await readDirectory(room, folder, signal) };

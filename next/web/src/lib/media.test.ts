@@ -3,16 +3,14 @@ import assert from "node:assert/strict";
 import { conversationMedia, decodePreview, hasSource, isOfficeKind, mediaKind, mediaSrc, mediaStep, parseTable, previewLimit, previewNote, readMedia, readPreview, sourceToggle, tableDelimiter } from "./media.ts";
 import type { MediaRow } from "./media.ts";
 
-const visual = { id: "v", version: 1, title: "Card", height: 100, allowNet: false, banner: "", thumbnail: "", shots: null, checks: null };
-
-test("conversation media keeps every attachment in order", () => {
+test("conversation media skips live HTML without renumbering other attachments", () => {
   const from = { kind: "owner" as const };
   const file = (name: string, media: string) => ({ name, media, bytes: 1, sha256: name });
   const rows: MediaRow[] = [
-    { key: "p1", from, at: "now", attachments: [file("a", "image/png"), file("b", "text/plain"), { ...file("card", "image/png"), visual }] },
+    { key: "p1", from, at: "now", attachments: [file("a", "image/png"), file("page", "text/html"), file("b", "text/plain")] },
     { key: "p2", from, at: "later", attachments: [file("c", "video/mp4")] },
   ];
-  assert.deepEqual(conversationMedia(rows).map(item => [item.key, item.position, item.file.name]), [["p1", 0, "a"], ["p1", 1, "b"], ["p1", 2, "card"], ["p2", 0, "c"]]);
+  assert.deepEqual(conversationMedia(rows).map(item => [item.key, item.position, item.file.name]), [["p1", 0, "a"], ["p1", 2, "b"], ["p2", 0, "c"]]);
 });
 
 test("duplicate attachments keep distinct positions in the same post", () => {
@@ -59,7 +57,6 @@ test("the media kind follows the declared type, then the extension of a type tha
     ["a.docx", "application/json", "text"],
   ];
   for (const [name, media, kind] of cases) assert.equal(mediaKind({ name, media }), kind, `${name} as ${media}`);
-  assert.equal(mediaKind({ name: "card.html", media: "text/html", visual }), "visual");
   assert.equal(isOfficeKind("word"), true);
   assert.equal(isOfficeKind("spreadsheet"), true);
   assert.equal(isOfficeKind("slides"), true);
@@ -73,7 +70,7 @@ test("a table takes its delimiter from the type or a plain type's extension", ()
 });
 
 test("the rendered kinds offer their source, and the toggle says what comes next", () => {
-  assert.deepEqual(["markdown", "table", "html", "svg", "visual"].filter(kind => hasSource(kind as never)).length, 5);
+  assert.deepEqual(["markdown", "table", "html", "svg"].filter(kind => hasSource(kind as never)).length, 4);
   assert.deepEqual(["image", "video", "word", "spreadsheet", "slides", "text", "file"].filter(kind => hasSource(kind as never)), []);
   assert.equal(sourceToggle("markdown", true), "Show source");
   assert.equal(sourceToggle("markdown", false), "Show rendered markdown");

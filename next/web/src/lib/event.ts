@@ -30,11 +30,7 @@ const cause = optional(oneOf("run_timeout", "create_failed", "start_failed", "no
 // How a shell job ended.
 const jobEnd = object({ kind: oneOf("exit", "signal", "stopped"), code: optional(number), signal: optional(string) });
 const boxState = oneOf("pending", "creating", "starting", "ready", "stopped", "closing", "deleted", "failed", "lost");
-const visual = object({ id: string, version: number, title: string, height: number, allowNet: boolean, banner: string, thumbnail: string,
-  shots: nullable(array(object({ width: number, file: string }))), checks: nullable(array(object({
-    name: oneOf("renders", "console", "widths", "contrast", "network"), status: oneOf("pass", "warn", "fail", "skip"), detail: optional(string),
-  }))) });
-const attachment = object({ name: string, media: string, bytes: number, sha256: string, visual: optional(nullable(visual)) });
+const attachment = object({ name: string, media: string, bytes: number, sha256: string });
 const prChangeKind = oneOf("ci_failed", "ci_cancelled", "ci_passed", "changes_requested", "approved", "conflict", "merged", "closed", "comment", "metadata", "pushed");
 const changeComments = optional(nullable(array(object({ author: string, body: string, url: string, outside: boolean }))));
 const names = optional(nullable(array(string)));

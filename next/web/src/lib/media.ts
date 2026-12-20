@@ -2,17 +2,19 @@
 import type { Attachment, Principal, TranscriptImage } from "./contract.gen.ts";
 import { fileSize } from "./feed.ts";
 
-// Every attachment is media. src is set when the bytes are not a room file, as for a read's image.
-export type MediaItem = { file: Attachment; src?: string; sharedPath?: string; sizeKnown?: boolean; modified?: string; key: string; position: number; from: Principal; at: string; event?: string; room?: string };
+// src is set when the bytes are not a room file, as for a read's image.
+export type MediaItem = { file: Attachment; src?: string; sharedPath?: string; available?: boolean; sizeKnown?: boolean; modified?: string; key: string; position: number; from: Principal; at: string; room?: string };
 
-export type MediaRow = { key: string; from: Principal; at: string; event?: string; room?: string; src?: string; attachments: Attachment[] };
+export type MediaRow = { key: string; from: Principal; at: string; room?: string; src?: string; attachments: Attachment[] };
 
-export type MediaKind = "visual" | "image" | "video" | "svg" | "html" | "pdf" | "markdown" | "table" | "word" | "spreadsheet" | "slides" | "text" | "file";
+export type MediaKind = "image" | "video" | "svg" | "html" | "pdf" | "markdown" | "table" | "word" | "spreadsheet" | "slides" | "text" | "file";
 export type OfficeKind = "word" | "spreadsheet" | "slides";
 export const isOfficeKind = (kind: MediaKind): kind is OfficeKind => kind === "word" || kind === "spreadsheet" || kind === "slides";
 
 export function conversationMedia(rows: MediaRow[]): MediaItem[] {
-  return rows.flatMap(row => row.attachments.map((file, position) => ({ file, src: row.src, key: row.key, position, from: row.from, at: row.at, event: row.event, room: row.room })));
+  // Live HTML has its own Expand control. Preserve original post positions for the lightbox.
+  return rows.flatMap(row => row.attachments.flatMap((file, position) => mediaKind(file) === "html" ? [] :
+    [{ file, src: row.src, key: row.key, position, from: row.from, at: row.at, room: row.room }]));
 }
 
 export const mediaSrc = (item: Pick<MediaItem, "file" | "src">) => item.src ?? `/v1/files/${encodeURIComponent(item.file.sha256)}`;
@@ -71,8 +73,7 @@ function officeKind(media: string, extension: string): OfficeKind | undefined {
 
 // The one place that decides how a file shows. The file route serves the declared type, so a page or drawing declared
 // as anything else reads as its source.
-export function mediaKind(file: Pick<Attachment, "name" | "media" | "visual">): MediaKind {
-  if (file.visual) return "visual";
+export function mediaKind(file: Pick<Attachment, "name" | "media">): MediaKind {
   const media = mediaType(file), name = file.name.toLowerCase(), extension = extensionOf(name), generic = isGeneric(media);
   if (media === "image/svg+xml") return "svg";
   if (media.startsWith("image/")) return "image";
@@ -88,7 +89,7 @@ export function mediaKind(file: Pick<Attachment, "name" | "media" | "visual">): 
 }
 
 // The kinds with a rendered view and a source view. What the toggle offers next, in the owner's words.
-const sourceWords: Partial<Record<MediaKind, string>> = { markdown: "rendered markdown", table: "table", html: "rendered page", svg: "rendered image", visual: "card" };
+const sourceWords: Partial<Record<MediaKind, string>> = { markdown: "rendered markdown", table: "table", html: "rendered page", svg: "rendered image" };
 export const hasSource = (kind: MediaKind) => kind in sourceWords;
 export const sourceToggle = (kind: MediaKind, rendered: boolean) => rendered ? "Show source" : `Show ${sourceWords[kind]}`;
 

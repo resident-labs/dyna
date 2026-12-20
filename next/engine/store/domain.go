@@ -22,17 +22,6 @@ var ErrParentClosing = errors.New("parent session is closing")
 var ErrNameTaken = errors.New("session name taken")
 var ErrSessionClosing = errors.New("session is closing")
 var ErrTurnRunning = errors.New("session has a running turn")
-var ErrVisualForbidden = errors.New("visual belongs to another room or author")
-var ErrVisualNoAuthor = errors.New("visual has no session author")
-
-type VisualSupersededError struct {
-	Event   contract.EventID
-	Version int
-	Seq     int64
-}
-
-func (e *VisualSupersededError) Error() string { return "visual has a newer version" }
-
 var ErrParentHostAbsent = errors.New("sameHost requires a parent with an assigned host")
 
 // Session describes the stored session and its box.

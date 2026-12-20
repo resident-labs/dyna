@@ -139,7 +139,7 @@ Use v1's scale. Pick the nearest step; never write another font size. [v1 `token
 - Show a hover bar on the hovered or keyboard-focused post, with Forward and Copy only. [owner]
 - Float a slim hover bar over the top-right corner of the post, straddling its top edge: 28 px high, a 6 px radius, a hairline and almost no shadow. Under the New line it stays inside the post. Showing it never moves the post. [v1 PostActions] [Discord] [owner, 2026-11-01]
 - Run a post's hover and mention washes across the whole feed pane, and keep the gap above a run inside the row, so that washes on neighboring rows meet with no band. [owner, 2026-11-01] [Discord]
-- Fit a visual card's preview to its content, up to the capture's height, and fade it only when content was cut. [owner, 2026-11-01]
+- Fit live HTML to the thread without an outer card. Show Expand and Source on hover, focus or touch. [owner, 2026-12-20]
 - Open media in a centred modal, with the app dimmed and softly blurred behind it, still recognizable. [owner, 2026-11-01]
 - Show a single item of work with no group row. A thought that fits its line has no chevron, a longer one opens once in place, and a thought in a group shows whole, so any thought takes one click at most. [owner, 2026-11-01]
 - Confirm Copy in place for 2 seconds ("Copied"). Never use a toast. [v1 PostActions]

@@ -5,8 +5,10 @@
   import { APIError, call } from "../client.ts";
   import VirtualList from "./VirtualList.svelte";
   import PostRow from "./PostRow.svelte";
+  import { visualHeight } from "./InlineVisual.svelte";
+  import { messageBlocks } from "../markdown.ts";
   import MediaViewer from "./MediaViewer.svelte";
-  import { conversationMedia, type MediaItem, type MediaRow } from "../media.ts";
+  import { mediaKind, conversationMedia, type MediaRow } from "../media.ts";
   import BoxRestart from "./BoxRestart.svelte";
   import EngineRestartNotice from "./EngineRestartNotice.svelte";
   import FailedTurnRow from "./FailedTurnRow.svelte";
@@ -117,7 +119,7 @@
   let belowNew = $derived(rows.find((_, index) => rows[index - 1]?.kind === "new")?.key);
   // A step's image joins the media when it opens, as a feed loads a row's steps only when that row opens.
   let stepMedia: MediaRow[] = $state([]);
-  let media = $derived(conversationMedia([...rows.filter(row => row.kind === "post").map(row => ({ ...row, event: visualEvents.get(row.key) })), ...stepMedia].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))));
+  let media = $derived(conversationMedia([...rows.filter(row => row.kind === "post"), ...stepMedia].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))));
   let mediaIndex: number | undefined = $state();
   function openMedia(key: string, position: number) { const index = media.findIndex(item => item.key === key && item.position === position); if (index >= 0) mediaIndex = index; }
   function openStep(row: MediaRow) { if (!stepMedia.some(entry => entry.key === row.key)) stepMedia = [...stepMedia, row]; openMedia(row.key, 0); }
@@ -133,12 +135,6 @@
     const current = store.boxFailures.get(row.session);
     return operate && !!current && (row.label === "Failed" || row.label === "Could not start") &&
       (row.key === "box-failed" || (newestBoxRows.get(row.session) === row.key && row.at === current.at));
-  }
-  let visualPosts = $derived(view.posts().flatMap(event => (event.body.attachments ?? []).flatMap(file => file.visual ? [{ event, visual: file.visual }] : [])));
-  let newest = $derived(new Map(visualPosts.map(({ visual }) => [visual.id, visual])));
-  let visualEvents = $derived(new Map(visualPosts.map(({ event }) => [`p${event.seq}`, event.id])));
-  async function loadVisual(item: MediaItem) {
-    return visualPosts.filter(entry => entry.visual.id === item.file.visual?.id).reverse();
   }
   let failure = $derived(home.kind === "dm" && home.session && view.atPresent ? store.boxFailures.get(home.session) : undefined);
   let steps = $derived(home.kind === "dm" && home.session && view.atPresent ? (store.steps.get(home.session) ?? []).slice(0, failure ? undefined : -1) : []);
@@ -183,11 +179,14 @@
   }
   // Measured row heights keep the deferred correction small when new rows first enter the view.
   // Rows above the reader are measured as they arrive, so a close estimate keeps the view from jumping. A reading-width
-  // line holds about 95 characters. Visual cards and images are the tall rows.
+  // line holds about 95 characters. HTML pages and images are the tall rows.
   const postHeight = (item: Extract<Item, { kind: "post" }>): number => {
-    const lines = item.text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 95)), 0);
-    const media = item.attachments.reduce((sum, file) => sum + (file.visual ? 340 : file.media.startsWith("image/") ? 240 : 44), 0);
-    return (item.first ? 48 : 24) + 25 * lines + media;
+    const text = messageBlocks(item.text).reduce((sum, block) => {
+      if (!("markdown" in block)) return sum + (block.html === undefined ? 36 : visualHeight(block.html));
+      return sum + 25 * block.markdown.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 95)), 0);
+    }, 0);
+    const media = item.attachments.reduce((sum, file) => sum + (mediaKind(file) === "html" ? visualHeight(file.sha256) : file.media.startsWith("image/") ? 240 : 44), 0);
+    return (item.first ? 48 : 24) + text + media;
   };
   const estimate = (item: Item): number => {
     if (item.kind === "post") return postHeight(item);
@@ -254,7 +253,7 @@
 
 <svelte:window onkeydown={event => { if (event.key === "Escape" && !event.defaultPrevented) clearNew(); }} />
 
-{#if mediaIndex !== undefined}<MediaViewer room={store.room} {loadVisual} items={media} initial={mediaIndex} {name} {root} onclose={() => mediaIndex = undefined} onjump={jumpMedia} />{/if}
+{#if mediaIndex !== undefined}<MediaViewer room={store.room} items={media} initial={mediaIndex} {name} {root} onclose={() => mediaIndex = undefined} onjump={jumpMedia} />{/if}
 
 {#if short && view.hasOlder}
   <button type="button" class="jump" onclick={older}>Show older posts</button>
@@ -263,7 +262,7 @@
   <VirtualList bind:this={list} {items} key={item => item.key} label="Feed" {estimate} follow={view.atPresent} bind:element
     onstart={() => void view.loadOlder(() => list?.scrollSettled() ?? Promise.resolve())} onend={() => void view.loadNewer()} onbottom={shown => { if (shown) markRead(); }}>
     {#snippet row(item: Item)}
-      {#if item.kind === "post"}<div class:ring={item.key === `p${ring}`}><PostRow receipts={receipts.get(Number(item.key.slice(1))) ?? []} linked={!item.source || hasRoom(item.source.room)} last={lastPosts.has(item.key)} room={store.room} {navigate} onmedia={position => openMedia(item.key, position)} row={item} belowNew={item.key === belowNew} {newest} visualEvent={visualEvents.get(item.key)} author={item.discordAuthor ?? (item.source ? sourceLabel(item.source) : author(item.from))} to={home.kind === "dm" ? undefined : item.target ?? item.to.map(author).join(", ")} root={root(item.from.session)}
+      {#if item.kind === "post"}<div class:ring={item.key === `p${ring}`}><PostRow receipts={receipts.get(Number(item.key.slice(1))) ?? []} linked={!item.source || hasRoom(item.source.room)} last={lastPosts.has(item.key)} room={store.room} {navigate} onmedia={position => openMedia(item.key, position)} row={item} belowNew={item.key === belowNew} author={item.discordAuthor ?? (item.source ? sourceLabel(item.source) : author(item.from))} to={home.kind === "dm" ? undefined : item.target ?? item.to.map(author).join(", ")} root={root(item.from.session)}
         onretry={id => void view.retry(id)} ondiscard={id => view.discard(id)} swipeDisabled={waiting?.at === item.at && waiting.author === author(item.from)} onforward={operate ? () => onforward({ author: item.source ? sourceLabel(item.source) : author(item.from), at: item.at, text: item.text, data: item.data, attachments: visibleAttachments(item.attachments, item.dataAttachment).map(({ file }) => file) }) : undefined} /></div>
       {:else if item.kind === "notice" && item.event.type === "hook.digest"}<details class="digest"><summary class="divider"><span>{notice(item.event, { name })?.line} · <time datetime={item.event.at}>{formatTime(item.event.at)}</time></span></summary>{#each item.event.body.events ?? [] as text}<pre>{text}</pre>{/each}{#if item.event.body.more}<pre>and {item.event.body.more} more</pre>{/if}</details>
       {:else if item.kind === "notice" && item.event.type === "session.restarted"}<div class="restart-warning"><span class="restart-mark"><StatusPill tone="warning" label="Box replaced" dot triangle /></span><p>{notice(item.event, { name })?.line} <time datetime={item.event.at}>{formatTime(item.event.at)}</time></p></div>

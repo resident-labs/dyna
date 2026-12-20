@@ -10,13 +10,12 @@
   import PostTarget from "./PostTarget.svelte";
   import { workflowLink } from "../workflows/workflow.ts";
   import { visibleAttachments, clock, formatTime, fullTime, type Row } from "../feed.ts";
-  import type { Attachment, EventID, VisualCard } from "../contract.gen.ts";
   import { hue } from "../identity.ts";
   import { beginSwipe, moveSwipe, releaseSwipe, ignoredSwipeTarget, type Swipe } from "../swipe.ts";
   import { canForwardPost } from "../forward-state.ts";
   import { SwipeForward } from "../swipe-forward.ts";
-  let { receipts = [], row, linked = true, last = false, author, to, root, room, navigate, onretry, ondiscard, onforward, swipeDisabled = false, belowNew = false, newest, visualEvent, onmedia }: {
-    receipts?: PostReceipt[]; room: string; linked?: boolean; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; row: Extract<Row, { kind: "post" }>; last?: boolean; author: string; to?: string; root: boolean; onretry: (id: number) => void; ondiscard: (id: number) => void; onforward?: () => void; swipeDisabled?: boolean; belowNew?: boolean; newest: Map<string, VisualCard>; visualEvent: EventID | undefined; onmedia: (position: number) => void;
+  let { receipts = [], row, linked = true, last = false, author, to, root, room, navigate, onretry, ondiscard, onforward, swipeDisabled = false, belowNew = false, onmedia }: {
+    receipts?: PostReceipt[]; room: string; linked?: boolean; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; row: Extract<Row, { kind: "post" }>; last?: boolean; author: string; to?: string; root: boolean; onretry: (id: number) => void; ondiscard: (id: number) => void; onforward?: () => void; swipeDisabled?: boolean; belowNew?: boolean; onmedia: (position: number) => void;
   } = $props();
   let shownAttachments = $derived(visibleAttachments(row.attachments, row.dataAttachment));
   let distance = $state(0), dragging = $state(false), ready = $state(false);
@@ -146,7 +145,7 @@
   {/if}
   <Markdown text={row.text} source={row} />
   {#if row.data !== undefined}<PostData value={row.data} />{/if}
-  <PostAttachments onmedia={position => onmedia(shownAttachments[position].position)} attachments={shownAttachments.map(({ file }) => file)} {newest} event={visualEvent} at={row.at} />
+  <PostAttachments onmedia={position => onmedia(shownAttachments[position].position)} attachments={shownAttachments.map(({ file }) => file)} />
   <DeliveryReceipt {receipts} />
   {#if row.pending && !row.pending.failed && row.pending.seq === undefined}<SlowSend at={row.pending.at} />{/if}
   {#if row.pending?.failed}{@const id = row.pending.id}<p class="unsent" role="alert">Not sent
