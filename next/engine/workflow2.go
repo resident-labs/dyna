@@ -250,10 +250,13 @@ func (s *Service) saveWorkflow2(ctx context.Context, owner store.Session, run st
 			run = saved
 			break
 		}
-		// The owner could also have changed profile during the switch.
-		owner, err = s.store.Session(ctx, owner.ID)
+		// Retry activation changes, never start under a different owner profile.
+		current, err := s.store.Session(ctx, owner.ID)
 		if err != nil {
 			return response, failure(err)
+		}
+		if current.Profile != owner.Profile {
+			return response, &contract.Error{Code: contract.ErrConflict, Message: "the owner profile changed; retry the workflow"}
 		}
 	}
 	if err == nil && !changed {
