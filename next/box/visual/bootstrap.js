@@ -21,7 +21,14 @@
     '--chart-1': 'var(--accent)', '--chart-2': 'var(--success)', '--chart-3': 'var(--warning)',
     '--chart-4': light ? '#8a3fae' : '#d3a6ef', '--chart-5': light ? '#1f7a8c' : '#8cc8e3', '--chart-6': 'var(--danger)',
   };
-  apply(fragment.startsWith('%7B') ? JSON.parse(decodeURIComponent(fragment)) : {mode: light ? 'light' : 'dark', tokens: defaults});
+  const initial = fragment.startsWith('%7B') ? JSON.parse(decodeURIComponent(fragment)) : {mode: light ? 'light' : 'dark', tokens: defaults};
+  apply(initial);
+  // Font declarations do not cross the frame boundary; reuse the app's cached assets.
+  initial.faces?.forEach((url, index) => {
+    const name = index === 4 ? 'JetBrains Mono' : 'IBM Plex Sans';
+    const weight = [400, 500, 600, 700, 400][index];
+    document.fonts.add(new FontFace(name, `url(${url})`, {weight: String(weight)}));
+  });
   const style = document.createElement('style');
   style.textContent = `:where(html,body){margin:0;background:transparent;color:var(--fg);font:15px/1.45 var(--font-sans)}
     :where(body){display:flow-root;box-sizing:border-box;padding:4px}:where(code,pre){font-family:var(--font-mono)}`;

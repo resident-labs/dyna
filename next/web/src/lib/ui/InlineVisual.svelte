@@ -1,11 +1,17 @@
 <script lang="ts" module>
   import { theme } from "../theme.svelte.ts";
+  import regular from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?url";
+  import medium from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-500-normal.woff2?url";
+  import semibold from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff2?url";
+  import bold from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-700-normal.woff2?url";
+  import mono from "@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2?url";
+
   const heights = new Map<string, number>();
 
   function palette() {
     const { mode, tokens: t, terminal } = theme();
     const fonts = getComputedStyle(document.documentElement);
-    return { mode, tokens: {
+    return { mode, faces: [regular, medium, semibold, bold, mono], tokens: {
       "--bg": t["--bg"], "--surface": t["--sidebar"], "--raised": t["--raised"], "--fg": t["--text"],
       "--muted": t["--muted"], "--border": t["--firm"], "--accent": t["--focus"], "--success": t["--success"],
       "--warning": t["--attention"], "--danger": t["--danger"], "--radius": "8px",
@@ -41,13 +47,13 @@
   }
   $effect(updateTheme);
   function receive(event: MessageEvent) {
-    if (event.source !== frame.contentWindow || event.origin !== "null") return;
+    if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
     const { visual, value } = event.data ?? {};
     if (visual === "ready" && html !== undefined && !ready) {
       frame.contentWindow?.postMessage({ html }, "*");
     } else if (visual === "height" && Number.isFinite(value)) {
-      height = Math.max(40, Math.min(1200, Math.ceil(value)));
       if (!expanded) {
+        height = Math.max(40, Math.min(1200, Math.ceil(value)));
         if (heights.size >= 1000) heights.clear();
         heights.set(id, height);
       }
@@ -56,9 +62,12 @@
     } else if (visual === "send" && navigator.userActivation.isActive && typeof value === "string" && value.trim() && !pending) {
       pending = value;
     } else if (visual === "key" && (value === "Escape" || value === "k" || value === "K")) {
-      if (expanded) dialog.close();
-      else if (value === "Escape" && pending) pending = "";
-      if (value !== "Escape" || !expanded) window.dispatchEvent(new KeyboardEvent("keydown", { key: value, ctrlKey: value !== "Escape" }));
+      if (value === "Escape" && pending) { pending = ""; return; }
+      if (expanded) {
+        dialog.close();
+        if (value === "Escape") return;
+      }
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: value, ctrlKey: value !== "Escape" }));
     }
   }
   function toggleSource() {
@@ -86,7 +95,10 @@
     <iframe bind:this={frame} title={label} src={url} class:concealed={!ready || source}
       sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals"
       allow="clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>
-    {#if source}<div class="source" role="region" aria-label="HTML source" tabindex="0">{raw ?? error}</div>{/if}
+    {#if source}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="source" role="region" aria-label="HTML source" tabindex="0">{raw ?? error}</div>
+    {/if}
     <div class="actions" class:shown={source || expanded}>
       {@render share?.()}
       {#if source && raw !== undefined}

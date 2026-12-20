@@ -23,7 +23,7 @@
   let durations: Record<string, string> = $state({});
 </script>
   {#each files as { file, position, kind } (position)}
-    {#if kind === "html"}<InlineVisual {file} {room} {session} />{/if}
+    {#if kind === "html"}{#key file.sha256}<InlineVisual {file} {room} {session} />{/key}{/if}
   {/each}
   {#if images.length}<div class="images" class:many={images.length > 1}>{#each images as { file, position } (position)}
     {@const size = sizes.get(file.sha256)}
