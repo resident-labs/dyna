@@ -274,11 +274,29 @@ func (a *AccountActions) admitModel(ctx context.Context, session store.Session, 
 	return a.admission(ctx, a.cachedCatalog, snapshot, session.Room, session.Root, pin, target)
 }
 
+func (s *Service) waitProvider(ctx context.Context, changed <-chan struct{}) error {
+	var shutdown <-chan struct{}
+	if s.runtime.ctx != nil {
+		shutdown = s.runtime.ctx.Done()
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-shutdown:
+		return context.Canceled
+	case <-s.store.Done():
+		return context.Canceled
+	case <-changed:
+		return nil
+	}
+}
+
 // Status uses the same decision with a read-only snapshot of the catalog.
 func (a *AccountActions) admission(ctx context.Context, read func(context.Context) (accountCatalog, error), snapshot store.ProviderActivations, room contract.RoomID, root bool, pin contract.AccountID, target admitTarget) (store.Admission, error) {
 	admission := store.Admission{Model: target.Model, Profile: target.Profile, Revision: snapshot.Revision}
 	if target.Harness == contract.HarnessVibe && !snapshot.Providers[contract.ProviderVibe].Serving() {
 		admission.Hold = contract.ProviderHoldSwitching
+		admission.Wait = snapshot.SwitchWait(contract.ProviderVibe)
 		return admission, nil
 	}
 	if target.Harness == contract.HarnessAgy {
@@ -300,6 +318,7 @@ func (a *AccountActions) admission(ctx context.Context, read func(context.Contex
 		}
 	case r.row.State != contract.ProviderActive:
 		admission.Hold = contract.ProviderHoldSwitching
+		admission.Wait = snapshot.SwitchWait(r.provider)
 	default:
 		admission.Hold, err = a.packageHold(room, root, target.Harness, target.Agent)
 		if err == nil && admission.Hold == "" {

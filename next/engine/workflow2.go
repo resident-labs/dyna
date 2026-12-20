@@ -206,40 +206,58 @@ func (s *Service) saveWorkflow2(ctx context.Context, owner store.Session, run st
 	if meta.Name != run.Name {
 		return response, invalid(fmt.Sprintf("a continued run keeps its meta.name, %q, and this script has %q; a different name is a new run", run.Name, meta.Name))
 	}
-	snapshot, err := s.store.ProviderActivations(ctx)
-	if err != nil {
-		return response, failure(err)
-	}
-	// Read the credentials' model lists once, outside the registry lock.
-	// ACP accounts have no credentials in the proxy's catalog.
-	var catalog accountCatalog
-	var catalogErr error
-	for provider := range snapshot.Providers {
-		if provider != contract.ProviderAgy && provider != contract.ProviderVibe {
-			catalog, catalogErr = s.providerGate.catalog(ctx)
+	var changed bool
+	var err error
+	for {
+		var snapshot store.ProviderActivations
+		snapshot, err = s.store.ProviderActivations(ctx)
+		if err != nil {
+			return response, failure(err)
+		}
+		// Read the credentials' model lists once, outside the registry lock.
+		// ACP accounts have no credentials in the proxy's catalog.
+		var catalog accountCatalog
+		var catalogErr error
+		for provider := range snapshot.Providers {
+			if provider != contract.ProviderAgy && provider != contract.ProviderVibe {
+				catalog, catalogErr = s.providerGate.catalog(ctx)
+				break
+			}
+		}
+		read := func(context.Context) (accountCatalog, error) { return catalog, catalogErr }
+		view, _, release := s.readProfiles()
+		placement, wait, problem := s.workflow2Placement(ctx, owner, meta.Profiles, snapshot, read, view)
+		// Let the writer recognize a retry even if a new run would be refused.
+		var saved store.Workflow2Run
+		if run.Version == 0 {
+			run.Description, run.Profiles, run.Inbox = meta.Description, meta.Profiles, meta.Inbox
+			saved, changed, err = s.store.InsertWorkflow2Run(ctx, run, placement)
+		} else {
+			saved, changed, err = s.store.ContinueWorkflow2Run(ctx, run.ID, run.Script, meta.Description, meta.Profiles, meta.Inbox, edit, placement)
+		}
+		release()
+		if errors.Is(err, store.ErrTaskWorkflow) {
+			return response, &contract.Error{Code: contract.ErrForbidden, Message: err.Error()}
+		}
+		if errors.Is(err, store.ErrWorkflow2Placement) && problem != nil {
+			return response, problem
+		}
+		if errors.Is(err, store.ErrWorkflow2Placement) && wait != nil {
+			if err := s.waitProvider(ctx, wait); err != nil {
+				return response, failure(err)
+			}
+		} else if !errors.Is(err, store.ErrAdmissionStale) {
+			run = saved
 			break
 		}
-	}
-	read := func(context.Context) (accountCatalog, error) { return catalog, catalogErr }
-	view, _, release := s.readProfiles()
-	placement, problem := s.workflow2Placement(ctx, owner, meta.Profiles, snapshot, read, view)
-	// Let the writer recognize a retry even if a new run would be refused.
-	var changed bool
-	if run.Version == 0 {
-		run.Description, run.Profiles, run.Inbox = meta.Description, meta.Profiles, meta.Inbox
-		run, changed, err = s.store.InsertWorkflow2Run(ctx, run, placement)
-	} else {
-		run, changed, err = s.store.ContinueWorkflow2Run(ctx, run.ID, run.Script, meta.Description, meta.Profiles, meta.Inbox, edit, placement)
-	}
-	release()
-	if errors.Is(err, store.ErrTaskWorkflow) {
-		return response, &contract.Error{Code: contract.ErrForbidden, Message: err.Error()}
-	}
-	if errors.Is(err, store.ErrWorkflow2Placement) && problem != nil {
-		return response, problem
-	}
-	if errors.Is(err, store.ErrAdmissionStale) {
-		return response, &contract.Error{Code: contract.ErrConflict, Message: "the owner profile or provider activation changed; retry the workflow"}
+		// Retry activation changes, never start under a different owner profile.
+		current, err := s.store.Session(ctx, owner.ID)
+		if err != nil {
+			return response, failure(err)
+		}
+		if current.Profile != owner.Profile {
+			return response, &contract.Error{Code: contract.ErrConflict, Message: "the owner profile changed; retry the workflow"}
+		}
 	}
 	if err == nil && !changed {
 		// A repeated client ID or unchanged script needs no start: the box

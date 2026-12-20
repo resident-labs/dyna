@@ -63,6 +63,8 @@ type Store struct {
 	admission     sync.Mutex // capacity reads through reservation writes: boxes, services and runner claims
 	prPollStatus  sync.Map   // repository poll failures, for the live room context
 	unreadable    sync.Map   // rooms whose stored githubWrites did not decode, which room.list has logged
+	switchMu      sync.Mutex
+	switchDone    chan struct{}
 	dispatchMu    sync.RWMutex
 	idleRoutes    *LegacyRoutes
 	draining      bool

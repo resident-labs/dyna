@@ -26,11 +26,16 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 	for {
 		var bound store.Conversation
 		var problem *contract.Error
+		var wait <-chan struct{}
 		err := s.withConversationProfile(name, func(snapshot conversationProfile) error {
 			snapshot.Agent = true
 			admission, err := s.providerGate.admitModel(ctx, session, snapshot.admitTarget)
 			if err != nil {
 				return err
+			}
+			if admission.Wait != nil {
+				wait = admission.Wait
+				return nil
 			}
 			if admission.Hold == contract.ProviderHoldAgyRetired {
 				problem = invalid(contract.AgyLegacyRetired)
@@ -53,6 +58,12 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 			bound, err = s.store.DispatchAgent(ctx, session.ID, req, generation, admission, snapshot.Harness, snapshot.CompactTokens, s.now())
 			return err
 		})
+		if wait != nil {
+			if err := s.waitProvider(ctx, wait); err != nil {
+				return zero, failure(err)
+			}
+			continue
+		}
 		if problem != nil {
 			return zero, problem
 		}

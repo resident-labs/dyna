@@ -41,8 +41,32 @@ func (row ProviderActivation) Recovering() bool {
 // ProviderActivations is every governed provider and the installation-wide revision, read in one snapshot.
 type ProviderActivations struct {
 	// Revision moves on every change to any provider's row, so an admission read before a change is stale after it.
-	Revision  int64
-	Providers map[contract.AccountProvider]ProviderActivation
+	Revision   int64
+	Providers  map[contract.AccountProvider]ProviderActivation
+	switchDone <-chan struct{}
+}
+
+// SwitchWait returns a wakeup for a transient hold. Any provider finishing
+// its switch wakes all waiters to resolve their profiles again.
+func (a ProviderActivations) SwitchWait(provider contract.AccountProvider) <-chan struct{} {
+	switch a.Providers[provider].State {
+	case contract.ProviderDraining, contract.ProviderSwitching:
+		return a.switchDone
+	}
+	return nil
+}
+
+func (s *Store) finishSwitch(ctx context.Context, fn func(*sql.Tx) error) error {
+	if err := s.Write(ctx, fn); err != nil {
+		return err
+	}
+	s.switchMu.Lock()
+	if s.switchDone != nil {
+		close(s.switchDone)
+		s.switchDone = nil
+	}
+	s.switchMu.Unlock()
+	return nil
 }
 
 // Admission is what the engine admitted one session's work on: the provider's activation (zero for a provider not governed
@@ -54,6 +78,8 @@ type Admission struct {
 	Profile    contract.ProfileName
 	Revision   int64
 	Hold       contract.ProviderHold
+	// Wait is non-nil only for a switch in progress, never a failed switch.
+	Wait <-chan struct{} `json:"-"`
 }
 
 // ErrAdmissionStale refuses an admission made before some provider's activation changed. Admit again.
@@ -87,6 +113,14 @@ func scanActivation(row scanner) (ProviderActivation, error) {
 // ProviderActivations reads every governed provider's row and the revision in one snapshot.
 func (s *Store) ProviderActivations(ctx context.Context) (ProviderActivations, error) {
 	out := ProviderActivations{Providers: map[contract.AccountProvider]ProviderActivation{}}
+	// Subscribe before opening the snapshot so a concurrent commit cannot
+	// slip between seeing the closed route and starting to wait.
+	s.switchMu.Lock()
+	if s.switchDone == nil {
+		s.switchDone = make(chan struct{})
+	}
+	out.switchDone = s.switchDone
+	s.switchMu.Unlock()
 	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return out, err
@@ -148,7 +182,7 @@ func (s *Store) CheckActivation(ctx context.Context, tx *sql.Tx, activation priv
 // needs confirmation again, with the exact possibly live runtime preserved.
 func (s *Store) RecoverProviderSwitches(ctx context.Context, now time.Time) ([]private.Activation, error) {
 	var retry []private.Activation
-	err := s.Write(ctx, func(tx *sql.Tx) error {
+	err := s.finishSwitch(ctx, func(tx *sql.Tx) error {
 		rows, err := queryAll(ctx, tx, scanActivation, "SELECT "+activationColumns+" FROM provider_activations WHERE state IN (?,?)", contract.ProviderDraining, contract.ProviderSwitching)
 		if err != nil {
 			return err
@@ -401,7 +435,7 @@ func (s *Store) ProviderRuntimeStarting(ctx context.Context, attempt private.Act
 // HoldProviderSwitch leaves a switch that stopped short held, with what failed for the owner, and the live runtime as it was
 // recorded. Nothing serves the provider until a run of the switch finishes it.
 func (s *Store) HoldProviderSwitch(ctx context.Context, attempt private.Activation, detail string, now time.Time) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
+	return s.finishSwitch(ctx, func(tx *sql.Tx) error {
 		if err := switchStep(ctx, tx, attempt, "state IN (:draining,:switching)", "state=:held,detail=:detail,updated_at=:now",
 			sql.Named("draining", contract.ProviderDraining), sql.Named("switching", contract.ProviderSwitching), sql.Named("held", contract.ProviderHeld), sql.Named("detail", detail), sql.Named("now", now.UnixMilli())); err != nil {
 			return err
@@ -418,7 +452,7 @@ func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.A
 // PublishProviderReplacement publishes a restored transfer and its new route
 // in the same commit. Never finish a pending refresh by ordinary activation.
 func (s *Store) PublishProviderReplacement(ctx context.Context, attempt private.Activation, transfer *RefreshTransfer, now time.Time) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
+	return s.finishSwitch(ctx, func(tx *sql.Tx) error {
 		var previous int64
 		var old contract.AccountID
 		if err := tx.QueryRowContext(ctx, `SELECT generation,account FROM provider_activations WHERE provider=? AND account<>''`, attempt.Provider).Scan(&previous, &old); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -501,15 +535,18 @@ func (s *Store) wakeWaitingSessions(ctx context.Context, tx *sql.Tx) error {
 }
 
 // ProviderWork counts the work a switch lets settle, within a bound, before it ends the old account's requests and stops the
-// old runtime: the open turns of sessions, and every running agent, workflow agents included, whose provider the store does
-// not know yet.
+// old runtime: the open turns of sessions, and running agents. A granted workflow node
+// without a dispatch or binding is still queued, possibly waiting on this very drain.
+// Keep counting old agents with no grant and local bindings with no digest.
 func (s *Store) ProviderWork(ctx context.Context, sessions []contract.SessionID) (n int, err error) {
 	data, err := json.Marshal(sessions)
 	if err != nil {
 		return 0, err
 	}
 	err = s.read.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM turns WHERE ended_at IS NULL AND session IN (SELECT value FROM json_each(?1)))
-	+ (SELECT COUNT(*) FROM agents WHERE state=?2)`, string(data), AgentRunning).Scan(&n)
+	+ (SELECT COUNT(*) FROM agents a WHERE state=?2 AND (a.dispatch_digest IS NOT NULL OR a.transcript<>''
+	OR NOT EXISTS (SELECT 1 FROM agent_grants g WHERE g.agent=a.id)
+	OR EXISTS (SELECT 1 FROM agent_conversations c WHERE c.session=a.session AND c.agent=a.id)))`, string(data), AgentRunning).Scan(&n)
 	return n, err
 }
 
