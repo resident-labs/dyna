@@ -5,7 +5,7 @@ description: Use when answering Discord messages, configuring front sessions or 
 
 # Discord in Dyna
 
-One bot serves the machine. `dyna_discord` lists your room's server and channel mappings. The answering session and its ancestors can run `dyna discord` `send`, `read`, and `api METHOD PATH`. `instructions` requires room root, and `policy` and `check` require root or owner. Check `dyna discord --help` for flags.
+One bot serves the machine. `dyna_discord` lists your room's server and channel mappings. The answering session and its ancestors can run `dyna discord` `send`, `read`, and `api METHOD PATH`, and read `policy`. `instructions` requires room root, while writing `policy` and running `check` require root or owner. Check `dyna discord --help` for flags.
 
 ## Message delivery and replies
 
