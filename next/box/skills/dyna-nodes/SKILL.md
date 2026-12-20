@@ -1,53 +1,27 @@
 ---
 name: dyna-nodes
-description: Root only. Use when the room needs more or other machines, boxes wait with pool-node or pool-failed, or a host, a node pool or a GPU machine is to be added or removed.
+description: Root only. Use when boxes wait on pool-node or pool-failed, capacity is exhausted, or adding or removing a host, node pool or GPU machine.
 dyna-audience: root
 ---
 
-# Add machines: hosts and node pools
+# Hosts, node pools and GPU machines
 
-Boxes and CI runners run on hosts, machines the engine reaches over SSH. You add a host by hand,
-or a node pool adds them: a script on the engine host rents a machine when a box of a room whose
-rule names the pool has nowhere to go, and gives it back once it is empty.
+Boxes and CI runners run on SSH hosts. Add hosts manually or via a node pool script that rents machines on demand for rooms whose host rule names the pool. All `dyna` commands below use the owner CLI on the engine host (`dyna-admin`).
 
-The `dyna …` commands below are the owner CLI (dyna-admin): bash with host set to the
-engine host named in your prompt. Host switches, CI scale, the rooms a host serves and when a
-change that reaches every room is yours to make are there too.
+## Pool waiting states
 
-## Why a box waits for a pool
+Check `boxReason` in `dyna session list --json` (`cpu`, `memory`, `disk`, `gpu`, `no-gpu` indicate exhausted capacity):
+- `pool-node`: pool is creating a node (up to 15m) or at `--max`. Check `dyna pool list` and close idle sessions or ask the owner to raise `--max`.
+- `pool-failed`: creation failed (retries after 1m, doubling to 1h). Check `dyna pool list` and the engine journal (`pool NAME:` lines).
 
-`session list` gives each box's `boxReason`; dyna-diagnose explains the others. When every allowed
-host stays full (`cpu`, `memory`, `disk`) or none has a free card (`gpu`, `no-gpu`), add a pool or
-a host below. A CI job waits the same way (runners: dyna-ci).
+## Pool script contract
 
-| boxReason | Meaning | Next step |
-|---|---|---|
-| `pool-node` | its pool is creating a node (up to 15 minutes), or is at its max | `dyna pool list`; at max (`6 of 6 nodes`), close sessions that hold nodes or ask the owner to raise it |
-| `pool-failed` | a create failed; retry in 1 minute, doubling to 1 hour | `dyna pool list` |
+Executable starting with `#!`, <=64 KiB, answering three subcommands:
+- `create NAME SIZE`: wait for SSH within 15m, print only `{"ssh": "user@host"}` or `{"ssh": "user@host:port"}` on stdout.
+- `destroy NAME`: exit 0 even when `NAME` is already gone (5m timeout).
+- `list`: print a JSON array of active `NAME`s matching `<pool>-<8 hex>` (5m timeout).
 
-## Write a pool script
-
-Any language, starting with `#!`, at most 64 KiB. It answers three commands:
-
-```
-pool.sh create NAME SIZE   # stdout holds only {"ssh": "user@host"} or {"ssh": "user@host:port"}
-pool.sh destroy NAME       # exits 0 also when NAME is already gone
-pool.sh list               # prints a JSON list of the NAMEs it still has
-```
-
-- NAME is the pool's name followed by `-` and 8 hex digits, so `list` filters on that prefix.
-- `create` returns once the machine answers SSH, within 15 minutes; the others have 5 minutes.
-- SIZE is the box's size; the node needs that size's disk request (table in dyna-images) above
-  the host's floor of 20 GiB (or a tenth of the disk, if more).
-- It runs on the engine host as the engine's user, with only `PATH`, `HOME`, `USER`, `LANG` and
-  `XDG_RUNTIME_DIR` set, so it reads credentials as the owner's own commands do.
-- It runs in a private folder that holds only the engine's copy of the script, not in the folder
-  you added it from: name helpers and credential files by absolute path, or keep it self-contained.
-- A non-zero exit is a failure; the end of stderr goes into the room's notice and `dyna pool list`.
-- A node that fails the host check (Prerequisites, below) or is too small for its box is destroyed
-  as a failed create, so the script starts from an image that has everything ready.
-
-An example over a made-up `rent` command, for a pool named `boats`:
+Runs on the engine host in a private copy folder with only `PATH`, `HOME`, `USER`, `LANG` and `XDG_RUNTIME_DIR` set, so use absolute paths for helpers and credentials. Stderr tail on non-zero exit goes into notices and `dyna pool list`. A node must satisfy `SIZE`'s disk request (`dyna-images`) above the host floor (max of 20 GiB or 10% of disk) plus all host prerequisites below, or Dyna destroys it as failed.
 
 ```bash
 #!/usr/bin/env bash
@@ -55,94 +29,42 @@ set -euo pipefail
 case "$1" in
   create)
     case "$3" in agent|small) plan=s ;; medium) plan=m ;; *) plan=l ;; esac
-    address=$(rent create "$2" --plan "$plan" --image dyna-node --output ip)
-    for _ in $(seq 1 60); do nc -z "$address" 22 2>/dev/null && break; sleep 5; done
-    printf '{"ssh": "dyna@%s"}\n' "$address" ;;
+    ip=$(rent create "$2" --plan "$plan" --image dyna-node --output ip)
+    for _ in $(seq 1 60); do nc -z "$ip" 22 2>/dev/null && break; sleep 5; done
+    printf '{"ssh": "dyna@%s"}\n' "$ip" ;;
   destroy) rent delete "$2" --if-exists ;;
   list) rent list --output names | grep '^boats-' | jq -R . | jq -s . ;;
 esac
 ```
 
-Test it on the engine host before adding it, from another folder and in the same bare environment:
+Test on the engine host from `/tmp` with bare env before adding:
+`env -i PATH=$PATH HOME=$HOME USER=$USER LANG=$LANG XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR /path/to/boats.sh create|list|destroy ...`
+
+## Add, bind and retire a pool
 
 ```bash
-cd /tmp; bare="env -i PATH=$PATH HOME=$HOME USER=$USER LANG=$LANG XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
-$bare /path/to/boats.sh create boats-test0001 agent
-$bare /path/to/boats.sh list       # shows "boats-test0001"
-$bare /path/to/boats.sh destroy boats-test0001
-$bare /path/to/boats.sh list       # no longer shows it; check the provider too
+dyna pool add boats --script ./boats.sh --max 6 --per-session   # or --idle 30m for shared nodes
+dyna room hosts ROOM --only boats                                # at most one pool + non-pool hosts
+dyna pool list
 ```
 
-## Add the pool and point the room at it
+- `--max` includes nodes being created. `--per-session` holds a node while its session is open, dormant included. Shared nodes go after `--idle` (default `30m`, reset by engine restart). Only the owner edits pool settings later (Settings > Pools). Updating a script means removing and re-adding the pool at 0 nodes.
+- Save the room's current rule from `dyna host list` before running `dyna room hosts`. Undo by restoring `--only OLD_LIST` (or `--clear`), then `dyna pool remove boats` once `dyna pool list` shows 0 nodes.
+- Every 10m Dyna reconciles `list`: unknown nodes are reported once and never auto-destroyed (verify and destroy manually). Nodes missing from `list` become lost hosts — if gone for good, run `dyna host remove NODE --discard-boxes` and `dyna session restart` each printed session.
+
+## Add and remove a host by hand
 
 ```bash
-dyna pool add boats --script ./boats.sh --max 6 --per-session
-dyna room hosts ROOM_ID --only boats
-dyna pool list                     # boats  0 of 6 nodes  per session
+dyna host add NAME --ssh user@address --owner-only-admin         # optional --room ROOM (default: all rooms)
+dyna host list
 ```
 
-- `--max` counts nodes being created. `--per-session` gives each box its own node, which goes when
-  the session closes; a shared node with no box or runner goes after `--idle` (default `30m`, reset
-  by an engine restart). Only the owner changes these later, in Settings > Pools. The engine keeps
-  its own copy of the script, so to change the script, undo and add the pool again.
-- `room hosts` replaces the rule whole: at most one pool, plus hosts that are not pool nodes. A
-  pool grows only for a room whose rule names it. Read and record the rule before you replace it,
-  as dyna-admin says under "Room hosts and limits".
-- Check: the room's waiting boxes show `pool-node` in `session list`, then land on a node that
-  `dyna host list` marks `pool boats`.
-- Undo: in each room that names the pool, `dyna room hosts ROOM_ID --only OLD_LIST`, or `--clear`
-  if the room had no rule before; then `dyna pool remove boats` once `dyna pool list` shows 0 nodes.
+`--ssh` takes no port. `--owner-only-admin` is required for compute hosts. For host-exec only, pass `--agents off --ci off` instead (`exec only`, cannot be enabled for agents/CI later). Without FUSE, a compute host serves CI only.
 
-A child's `pool add` or `room hosts` call waits for you as an approval request, unless dyna_room
-lists it among the approvals the owner keeps; deciding requests is in dyna-admin.
+**Compute host prerequisites**: plain `ssh user@address` via `authorized_keys` (no forced command, host key accepted on first contact), bash, `pgrep`, same CPU arch as engine host, cgroup v2 (`cpu`/`memory`/`pids` delegated to user systemd), rootless Podman 5+ (systemd cgroup manager), `git`, `curl`, OpenSSH stream-local forwarding, FUSE with `user_allow_other` in `/etc/fuse.conf`, same absolute `--host-data` path (`pgrep -af -- --host-data` on engine host), >4 GiB RAM and 25 GiB free disk.
 
-## What a node costs and when it goes
+**Remove**: drain first (`dyna host set NAME --agents off --ci off`), drop from room rules, move services (`dyna-services`), and wait for runs (host-exec clears by timeout + 40s), then `dyna host remove NAME`. `--discard-boxes` is only for permanently lost hosts (discards unpushed work and bypasses boxes only). Leftover CI files on disk use mapped IDs (`podman unshare rm -rf PATH`).
 
-- A per-session node stays while its session is open, dormant included: the stopped box holds it.
-- Every 10 minutes the pool compares `list` with its nodes. A machine Dyna has no record of is
-  reported once and never destroyed: check it is not the owner's, then run `destroy` yourself.
-- A node the script no longer lists is a lost host, and its box waits. If it is gone for good, run
-  `dyna host remove NODE --discard-boxes`, then `dyna session restart` for each session it prints.
+## GPU hosts
 
-## Add one machine by hand
-
-```bash
-dyna host add NAME --ssh user@address --owner-only-admin   # --room ROOM_ID: serve that room only
-dyna host list                                              # NAME is listed, with its disk
-```
-
-- `--ssh` takes no port. Without `--room` the host serves every room.
-- `--owner-only-admin` confirms that only the owner administers the machine. Compute hosts need it.
-- For host commands only, use `--agents off --ci off` instead on `host add`. Dyna runs the base
-  host checks and marks it `exec only`. `host set` changes switches, not the host's role.
-- A failed add names the check that failed. Without FUSE a compute host serves CI runners only.
-- Undo: `dyna host remove NAME`, then `dyna host list` no longer shows it. It refuses, naming what
-  holds the host, while a box, CI runner, service, subscription run or host-exec run is on it or a
-  room's rule names it. Drain first: `dyna host set NAME --agents off --ci off` (running jobs
-  finish), a rule without it in each such room, services moved or removed (dyna-services), runs
-  ended (a host-exec run lets go by its timeout plus 40 s, counted from its start, or from when
-  it was lost).
-  `--discard-boxes` is only for a machine gone for good, and gets past none of the others.
-- Removal leaves a compute host's data folder, user units and Podman images. Files CI runners
-  wrote belong to mapped IDs: `podman unshare rm -rf PATH` removes them where `rm` fails.
-
-### Prerequisites for compute hosts and pool nodes
-
-- SSH to a user with bash and procps `pgrep`. The engine runs plain `ssh user@address` as its own
-  user, so the public key its ssh config picks for that address goes in the user's
-  `authorized_keys`, with no forced command. Dyna accepts the host key on first contact.
-- The engine host's CPU architecture; cgroup v2 with `cpu`, `memory` and `pids` delegated to the
-  user's systemd; rootless Podman 5 or later with the systemd cgroup manager; `git`, `curl`,
-  OpenSSH with stream-local forwarding; FUSE, with `user_allow_other` in `/etc/fuse.conf`.
-- The engine's host data folder, one absolute path on every host, creatable by the user (so the
-  same user and home as the other hosts); `pgrep -af -- --host-data` on the engine host shows it.
-- Over 4 GiB of memory, which the host keeps for itself, and 25 GiB free for the smallest box.
-
-## A host with a GPU
-
-A box that asks for a GPU never makes a pool create a node, since a new node brings no card. Add
-a machine that has one by hand (above). On it, once `nvidia-smi` shows the card, copy any existing
-`/etc/cdi/nvidia.yaml` aside, install `nvidia-container-toolkit` and run
-`sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml`; again after a driver or card change.
-Check: `nvidia-ctk cdi list` names the card, Settings > Hosts lists it within 5 minutes, and a test
-session started with `gpu` sees it with `nvidia-smi`. Undo: restore the old file or delete the new.
+GPU requests never trigger pool creation. Add a GPU host manually, install `nvidia-container-toolkit`, back up any existing `/etc/cdi/nvidia.yaml`, and run `sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml` (re-run after driver or card changes). Verify via `nvidia-ctk cdi list`, Settings > Hosts (within 5m), and a test session with `--gpu`.
