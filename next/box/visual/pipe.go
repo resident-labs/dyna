@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -35,18 +34,10 @@ type mediaFeature struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
-type color struct {
-	R int `json:"r"`
-	G int `json:"g"`
-	B int `json:"b"`
-	A int `json:"a"`
-}
 type params struct {
 	URL                   string         `json:"url,omitempty"`
 	TargetID              string         `json:"targetId,omitempty"`
 	Flatten               bool           `json:"flatten,omitempty"`
-	Name                  string         `json:"name,omitempty"`
-	Source                string         `json:"source,omitempty"`
 	Width                 int            `json:"width,omitempty"`
 	Height                int            `json:"height,omitempty"`
 	DeviceScaleFactor     int            `json:"deviceScaleFactor,omitempty"`
@@ -55,17 +46,13 @@ type params struct {
 	ResponseCode          int            `json:"responseCode,omitempty"`
 	ResponseHeaders       []header       `json:"responseHeaders,omitempty"`
 	Body                  string         `json:"body,omitempty"`
-	ErrorReason           string         `json:"errorReason,omitempty"`
 	Expression            string         `json:"expression,omitempty"`
 	ReturnByValue         bool           `json:"returnByValue,omitempty"`
 	AwaitPromise          bool           `json:"awaitPromise,omitempty"`
 	Format                string         `json:"format,omitempty"`
-	Quality               int            `json:"quality,omitempty"`
 	CaptureBeyondViewport bool           `json:"captureBeyondViewport,omitempty"`
 	Clip                  *clip          `json:"clip,omitempty"`
-	Hidden                bool           `json:"hidden,omitempty"`
 	Features              []mediaFeature `json:"features,omitempty"`
-	Color                 *color         `json:"color,omitempty"`
 }
 
 type message struct {
@@ -84,12 +71,8 @@ type client struct {
 	id             int
 	session        string
 	doc            []byte
-	csp            string
-	allowNet       bool
 	loaded         bool
 	documentServed bool
-	blockedNetwork bool
-	hosts          map[string]bool
 	console        []string
 }
 
@@ -205,43 +188,12 @@ func (c *client) call(ctx context.Context, method string, p params, out any) err
 	}
 }
 func (c *client) event(m message) error {
-	// A closed tab may still deliver events; they belong to an earlier page.
 	if m.SessionID != "" && m.SessionID != c.session {
 		return nil
 	}
 	switch m.Method {
-	case "Network.webSocketCreated":
-		var p struct{ URL string }
-		if err := json.Unmarshal(m.Params, &p); err != nil {
-			return err
-		}
-		c.recordURL(p.URL)
-	case "Runtime.bindingCalled":
-		var p struct{ Name, Payload string }
-		if err := json.Unmarshal(m.Params, &p); err != nil {
-			return err
-		}
-		if p.Name == policyBinding {
-			if u := c.recordURL(p.Payload); u != nil && u.Host != "" {
-				c.blockedNetwork = true
-			}
-		}
-	case "Network.requestWillBeSent":
-		var p struct{ Request struct{ URL string } }
-		if err := json.Unmarshal(m.Params, &p); err != nil {
-			return err
-		}
-		c.recordURL(p.Request.URL)
-	case "Network.loadingFailed":
-		var p struct{ BlockedReason string }
-		if err := json.Unmarshal(m.Params, &p); err != nil {
-			return err
-		}
-		if p.BlockedReason != "" {
-			c.blockedNetwork = true
-		}
 	case "Page.loadEventFired":
-		c.loaded = true
+		c.loaded = c.documentServed
 	case "Fetch.requestPaused":
 		var p struct {
 			RequestID    string
@@ -253,24 +205,10 @@ func (c *client) event(m message) error {
 		}
 		if p.Request.URL == "https://visual.invalid/" && p.ResourceType == "Document" && !c.documentServed {
 			c.documentServed = true
-			policy := "connect-src data: blob:"
-			if c.allowNet {
-				policy += " https:"
-			}
-			_, err := c.send("Fetch.fulfillRequest", params{RequestID: p.RequestID, ResponseCode: 200, ResponseHeaders: []header{{"Content-Type", "text/html; charset=utf-8"}, {"Content-Security-Policy", c.csp}, {"Content-Security-Policy", policy}}, Body: base64.StdEncoding.EncodeToString(c.doc)})
+			_, err := c.send("Fetch.fulfillRequest", params{RequestID: p.RequestID, ResponseCode: 200, ResponseHeaders: []header{{"Content-Type", "text/html; charset=utf-8"}, {"Content-Security-Policy", CSP}}, Body: base64.StdEncoding.EncodeToString(c.doc)})
 			return err
 		}
-		if p.Request.URL == "https://visual.invalid/favicon.ico" {
-			_, err := c.send("Fetch.fulfillRequest", params{RequestID: p.RequestID, ResponseCode: 204})
-			return err
-		}
-		u := c.recordURL(p.Request.URL)
-		if c.allowNet && u != nil && u.Scheme == "https" {
-			_, err := c.send("Fetch.continueRequest", params{RequestID: p.RequestID})
-			return err
-		}
-		c.blockedNetwork = true
-		_, err := c.send("Fetch.failRequest", params{RequestID: p.RequestID, ErrorReason: "BlockedByClient"})
+		_, err := c.send("Fetch.continueRequest", params{RequestID: p.RequestID})
 		return err
 	case "Runtime.consoleAPICalled":
 		var p struct {
@@ -280,23 +218,23 @@ func (c *client) event(m message) error {
 				Description string
 			}
 		}
-		_ = json.Unmarshal(m.Params, &p)
-		if p.Type == "error" {
-			var parts []string
-			for _, a := range p.Args {
-				if a.Value != nil {
-					var value string
-					if json.Unmarshal(a.Value, &value) != nil {
-						value = string(a.Value)
-					}
-					parts = append(parts, value)
-				} else {
-					parts = append(parts, a.Description)
-				}
-			}
-			s := strings.Join(parts, " ")
-			c.console = append(c.console, s)
+		if err := json.Unmarshal(m.Params, &p); err != nil {
+			return err
 		}
+
+		var parts []string
+		for _, a := range p.Args {
+			if a.Value != nil {
+				var value string
+				if json.Unmarshal(a.Value, &value) != nil {
+					value = string(a.Value)
+				}
+				parts = append(parts, value)
+			} else {
+				parts = append(parts, a.Description)
+			}
+		}
+		c.console = append(c.console, p.Type+": "+strings.Join(parts, " "))
 	case "Runtime.exceptionThrown":
 		var p struct {
 			ExceptionDetails struct {
@@ -304,15 +242,14 @@ func (c *client) event(m message) error {
 				Exception struct{ Description string }
 			}
 		}
-		_ = json.Unmarshal(m.Params, &p)
+		if err := json.Unmarshal(m.Params, &p); err != nil {
+			return err
+		}
 		s := p.ExceptionDetails.Exception.Description
 		if s == "" {
 			s = p.ExceptionDetails.Text
 		}
-		// Rejected fetch promises from blocked requests belong to the network check.
-		if !(c.blockedNetwork && strings.HasPrefix(s, "TypeError: Failed to fetch") && strings.Contains(p.ExceptionDetails.Text, "in promise")) {
-			c.console = append(c.console, s)
-		}
+		c.console = append(c.console, "exception: "+s)
 	}
 	return nil
 }
@@ -331,23 +268,4 @@ func (c *client) evaluate(ctx context.Context, script string, out any) error {
 		return fmt.Errorf("evaluation failed: %s", r.ExceptionDetails)
 	}
 	return json.Unmarshal(r.Result.Value, out)
-}
-
-// recordURL excludes the synthetic document origin and inline resources.
-func (c *client) recordURL(raw string) *url.URL {
-	u, _ := url.Parse(raw)
-	if u != nil && u.Host != "" && u.Host != "visual.invalid" && u.Scheme != "data" && u.Scheme != "blob" {
-		c.hosts[u.Host] = true
-	}
-	return u
-}
-
-// screenshot captures the top of the page through the same CDP path for every image.
-func (c *client) screenshot(ctx context.Context, width, height int, scale float64) ([]byte, error) {
-	var shot struct{ Data string }
-	err := c.call(ctx, "Page.captureScreenshot", params{Format: "webp", Quality: 82, CaptureBeyondViewport: true, Clip: &clip{Width: width, Height: height, Scale: scale}}, &shot)
-	if err != nil {
-		return nil, err
-	}
-	return base64.StdEncoding.DecodeString(shot.Data)
 }
