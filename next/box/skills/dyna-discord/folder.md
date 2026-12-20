@@ -3,27 +3,27 @@
 The whole server's structure lives in one private folder: `rooms/ROOM/discord/` beside the room's
 AGENTS.md on the engine host (with several whole-server mappings, `discord/SERVER_ID/` each).
 Never put this folder in a repository or copy it into a box. Edit it with bash on the engine host.
-Three actions, for the room's root (tool) and the owner (CLI):
+Three commands, for the room's root (in its box, omitting `ROOM`) and the owner (on the engine host, passing `ROOM`):
 
-| Action | Tool call | Owner CLI | Writes |
-|---|---|---|---|
-| Server to folder | `discord export {server?, force?}` | `dyna discord export ROOM [--server ID] [--force]` | the folder |
-| Compare | `discord plan {server?, prune?}` | `dyna discord plan ROOM [--server ID] [--prune]` | nothing |
-| Folder to server | `discord apply {server?, prune?}` | `dyna discord apply ROOM [--server ID] [--prune]` | Discord, and new ids into the folder |
+| Action | Command | Writes |
+|---|---|---|
+| Server to folder | `dyna discord export [ROOM] [--server ID] [--force]` | the folder |
+| Compare | `dyna discord plan [ROOM] [--server ID] [--prune]` | nothing |
+| Folder to server | `dyna discord apply [ROOM] [--server ID] [--prune]` | Discord, and new ids into the folder |
 
 Use the folder for structure that should last (channels, categories, roles, overwrites, standing
-messages such as rules and welcome, the front policy). Use `api` calls for one-off acts and for
+messages such as rules and welcome, the front policy). Use `dyna discord api` calls for one-off acts and for
 everything about people (membership, moderation).
 
 ## Adopt a server, then change it
-1. `discord export`. It refuses a non-empty folder unless `force`; force replaces configuration
-   files only, keeping messages, policy.yaml and unmanaged areas. It exports no message history
+1. `dyna discord export`. It refuses a non-empty folder unless `--force`; `--force` replaces configuration
+   files only, keeping messages, `policy.yaml` and unmanaged areas. It exports no message history
    and no role membership. Read its report: it names what it left to Discord and why.
-2. `discord plan`: expect `0 changes`. Mark what scripts or other bots feed with `UNMANAGED.md`.
-3. Edit files, `discord plan`, read every line, then `discord apply`. Plan again: `0 changes`.
+2. `dyna discord plan`: expect `0 changes`. Mark what scripts or other bots feed with `UNMANAGED.md`.
+3. Edit files, `dyna discord plan`, read every line, then `dyna discord apply`. Plan again: `0 changes`.
 4. To delete: remove the folder or entry and its name from any `channels:` or `categories:` list,
-   `discord plan` with `prune`, check that the `Delete …` lines are exactly what you mean, then
-   `discord apply` with `prune`.
+   `dyna discord plan --prune`, check that the `Delete …` lines are exactly what you mean, then
+   `dyna discord apply --prune`.
 
 ## The tree
 ```text
@@ -104,7 +104,7 @@ the generated embed. Edit the file and apply to edit the message in place. The f
 message's identity, kept in the engine: renaming the file posts a new message.
 
 ## Reading plan and apply
-- `Create …`, `Change KIND NAME FIELD: before → after.`, `Edit message … in place`, and with prune
+- `Create …`, `Change KIND NAME FIELD: before → after.`, `Edit message … in place`, and with `--prune`
   `Delete KIND NAME (ID …).`; then `N changes; M unchanged.`
 - `X is on the server, not in the folder.`: left alone unless you add it or prune something recorded.
 - Not applied, and plan may still list them as changes: a channel's type and forum tags once it
@@ -116,15 +116,15 @@ message's identity, kept in the engine: renaming the file posts a new message.
   is yours. A message whose post is unclear refuses until you delete any copy and rename its file.
 - Apply order: roles, channels, Community, forum and announcement channels, overwrites, channel and
   role order, AutoMod, messages, prune, policy.yaml.
-- `prune` deletes only objects apply created or the folder adopted and no longer lists, never
+- `--prune` deletes only objects apply created or the folder adopted and no longer lists, never
   messages, and refuses a category holding a channel it is not deleting.
 
 ## When someone changes the server by hand
-Nothing reverts on its own. `discord plan` shows a hand change to anything the folder manages as
-a change, and `discord apply` puts back the fields it applies (not those listed above as not
+Nothing reverts on its own. `dyna discord plan` shows a hand change to anything the folder manages as
+a change, and `dyna discord apply` puts back the fields it applies (not those listed above as not
 applied). To keep a hand change, edit the folder to match: for a move or rename, move or rename
-the folder and fix the `channels:` and `categories:` lists that name it. `discord export` with
-`force` rewrites files in place but does not move or remove folders. A standing message edited or deleted by hand is not noticed:
+the folder and fix the `channels:` and `categories:` lists that name it. `dyna discord export --force`
+rewrites files in place but does not move or remove folders. A standing message edited or deleted by hand is not noticed:
 plan compares the file with what apply last posted, never with the channel. The last 20 applied
 copies of the folder are in `rooms/ROOM/discord-applied/SERVER_ID/`. `hooks.yaml` is recognized
 but not applied yet.

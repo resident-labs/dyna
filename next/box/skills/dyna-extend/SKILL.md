@@ -1,142 +1,66 @@
 ---
 name: dyna-extend
-description: Use when sessions need a skill or MCP server, a procedure is worth saving, an add-on needs changing or removing, or a Pi package blocks a session.
+description: Use when sessions need a skill or MCP server, an add-on needs editing, disabling or removal, or a Pi package blocks a session.
 ---
 
 # Manage skills and MCP servers
 
-Use a skill for instructions and scripts, or an MCP server for tools served by a process or URL.
-Skills reach sessions at their next box start. MCP servers refresh live. Enabling a Pi package
-blocks provider-hosted PiG sessions that receive it (see “Resolve a Pi package hold”).
+Use a skill for instructions and scripts (`dyna skill save PATH`, reaches sessions at next box start) or an MCP server for live tools (`dyna mcp add NAME URL_OR_COMMAND`, refreshes live). Check with `dyna skill list` or `dyna mcp list`, and undo with `dyna skill remove NAME` or `dyna mcp remove NAME` in the same scope.
 
-| Need | Add | Check |
-|---|---|---|
-| A procedure or reference, with its scripts | `dyna skill save PATH` | `dyna skill list` |
-| Tools from an MCP server | `dyna mcp add NAME URL_OR_COMMAND` | `dyna mcp list` |
+## Scope and delivery
 
-Undo a new addition with `dyna skill remove NAME` or `dyna mcp remove NAME` in the same scope.
+- **Your room** (default): no flag, no approval, wins name clashes with global items. Use this unless the owner asks for global.
+- **Every room** (`--global`): waits for approval from the room's root (or the owner when `dyna_room` says so, see `dyna-admin`).
+- **Root only** (`--root-only`): visible only to root sessions. Root-only MCP servers stay off `/box/mcp` (workflow agents cannot see them), and root uses `dyna mcp show|search|read|invoke`. Re-saving the same name preserves `--root-only`.
+- **One repository**: `.pi/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md` loads in boxes on that repo automatically. Dyna commands do not see it, so put a skill there only when the owner asks.
 
-## Choose where it goes
+Shared MCP servers appear live under `/box/mcp/<name>/` and `/box/mcp/search` (a failed server emits a notice without stopping the session). To deliver a skill change immediately, run `dyna session refresh SESSION` and verify `dyna context show skills`.
 
-- **Your room**, the default: no flag, no approval. Add to the room
-  unless the owner tells you otherwise. A room item wins a name clash with a global one.
-- **Every room**, `--global`: the request waits for a decision by the room's root, or by the
-  owner when the root's dyna_room section says so (root: dyna-admin).
-- **Root only**, `--root-only` on save or add: only the root session gets it, and other sessions'
-  `list` does not show it. Root-only MCP servers stay off `/box/mcp` (so workflow agents cannot see
-  them); root inspects and calls them via `dyna mcp show|search|read|invoke`. Saving the same name
-  again keeps the mark.
-- **One repository**: a skill at `.pi/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`
-  loads in boxes on that repository by itself. It changes by commit and PR, and Dyna's commands
-  do not see it. Put a skill there only when the owner asks.
+## Write and save a skill
 
-A session changes only its own room.
-
-## Make it reach sessions now
-
-Check a shared server under `/box/mcp/<name>/` or with `/box/mcp/search`. For a root-only server,
-use `dyna mcp show NAME` as root. A failed server produces a notice without stopping the session.
-For a skill, run `dyna session refresh SESSION` on each session that needs it now. After restart,
-check `dyna context show skills` from that session and read the listed `SKILL.md`.
-
-## Create a skill
-
-A skill is a folder with `SKILL.md` and any files it names by relative path:
+A skill is a folder with `SKILL.md` and optional relative files:
 
 ```markdown
 ---
 name: pdf-tools
-description: Use when you must read or convert a PDF file and plain text tools show nothing.
+description: Use when reading or converting a PDF and plain text tools show nothing.
 ---
 
 Run `scripts/extract.sh FILE`, then read its output.
 ```
 
-- `name` is lowercase letters, digits and single hyphens, up to 64 characters; it, not the
-  folder's name, names the skill. A built-in skill's name (`built-in` in `dyna skill list`) is
-  refused with `NAME is a built-in skill; pick another name`: built-ins cannot be saved over.
-- Every prompt carries the description, up to 1024 characters; the body is read only when the
-  description matches.
+- `name` is lowercase letters, digits and single hyphens, up to 64 chars. It names the skill (not the folder name) and cannot overwrite a `built-in` skill (`NAME is a built-in skill; pick another name`).
+- Every prompt carries `description` (up to 1024 chars), so keep it tight and trigger-first.
 
-Write it to the standard Dyna's own skills meet:
-1. The description says when to open it, in the words of the situation: "Use when …", the
-   symptom, the error text or the task. Under 300 characters; not a list of contents.
-2. Two or three opening sentences say what the thing is; the headings are the reader's tasks.
-3. Every command is exact and copied from a run or from `--help`.
-4. For each change: how to read the current value, change it, check it and undo it, and who may.
-5. Say only the non-obvious (defaults, limits, costs, silent failures), nothing a tool
-   description or the system prompt already says, in under 150 lines. Give outcomes and reasons, and steps in
-   order only where the order matters; no emphasis words such as IMPORTANT or MUST, which make agents overdo a rule.
+Write skills to Dyna's standard:
+1. Trigger-first `description` under 200 chars naming the symptom, refusal or intent (not a table of contents).
+2. Target ~30–85 lines of non-obvious invariants, defaults, limits and gotchas. Never repeat `--help` flags or teach generic Linux/API basics.
+3. Verify every command against `--help` and show one clean example where the shape isn't obvious.
+4. For mutable operations, state how to read, change, verify and undo, plus who owns the change. No `IMPORTANT` or `MUST` boosters.
 
-Save it with `dyna skill save ./pdf-tools`. PATH is a folder, a single `SKILL.md` file (saved
-alone), or a link: a GitHub link to a repository or folder brings the whole folder, and any other
-link must be one `SKILL.md`. Saving copies the files, so save again after each edit; remove it
-with `dyna skill remove pdf-tools`.
+Save with `dyna skill save PATH` where `PATH` is a folder, a single `SKILL.md`, a GitHub repo/folder URL, or a raw `SKILL.md` URL. Saving copies the files, so re-save after edits.
 
-## A skill whose commands run on a host
+**Host-backed skills**: pass `--host HOST` (repeatable, each a registered host) when the skill drives tools on another machine. Boxes see ` · runs on HOST` and run commands through `bash` with `host` (requires a host grant). Re-saving without `--host` keeps existing hosts, while `--host` replaces them.
 
-When the tool a skill drives lives on another machine, give its run-on hosts:
-`dyna skill save ./desk-tools --host HOST`, with `--host` repeated for several. Each must be a
-registered host's name, or the save fails with `no host named HOST`. Boxes then see
-` · runs on HOST` after the description and run its commands with bash's host set; a session
-needs a host grant for that. Nothing is installed on the host. Saving again without `--host`
-keeps the hosts; with `--host` it replaces them.
+## Edit, disable or undo add-ons
 
-## Change an item after adding it
+Re-saving or re-adding an existing name overwrites it in place with no version history (re-enables disabled items, keeps `--root-only`). Keep a copy of the skill folder, MCP definition or hosts from `list` before modifying.
 
-These are owner methods, refused from a box: the room's root runs them with the owner CLI on the
-engine host (dyna-admin); any other session asks its parent. Give `--room ROOM` for a room's
-item and leave it out for a global one.
+These owner-CLI commands run on the engine host (`dyna-admin`, `KIND` is `skill`, `package` or `mcp`):
 
-| Change | Command |
-|---|---|
-| Set a skill's run-on hosts without saving its files | `dyna skill set NAME --host HOST --room ROOM` |
-| Clear them | `dyna skill set NAME --room ROOM` |
-| Copy a skill folder from a registered host | `dyna skill save HOST:PATH --room ROOM` |
-| Turn an item off, or back on | `dyna addon set skill NAME --room ROOM --enabled off` |
-| Make an item root only, or not | `dyna addon set mcp NAME --room ROOM --root-only on` |
+- Set or clear a skill's run-on hosts (omit `--room ROOM` for global): `dyna skill set NAME [--host HOST]... [--room ROOM]` (no `--host` clears)
+- Copy a skill folder from a host: `dyna skill save HOST:PATH (--room ROOM | --global)`
+- Disable/enable or toggle root-only (omit `--room ROOM` for global): `dyna addon set KIND NAME [--room ROOM] --enabled on|off --root-only on|off`
 
-KIND in `addon set` is `skill`, `package` or `mcp`. Check with the kind's `list`, whose columns are
-name, scope, on or off (with "root only"), who added it, and its source.
+## Pi package holds
 
-## Replace an item, and undo it
+Provider runtimes cannot load Pi package extensions, so enabled packages hold hosted PiG sessions (`pi_packages`, shown as `waiting.name: "Pi packages"` in `dyna session list --json`). ACP sessions and workflow agents ignore Pi packages too. List them with `dyna package list`, disable via owner CLI `dyna addon set package NAME [--room ROOM] --enabled off`, and confirm `Pi packages` clears in `dyna session list --json`.
 
-Saving or adding a name that exists replaces that item in the same scope: its root-only mark
-stays, a skill saved without `--host` keeps its hosts, and an item turned off is on again. Dyna
-keeps no old version, so record it first:
-
-- **Skill**: keep a copy of the folder you last saved, and note its scope and hosts from
-  `dyna skill list`. Undo by saving that copy again in the same scope.
-- **MCP server**: note its scope and URL or command from `dyna mcp list`. Add it again with the
-  same name and scope and the new URL or command; do not remove it first. Undo by adding the
-  noted definition again.
-- **Run-on hosts**: note them from `dyna skill list` before `skill set`; undo with `skill set`
-  and the old hosts.
-
-After a change or an undo, refresh and check as in "Make it reach sessions now".
-
-## Resolve a Pi package hold
-
-A provider runtime cannot load Pi package extensions from the box. An enabled package can block
-first activation and hold a hosted PiG session with `pi_packages`. Refreshing the box won't help.
-ACP sessions and workflow agents do not get Pi tools from packages either.
-
-Run `dyna package list` to find enabled room and global packages. A root-only package affects only
-root sessions. To disable a room package without losing its definition, run
-`dyna addon set package NAME --room ROOM --enabled off` with the owner CLI. Omit `--room ROOM`
-for a global package, which affects every room. Check the list again and verify that `Pi packages`
-no longer appears under `waiting.name` in `dyna session list --json`. Re-enabling the package
-with `--enabled on` restores the hold for affected sessions.
-
-## Add an MCP server
+## MCP servers
 
 ```bash
 dyna mcp add docs https://example.com/mcp
 dyna mcp add files -- npx -y @modelcontextprotocol/server-filesystem /box/work
 ```
 
-Put `--` before a command with flags of its own. A command runs inside each box, so the room's
-image must have it (dyna-images). Use 1 to 64 letters, digits, underscores or hyphens; no leading,
-trailing or double underscore. The name `dyna` is reserved.
-Dyna has no place for a server's secret: a token in a URL or argument is stored as plain text that
-`mcp list` prints, so ask the owner instead of adding one.
+Put `--` before commands with their own flags. Commands run inside each box, so the room image must include them (`dyna-images`). Names are 1–64 chars of `[A-Za-z0-9_-]` with no leading, trailing or double underscore (`dyna` is reserved). Dyna has no MCP secret store and `dyna mcp list` prints URLs and args in plain text, so ask the owner before adding anything requiring a token.

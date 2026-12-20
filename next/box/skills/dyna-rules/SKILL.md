@@ -1,44 +1,35 @@
 ---
 name: dyna-rules
-description: Root only. Use when the owner sets a standing rule (even “tell them”), you edit AGENTS.md or it gets long, repetitive or log-like.
+description: Root only. Use when the owner sets a standing rule, or when editing or trimming AGENTS.md.
 dyna-audience: root
 ---
 
 # Writing AGENTS.md rules
 
-Every session reads the global and room AGENTS.md on every request and follows them, so each line
-costs every session tokens and attention, and a long file gets followed less.
+Every session reads the global and room `AGENTS.md` on every request, so every line costs tokens and attention, and a long file is followed less reliably.
 
 ## What belongs
 
 Keep a line only if an agent without it would do the wrong thing.
-- **Rules:** concrete and checkable, stating when they apply and why: "run `go test ./engine` before a PR", not
-  "test well". One bullet each, ending with who decided it and when: `(owner, 2026-11-13)`.
-- **Pointers:** a path, host, command or skill everyone should know of, in one line.
-- **Elsewhere:** procedures go in a skill or a `/box/shared` file; status, history and current work in
-  goals and state files; how a Dyna tool behaves in its description. Overviews of a repository, or
-  anything the code already shows, do not belong here.
-- **Size:** under about 100 lines per file. The global file holds what is true in every room; a room's
-  file holds that room's own rules.
+- **Rules**: concrete and checkable, stating when they apply and why ("run `go test ./engine` before a PR", not "test well"). One bullet each, ending with who decided it and when, like `(owner, 2026-11-13)`.
+- **Pointers**: a path, host, command or skill everyone should know, in one line.
+- **Elsewhere**: procedures belong in a skill or `/box/shared`, current status and work in goals or state files, and tool behavior in tool descriptions. Skip repo overviews and anything the code already shows.
+- **Budget**: under ~100 lines per file. Global `AGENTS.md` holds cross-room rules, and room `AGENTS.md` holds room-specific rules.
 
 ## A rule, not a story
 
-- Write the rule as it stands: "Merge only with an approval on the current head and green CI."
-  Not: "After the incident on 11-03 we decided that…".
-- Change a rule by editing its line, and delete one that no longer applies rather than adding a second line
-  that "replaces" the first.
-- No emphasis words (IMPORTANT, MUST, NEVER in capitals): they make agents apply a rule beyond its reason.
-- Pair each prohibition with what to do instead: "Do not print the token; read it into a variable
-  with …". A list of bare don'ts makes agents timid.
-- Before adding a line, search both files for one it overlaps, and merge the two.
+- State the current rule directly ("Merge only with approval on the current head and green CI"), not the incident history that created it.
+- Edit a rule in place or delete obsolete lines rather than appending a second line that overrides the first.
+- Avoid ALL-CAPS emphasis words (`IMPORTANT`, `MUST`, `NEVER`), which push agents to over-apply a rule beyond its reason.
+- Pair prohibitions with what to do instead ("Read the token into a variable with … rather than printing it"). Bare don'ts make agents timid.
+- Before adding a rule, check both files for overlap and merge duplicates.
 
-## Checking a file
+## Audit checklist
 
-Read it as a new agent would. For each line, ask:
+Read the file as a fresh agent and ask of every line:
 1. Is it still true?
 2. Would an agent go wrong without it?
-3. Is it said once, here, and nowhere else (prompt, skill, tool description)?
-4. Is it a rule, or a story about one?
+3. Is it stated once here and nowhere else (prompt, skill, tool description)?
+4. Is it a standing rule rather than a story?
 
-A line that fails any of these is cut or rewritten. Tell the owner in your next report what you
-removed or rewrote, in one line per change, since the decisions in the file are hers.
+Cut or rewrite any line that fails, and summarize what you removed or rewrote in one line per change in your next report to the owner.

@@ -1,152 +1,65 @@
 ---
 name: dyna-admin
-description: Root only. Use when a call is refused as the owner's or by a room setting, a request waits for your decision, or the owner asks to change a setting (repositories, GitHub writes, CI, hosts, profiles, model accounts, Discord mapping).
+description: Root only. Use when a call is refused as the owner's, an approval request arrives, or room settings, GitHub writes, CI, hosts, profiles or accounts must change.
 dyna-audience: root
 ---
 
-# Run your room's settings
+# Room settings and approvals
 
-Run the owner CLI (`dyna …`) with bash, host set to the engine host named in your prompt (its Files
-line). It reaches the owner socket and acts as the owner, so commands run at once with no approval.
+Run owner commands (`dyna …`) through `bash` with `host` set to the engine host named in your prompt. They reach the owner socket directly and take effect with no approval. `ROOM` is your room's ID (`room_…`) from "This session". A refusal naming a method like `room.set` maps to `dyna room set`. Check `dyna COMMAND --help` for flags.
 
-## Run an owner command
+Commands that run directly in your own box without host exec are `dyna context show`, `dyna room log`, `dyna session list`, `dyna skill|package|mcp list`, `dyna op list|approve|deny`, and `dyna hostexec grant`. Everything else below uses the owner CLI on the engine host.
 
-- ROOM is your room's ID from your prompt's "This session" line; not every command takes the name.
-- `dyna COMMAND --help` is the reference for flags.
-- A refusal of the form "`room.set` is the owner's …" names the method: `room.set` is `dyna room set`.
-- `context show`, `room log`, `session list`, `skill list`, `package list`, `mcp list`, `op decide` and
-  `hostexec request_grant` are your own tool actions; everything else below is `dyna …` on the engine host.
+## Ownership
 
-## Whose change it is
+- **Yours**: settings of your own room. Change, verify, and include the change and undo command in your report.
+- **Every room**: hosts, profiles, model accounts, global add-ons. Change when the owner asked, or when your room is blocked and one command undoes it, and report it. Otherwise ask the owner with `dyna question ask` and continue other work.
+- **The owner's**: anything with no CLI or needing a secret (connecting accounts or keys, web search keys, devices/Connect, GitHub account token, Discord bot token). Ask the owner with the exact setting and value.
 
-- **Yours**: a setting of your own room. Make it, check it, and put the change and its undo command in
-  your report.
-- **Every room**: hosts, profiles, model accounts, global add-ons. Make it when
-  the owner asked for it, or when your room is blocked and one command undoes it; say so in the report.
-  Otherwise ask the owner with question ask and go on with other work.
-- **The owner's**: no command exists, or it needs a secret: connecting an account or setting its key,
-  web search keys, devices and Connect, a room's GitHub account token, the Discord bot token. Ask the
-  owner, naming the exact setting and value you need.
+## Symptom to command
 
-## From symptom to setting
+Read and save the current value before editing so you can undo it, then verify after.
 
-Before a change, read the current value and save it: giving it back with the same command is the undo,
-unless a paragraph below says otherwise. Read again after the change. Rows marked * have a paragraph.
-
-| You see | Change | Read | Whose |
+| Symptom | Command | Read | Scope |
 |---|---|---|---|
-| GitHub write refused* | `room set ROOM --github-writes GROUPS@REPOS` | the refusal | yours |
-| The owner wants local time in input frames | `owner timezone ZONE` (IANA name; `""` clears) | `owner timezone` | the owner's, install-wide |
-| A repository is not in the room | `room repo add ROOM owner/repo`; for someone else's repository, first name the room's own in place of `*`: `room set ROOM --github-writes issues,pulls,projects,actions@owner/a,owner/b` | `room repo list ROOM` | yours |
-| A repository is no longer used by the room | `room repo remove ROOM owner/repo` | `room repo list ROOM` | yours |
-| `runs-on: dyna-…` jobs sit queued | `room repo ci owner/repo --on [--max N] [--hosts A,B]` | dyna_room | yours |
-| New boxes wait or go to the wrong host* | `room hosts ROOM --only [POOL,]HOST,…` | none | yours |
-| Boxes wait while hosts have room* | `room limit ROOM --cpus N --mem SIZE` | `room log` | yours |
-| A session needs a new branch name | `session set-branch SESSION BRANCH` | `session list` | yours |
-| A child needs a host (deploy, GPU) | `hostexec request_grant`, to the child | `host list` | yours |
-| A session needs another account* | `session set-account SESSION ACCOUNT` | none | yours |
-| Out of quota, or the wrong account* | `account limit ACCOUNT …` | `account list` | every room |
-| An add-on breaks, or only root needs it | `addon set KIND NAME …` (dyna-extend) | `skill list` etc. | yours with `--room` |
-| A host is full, degraded or off* | `host set NAME …` | `host list` | every room |
-| A host serves the wrong rooms* | `host limit NAME --room ROOM` or `--all` | Settings > Hosts | every room |
-| A profile's model, ratings or cap | `profile set NAME --FIELD VALUE` | `profile show NAME` | every room |
-| PR events for every open PR | `room repo add ROOM owner/repo --pr-events on` | `room repo list ROOM` | yours |
-| The room should answer on Discord* | `room discord ROOM --server ID …` | `room discord ROOM` | yours |
-| Commits carry the wrong GitHub identity | none: a token goes on stdin | `room github ROOM` | the owner's |
-| A request waits for a decision | see "Decide sessions' requests" | `op list ROOM` | yours |
+| GitHub write refused | `dyna room set ROOM --github-writes GROUPS@REPOS` | the refusal | yours |
+| Owner timezone in input frames | `dyna owner timezone ZONE` (`""` clears) | `dyna owner timezone` | owner's |
+| Add or drop a repo | `dyna room repo add\|remove ROOM owner/repo` (`--pr-events on` for all open PRs) | `dyna room repo list ROOM` | yours |
+| `runs-on: dyna-*` queued | `dyna room repo ci owner/repo --on [--max N] [--hosts A,B]` | `dyna_room` | yours |
+| Wrong placement host | `dyna room hosts ROOM --only [POOL,]HOST,…` | `dyna host list` | yours |
+| Boxes wait on room cap | `dyna room limit ROOM --cpus N --mem SIZE` | `dyna room log` (`room.limits_changed`) | yours |
+| Rename session branch | `dyna session set-branch SESSION BRANCH` | `dyna session list` | yours |
+| Child needs a host | `dyna hostexec grant --host HOST --to SESSION --reason WHY` (in box) | `dyna host list` | yours |
+| Pin session account | `dyna session set-account SESSION ACCOUNT\|auto` | About panel (owner) | yours |
+| Account scope, pref or runtime | `dyna account limit\|refresh\|recreate\|activate\|resume` | `dyna account list [--runtimes]` | every room |
+| Disable or scope add-on | `dyna addon set KIND NAME [--room ROOM] --enabled\|--root-only on\|off` | `dyna skill\|package\|mcp list` | yours with `--room` |
+| Host switches or quarantine | `dyna host set NAME --agents\|--ci on\|off --ci-scale 1-4 --clear-create-problem` | `dyna host list` | every room |
+| Host room filter | `dyna host limit NAME --room ROOM` or `--all` | Settings > Hosts | every room |
+| Profile model, ratings or cap | `dyna profile set NAME --FIELD VALUE` | `dyna profile show NAME` | every room |
+| Discord server or channel map | `dyna room discord ROOM --server ID …` | `dyna room discord ROOM` | yours |
+| Wrong GitHub commit identity | owner sets token on stdin | `dyna room github ROOM` | owner's |
+| Pending approval request | `dyna op approve ID` / `dyna op deny ID --reason WHY` | `dyna op list ROOM` | yours |
 
-Other subjects have their own skill: adding a skill, package or MCP server is dyna-extend; long-running
-containers are dyna-services; node pools and adding machines are dyna-nodes; box images and compose files
-are dyna-images; a local harness on Dyna's accounts is dyna-local-proxy; stuck sessions are dyna-diagnose.
+Related skills cover add-ons (`dyna-extend`), services (`dyna-services`), node pools and hosts (`dyna-nodes`), images and compose (`dyna-images`), local harnesses (`dyna-local-proxy`), and stuck sessions (`dyna-diagnose`).
 
-## What the table cannot hold
+## Non-obvious rules
 
-**GitHub writes.** A new room starts with every group on `*`. The groups are `issues`, `pulls`,
-`projects` and `actions`; REPOS are the room's repositories or `*` (every repository the room lists, later
-ones too), as in `issues,pulls@owner/repo`. Keep other people's repositories out of the list, naming the
-room's own instead of `*` when it lists one: anything posted there reads as the owner's.
-The command replaces the whole setting, so give every group and repository you keep. The refusal names the
-stored value; dyna_room has a GitHub writes line only while it is on, with `*` expanded, so keep `*` from
-the refusal. A repository must be in the room first. Undo with the saved value or `--github-writes off`.
-Merges, deletes, approving reviews, pushes and file writes through the API, releases and repository
-settings stay refused with every group on; those go through a host grant and `gh` on a host, or to the owner.
+- **GitHub writes**: new rooms start with `issues,pulls,projects,actions@*`. The flag replaces the whole setting, so keep every group and repo you want (`*` expands in `dyna_room`, so read the stored value from the refusal). Before adding someone else's repo to the room, replace `*` with your room's own repos because posts there read as the owner. Undo with the saved value or `--github-writes off`. Merges, deletes, approving reviews, pushes, releases and repo settings stay refused even with every group on.
+- **GitHub identity**: attribution is the owner's choice. Do not change `room github ROOM`.
+- **Room hosts, CI hosts and limits**: `dyna host list` prints each room's host rule at the bottom. `--only` replaces the whole rule (`--clear` removes it), while existing boxes stay put. `room repo ci --hosts` overrides CI runners only (`--hosts ''` clears it to follow the room). `room limit` requires both `--cpus` and `--mem` (`0` means unlimited).
+- **Accounts and runtimes**: `ACCOUNT` takes a label or ID from `dyna account list` (use ID on duplicates). `dyna account list --runtimes` shows recorded activations (`published`, `target`, `held`), not a live health check. For any idle published provider runtime (including `agy` and `vibe`), `dyna account refresh ACCOUNT_ID [GENERATION --confirm]` reloads and resumes existing conversations while `dyna account recreate ACCOUNT_ID [GENERATION --confirm]` discards native conversations and starts fresh (also abandons a held refresh of that generation). `dyna account activate ACCOUNT [--confirm]` switches a provider's active account or recovers a held provider (`refresh` cannot recover a hold). `dyna account limit` keeps omitted flags (`--prefer` applies only to proxy providers without a runtime). `session set-account` cannot override an activated provider account and no CLI prints a session's choice, so set it only on sessions with none and undo with `auto`. Custom OpenAI-compatible servers added in Settings > Accounts use `custom-<name>/<model>`. Antigravity (`agy`/`google`) and Vibe (`vibe`/`mistral`, defaults `mistral-large-4-0`, `native`) run in isolated CLI runtimes. Sign-in import is owner-only.
+- **Hosts**: `exec only` hosts cannot run agents or CI. Read the current `--ci-scale` (1 to 4) in `dyna host list` before changing it. `host limit` replaces the host's room list, which only Settings > Hosts shows, so ask the owner before editing a restricted host.
+- **Discord**: undo a new mapping with `--remove`, or reapply the saved session and `--instructions-file`. Ask the owner before enabling `--channel ID --bots` (`--bots=false` undoes it).
 
-**GitHub account.** Attribution is the owner's choice: do not set or change a room's GitHub account. If
-commits read under the wrong name, tell the owner what `room github ROOM` prints.
+## Decide approval requests
 
-**Repository CI hosts.** `room repo ci REPO --on --hosts A,B` replaces the CI host list for the repository's default room. It names hosts and at most one pool; hosts still need ci on. This list overrides the room's rule for runners, not agent boxes. `--hosts ''` clears it to follow the room; omitting `--hosts` keeps it. The Dyna CI runners context line shows a list when set.
+Requests arrive with a card and ID. Run `dyna op approve ID` or `dyna op deny ID --reason WHY` (the requester reads your reason). Pending requests expire after 24 hours, except host grants which wait until decided or the session closes.
 
-**Room hosts and limits.** No command prints a room's host rule: take the current one from your earlier
-report, the room's state file or the `op.requested` card that set it. `--only` names the whole rule, so
-record the new one there too. Undo with `--clear` when the room had no rule; ask the owner for an older
-rule you do not know. A pool in the rule is dyna-nodes. Boxes already placed stay; `session list` shows
-where new ones start. `room limit` needs both `--cpus`
-and `--mem` (`0` is unlimited); `room log` type `room.limits_changed` shows the last values set.
+You decide host grants when you are the nearest ancestor holding the host, plus global add-ons, room host rules and node pools unless `dyna_room` lists them under "Approvals the owner keeps".
 
-**Accounts.** ACCOUNT is the label or ID that `account list` prints; use the ID when labels repeat.
-`account list --runtimes` shows the engine’s recorded provider switches, not a health check. A listed provider
-uses one account across rooms. `published` is the last account published, `target` the requested one. A held
-provider serves nothing. Report its reason to the owner; changing preferences or clearing a cooldown cannot
-repair it. The owner can retry activation from the engine even when the room root cannot run. Check outstanding
-work before sending a fresh wake: a lost turn may already have acted.
+- **Host grant**: approve a named host the task needs. Deny the engine host and `*` (full owner power) and run the owner command yourself.
+- **Global add-on**: inspect the full skill, package source or MCP command. Deny room-only items ("add without `--global`"). Approve removals only when broken or replaced.
+- **Room host rule**: check `dyna host list` that every named host exists, is healthy and has `agents on`.
+- **Node pool**: read the whole script (runs on engine host, spends money). Approve only provider create/destroy/list scripts with bounded `max`, and report the pool and `max` to the owner.
 
-`account limit ACCOUNT --rooms ROOM,…|all` sets the rooms it serves. For providers without a runtime,
-`--prefer ROOM,…|none` sets the served rooms that use it first while it has quota. Omitted flags preserve
-their lists. A session's choice (`session set-account`, SESSION from `session list`) wins over a room's
-preference but cannot override an activated account: a conflicting choice holds the session. No
-command prints a session's current choice (the owner sees it on its About panel), so set one only on a
-session with none, undo with `session set-account SESSION auto`, and ask the owner to change an existing
-one. Connecting, removing or renaming an account and its key are the owner's, in Settings > Accounts.
-Any OpenAI-compatible server, a local one on the engine host included (the proxy runs there, so
-`http://127.0.0.1:PORT/v1` works), is added there with Add provider; its models are then named
-`custom-<name>/<model>`, and that name is what `profile set NAME --model` and `--allowed-models` take.
-Antigravity (`--harness agy --provider google`) and Mistral Vibe (`--harness vibe --provider mistral`)
-use isolated CLI runtimes, not the model proxy. Use only an available profile from context. Vibe defaults
-to `mistral-large-4-0` with the model's own thinking level (`native`). Sign-in import and activation are
-owner operations on the engine host; never copy a sign-in to a box or paste it into a message.
-
-**Hosts.** You cannot enable agents or CI on a host that `host list` marks `exec only`.
-Choose a verified compute host: `host list` shows its switches and, while CI is on, its CI scale.
-`host set NAME --agents on|off --ci on|off --ci-scale N` changes them; N is an integer from 1 to 4.
-Do not change a scale you could not read.
-`host set NAME --clear-create-problem` clears a create failure that blocks boxes. What runs on a host stays
-until it stops; a degraded host takes no new boxes until a probe succeeds. Adding a host is dyna-nodes.
-
-**Host rooms.** `host limit` replaces the rooms a host serves. The CLI does not print them; the owner sees
-them as Rooms it serves in Settings > Hosts. Unless the host serves every room, ask the owner for that list
-before you change it, and undo with it or `--all`.
-
-**Discord.** `room discord ROOM` lists the mappings; save the one you change. Undo a new mapping with its
-`--server` (and `--channel`) and `--remove`; undo a change by mapping again with the saved session and instructions (`--session NAME --instructions-file FILE`). `--channel ID --bots` lets other bots into that channel (`--bots=false` undoes it); ask the owner first.
-
-## Decide sessions' requests
-
-A request reaches you as an input "as an approval request", with its card and the line "Decide it with op
-decide, id …". Decide it with `op decide`; the requester reads your reason. A pending request expires
-after 24 hours, except a host grant, which waits until it is decided or its session closes.
-
-Which kinds you decide: host grants, when you are the nearest session above the requester that holds the
-host; and global add-ons, room host rules and node pools, except the kinds your dyna_room section lists
-under "Approvals the owner keeps". With no such line you decide all three; the owner's kinds wait for the owner.
-
-Decide by reading what the card asks for, not only its reason:
-- **Host grant.** Approve a named host the task needs: a GPU, a device on a desktop, a deploy the room's
-  AGENTS.md allows. Deny the engine host and every host (`*`): the card warns that they give full owner
-  power. Run the owner command for the session yourself instead.
-- **Global add-on** (a skill, package or MCP server for every room, or its removal). Read the skill text,
-  the package source or the MCP command. Approve what is useful beyond this room and does nothing you have
-  not read. Deny with "add it to the room without --global" when only this room needs it; a room add needs
-  no approval. Approve a removal only when the add-on is broken or replaced: every room loses it.
-- **Room host rule.** Check `host list`: approve when the named hosts exist, are healthy and have agents on.
-  Deny a rule whose hosts would leave new boxes waiting forever (degraded, agents off, exec only).
-- **Node pool.** It spends money, and its script runs on the engine host. Read the whole script: approve
-  when it only calls its provider to create, destroy and list nodes, the room needs the machines (boxes
-  waiting for capacity, a GPU no host has) and `max` is no more than that need. Deny anything else.
-  Name the pool and its `max` in your report to the owner. dyna-nodes describes what a pool script does.
-
-After you approve, the operation runs and the requester hears its result.
-
-## After a change
-
-- Retry the call that was refused, or post to the session that was refused that it can retry.
-- In your report: what you changed, why, its undo command, and whether it reaches every room.
+After any change, retry the refused call or tell the waiting session it can retry, and include the change, reason, undo command and scope in your report.

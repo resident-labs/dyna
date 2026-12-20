@@ -1,27 +1,18 @@
 ---
 name: dyna-ci
-description: Use when you write, debug or speed up a GitHub Actions workflow, or its runs look stuck.
+description: Use when writing, debugging or speeding up a GitHub Actions workflow on Dyna runners, or when CI runs look stuck.
 ---
 
-# Run GitHub Actions on Dyna's runners
+# GitHub Actions on Dyna runners
 
-Dyna runs one container per job, sized by `runs-on`, on a host with CI on. dyna_room's "Dyna CI runners" line lists
-served repositories and any repository host override. Without an override, runners follow `room hosts ROOM --only`,
-as boxes do. Turning runners on or off, setting their maximum, and picking hosts are root's (dyna-admin); other
-sessions ask their parent.
+Dyna runs one ephemeral container per job on hosts with CI enabled. `dyna_room` lists served repositories and any per-repo host override under "Dyna CI runners". Without an override, runners follow `room hosts ROOM --only`. Enabling runners, caps and hosts is root's (`dyna-admin`).
 
-## Route a job
+## Route jobs safely
 
-`runs-on` names one label alone, not an array with `self-hosted`: `dyna-small` (2 CPUs, 4 GiB), `dyna-medium`
-(4, 8 GiB), `dyna-large` (8, 16 GiB) or `dyna-xlarge` (16, 32 GiB). Before any step, `always()` and action pre
-steps included, the runner refuses a job from another repository and any event but `push`, `workflow_dispatch` and
-a `pull_request` from the same repository; its "Set up runner" log says why. So fork PRs go to GitHub, and PR code
-is never built under `pull_request_target`. A runner ends after 6 hours: keep `timeout-minutes` well under 360.
+`runs-on` takes a single label, never an array with `self-hosted`: `dyna-small` (2 CPUs, 4 GiB), `dyna-medium` (4, 8 GiB), `dyna-large` (8, 16 GiB) or `dyna-xlarge` (16, 32 GiB). Before any step (including `always()` and pre steps), the runner refuses jobs from another repo and every event except `push`, `workflow_dispatch` and same-repo `pull_request` ("Set up runner" logs why). Route fork PRs to GitHub and never build PR code under `pull_request_target`. Runners stop at 6 hours, so keep `timeout-minutes` well under 360.
 
-While the pool serves the repository, the engine keeps its variable `DYNA_CI_POOL_UNTIL` at a Unix time 15 minutes
-ahead, renewed every 5 minutes. This job, under `jobs:`, sends the events the runner refuses (fork PRs, `schedule`,
-`workflow_run`, `pull_request_target` and the rest), and every job while the pool is down, to GitHub; a job then
-sets `needs: route` and `runs-on: ${{ needs.route.outputs.runner }}`:
+While the pool serves a repo, Dyna renews repo variable `DYNA_CI_POOL_UNTIL` every 5 minutes to 15 minutes ahead. Gate jobs with `needs: route` and `runs-on: ${{ needs.route.outputs.runner }}`:
+
 ```yaml
   route:
     runs-on: ubuntu-latest
@@ -38,83 +29,40 @@ sets `needs: route` and `runs-on: ${{ needs.route.outputs.runner }}`:
           [ "$SERVED" = true ] && [ "${LEASE:-0}" -gt "$(date +%s)" ] && r=dyna-medium || r=ubuntu-latest
           echo "runner=$r" >> "$GITHUB_OUTPUT"
 ```
-The route is fixed once picked: if the pool dies after that, its jobs wait for a runner, up to GitHub's 24 hours.
-Copy `pool-watch.py` from this skill to `.github/` and add this job with no `name:`. It cancels after 20 minutes
-without progress and two looks 3 minutes apart finding no repository pool job running or just finished.
+
+If the pool dies after routing, jobs wait up to 24 hours. Copy `pool-watch.py` from this skill folder to `.github/` and add this job with no `name:` (cancels after 20 minutes without progress and two checks 3 minutes apart with no active pool job):
+
 ```yaml
   pool-watch:
     needs: route
     if: startsWith(needs.route.outputs.runner, 'dyna-')
     runs-on: ubuntu-latest
     timeout-minutes: 360
-    permissions:
-      actions: write
-      contents: read
+    permissions: { actions: write, contents: read }
     steps:
       - uses: actions/checkout@v4
-      - env:
-          GH_TOKEN: ${{ github.token }}
+      - env: { GH_TOKEN: ${{ github.token }} }
         run: python3 .github/pool-watch.py
 ```
 
-## Files, tools and network
+## Runner environment and caches
 
-The job runs as user 1001 on a read-only root, so `apt-get` and `sudo` fail. The image is Ubuntu 24.04 with
-build-essential, git, curl, jq and python3, without Go, Node or Rust: setup actions install them. `$HOME` (with the
-checkout) and `/tmp` are tmpfs, each capped at three quarters of the size's memory and counted against it.
-`/build` (`DYNA_CI_BUILD`) is the host slot's persistent folder: its `cargo` is mounted at `CARGO_HOME` and its
-`target` at `CARGO_TARGET_DIR`, the paths a box of the repository uses. A slot is emptied when it switches
-repositories. A folder over its cap when a job starts (80 GiB, less on a small disk, never under 40 GiB) loses
-`target`, then everything. `DYNA_CI_CACHE` is the host's box cache, read-only; it does not contain `/build`.
-
-`/keep` (`DYNA_CI_KEEP`) is writable by concurrent jobs of this repository on this host, including same-repo PRs;
-fork PRs are refused. Other hosts start cold. Key entries by input hash. Write temporary files inside `/keep`, then
-`mv` them into place (`/tmp` and `$HOME` are tmpfs). This cache is neither in GitHub's cache nor the shared box cache.
-A runner start empties it above 20 GiB if idle; low disk space can reclaim it sooner.
-
-The only network is an HTTPS proxy (`https_proxy`) to port 443 of public addresses: plain HTTP, SSH remotes such as
-`git@github.com:`, other ports and private or LAN addresses fail, as does a tool that ignores the proxy.
+- Runs as user 1001 on a read-only root (`apt-get` and `sudo` fail). Ubuntu 24.04 with `build-essential`, `git`, `curl`, `jq`, `python3` (no Go, Node or Rust, so use setup actions).
+- `$HOME` (with checkout) and `/tmp` are tmpfs, each capped at 3/4 of runner memory and counted against it.
+- `/build` (`DYNA_CI_BUILD`) persists per host slot with `cargo` mounted at `CARGO_HOME` and `target` at `CARGO_TARGET_DIR` (matching boxes). Switching repos clears the slot. Exceeding its cap (40–80 GiB) drops `target`, then everything. `DYNA_CI_CACHE` is the host's read-only box cache (excludes `/build`).
+- `/keep` (`DYNA_CI_KEEP`) is writable across concurrent same-repo jobs on that host (20 GiB cap, reclaimed on low disk, cold on other hosts). Key entries by input hash and write temp files inside `/keep` before `mv`.
+- Network is HTTPS-only via `https_proxy` to public port 443. Plain HTTP, `git@github.com:` SSH remotes, other ports, LAN addresses and proxy-ignoring tools fail.
 
 ## Speed up Rust builds
 
-On Dyna, rustc runs through `RUSTC_WRAPPER=sccache` into the host's compiler cache, shared with its boxes; a cache
-failure falls back to compiling, and an empty `RUSTC_WRAPPER` opts out. Set `CARGO_INCREMENTAL=0` (or the profile
-below) for the workspace's own crates to hit it. Keys hold paths and every `CARGO_` variable: setting `CARGO_HOME`,
-`CARGO_TARGET_DIR` or another, such as `CARGO_TERM_COLOR`, misses what boxes built. A profile for CI keeps `dev` as
-it is: `[profile.ci]` with `inherits = "dev"`, `debug = 0` and `incremental = false`; run `cargo test --profile ci`.
-Jobs on GitHub-hosted runners start on a fresh machine: after the toolchain step, add a step with
-`if: runner.environment == 'github-hosted'` and `uses: Swatinem/rust-cache@v2`. On Dyna, add no `actions/cache`
-for `target`: `/build` and sccache already cover it, and moving it through the proxy makes it slower.
+`RUSTC_WRAPPER=sccache` is set and shared with boxes (empty opts out, and cache errors fall back to compiling). Set `CARGO_INCREMENTAL=0` or add `[profile.ci]` (`inherits = "dev"`, `debug = 0`, `incremental = false`) and run `cargo test --profile ci`. Do not override `CARGO_HOME`, `CARGO_TARGET_DIR` or extra `CARGO_*` vars like `CARGO_TERM_COLOR` because they bust sccache keys. On GitHub-hosted runners only, add `Swatinem/rust-cache@v2` with `if: runner.environment == 'github-hosted'`. Skip `actions/cache` for `target` on Dyna.
 
-## Add packages to the runner image
+## Custom `ci-runner` room image
 
-A room image named `ci-runner` adds layers for every repository of the room, and a PR cannot change it. Ask your
-parent first, since every job of the room gets it. Its folder holds a Containerfile:
-```Dockerfile
-ARG DYNA_CI_BASE
-FROM ${DYNA_CI_BASE}
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends mesa-vulkan-drivers && rm -rf /var/lib/apt/lists/*
-USER 1001:1001
-```
-Run `dyna image show ci-runner` and keep the old folder (show gives file names, not contents). Replace it with
-`dyna image save ci-runner ./dir`. Dyna still sets user, entrypoint,
-read-only root and network. Hosts build on demand and fall back to the shared image on error; root reads errors
-in `dyna host list` (dyna-admin). Undo by saving the kept folder again or running `dyna image remove ci-runner`.
+Ask your parent first because it applies to every repo in the room and PRs cannot alter it. Start from `ARG DYNA_CI_BASE` and `FROM ${DYNA_CI_BASE}`, install packages as `USER root`, and end with `USER 1001:1001` (Dyna still enforces user, entrypoint, read-only root and network). Save the old folder first because `dyna image show ci-runner` lists filenames without extra file contents, then run `dyna image save ci-runner ./dir`. Build errors fall back to the shared image (root checks `dyna host list` via `dyna-admin`). Undo by re-saving the old folder or `dyna image remove ci-runner`.
 
-## Inspect and control a run
+## Inspect and debug stuck runs
 
-Use `gh` (`-R owner/repo`): `gh run list -R owner/repo`, job step status via `gh run view RUN -R owner/repo`, and
-finished logs via `gh run view --job JOB -R owner/repo --log` (running jobs have no logs; if fallback logs show
-`UNKNOWN STEP`, check `gh api repos/owner/repo/actions/runs/RUN/jobs`). Dispatch/rerun/cancel use `gh workflow run`,
-`gh run rerun` and `gh run cancel` with `actions` writes, else ask your parent.
+Use `gh` with `-R owner/repo`: `gh run list -R owner/repo`, job step status with `gh run view RUN -R owner/repo`, and finished logs with `gh run view --job JOB -R owner/repo --log` (running jobs have no logs, and if logs show `UNKNOWN STEP`, check `gh api repos/owner/repo/actions/runs/RUN/jobs`). `gh workflow run`, `gh run rerun` and `gh run cancel` need `actions` writes.
 
-## When runs look stuck
-
-Check in order: a queued run with no jobs is not expanded by GitHub yet; a job on `ubuntu-latest` or a "GitHub
-Actions" runner never touches Dyna; during an Actions or Webhooks incident on https://www.githubstatus.com, wait
-for recovery without rerunning or pushing; a `dyna-*` job of a repository off the "Dyna CI runners" line never
-runs. A `dyna-*` job waiting while other pool jobs of the repository run is behind a busy pool: let it wait. One
-waiting while none run or just finished points at a dead pool: once the `pool-watch` job (or you) cancelled the
-run, rerun it after `DYNA_CI_POOL_UNTIL` has passed, so it routes to GitHub, and tell your parent the run ID, the
-job's label and the wait (root: dyna-diagnose).
+Triage stuck runs in order: queued run with no jobs (GitHub hasn't expanded it) -> `ubuntu-latest` / GitHub Actions runner (not Dyna) -> incident on `https://www.githubstatus.com` (wait) -> repo absent from "Dyna CI runners" -> other pool jobs running for the repo (busy pool, wait) -> dead pool (after `pool-watch` or you cancel, wait past `DYNA_CI_POOL_UNTIL` and rerun to route to GitHub, then report run ID, label and wait, and root checks `dyna-diagnose`).
