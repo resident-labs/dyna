@@ -40,7 +40,21 @@ func replay(events ...agent.AgentEvent) contract.TurnEnded {
 	return t.result
 }
 
-// A steer that lands once the agent stopped runs in the same turn, and the answer to the earlier input must survive it.
+func TestOnlyAToolFreeStopAnswersTheTurn(t *testing.T) {
+	for _, e := range []agent.AgentEvent{narrated, assistant(ai.StopReasonStop, ai.ToolCall{ID: "a"}), assistant(ai.StopReasonError), assistant(ai.StopReasonLength), assistant(ai.StopReasonAborted), steered} {
+		tr := newTurn("turn_a", nil)
+		tr.event(answer)
+		if !tr.answered {
+			t.Fatal("tool-free stop did not answer")
+		}
+		tr.event(e)
+		if tr.answered {
+			t.Errorf("unexpected answer after %+v", e)
+		}
+	}
+}
+
+// Workflow workers can still read a steer after a closing answer.
 func TestAnswerBeforeASteerStaysInTheFinalText(t *testing.T) {
 	noted := assistant(ai.StopReasonStop, ai.TextContent{Text: "noted"})
 	if got := replay(answer, steered, noted, settled); got.Final != "answer\n\nnoted" {

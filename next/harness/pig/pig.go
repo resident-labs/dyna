@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MichaelKinsy/PiG/agent"
@@ -56,6 +57,8 @@ type Config struct {
 	// SkipBuiltinTools removes PiG’s native workspace tools from the registry.
 	// Provider workers accept only tools registered by their remote extensions.
 	SkipBuiltinTools bool
+	// Workflow workers have no engine delivery queue to replay unread steers on the next turn.
+	Workflow bool
 	// ResultTool is a workflow step's return tool. On success its JSON details end the turn and become the result.
 	// Workers with a result tool also retain the individual closing messages for a text fallback.
 	ResultTool *extension.ToolDefinition
@@ -93,7 +96,7 @@ type Harness struct {
 	// queue orders inputs against the end of a run: Steer and FollowUp queue only while running, and the run's end clears
 	// the queue. It is not mu, which the session's listener takes while a steer emits its queue update.
 	queue   sync.Mutex
-	running bool
+	running atomic.Bool
 }
 
 var _ harness.Harness = (*Harness)(nil)
@@ -238,6 +241,20 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 			return previous(ctx, turn)
 		})
 	}
+	deferUnread := !c.Workflow && c.ResultTool == nil
+	if deferUnread {
+		previous := h.session.Agent().FinishTurnHook()
+		h.session.Agent().SetFinishTurn(func(ctx context.Context, turn agent.AgentTurnContext) (*agent.AgentTurnDecision, error) {
+			// PiG polls both queues after FinishTurn. Wait for any in-flight steer here, outside
+			// the message listener, since queue changes synchronously call that listener too.
+			if !h.running.Load() {
+				if err := h.ClearQueue(ctx); err != nil {
+					return nil, err
+				}
+			}
+			return previous(ctx, turn)
+		})
+	}
 	if c.TaskCompleted != nil {
 		previous := h.session.Agent().FinishTurnHook()
 		h.session.Agent().SetFinishTurn(func(ctx context.Context, turn agent.AgentTurnContext) (*agent.AgentTurnDecision, error) {
@@ -282,6 +299,9 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 		defer h.mu.Unlock()
 		if h.turn != nil {
 			h.turn.event(e)
+			if deferUnread && h.turn.answered {
+				h.running.Store(false)
+			}
 		}
 	})
 	var ui extension.UIContext = extension.NoopUIContext
@@ -404,9 +424,7 @@ func (h *Harness) run(ctx context.Context, id contract.TurnID, send func(context
 	h.mu.Lock()
 	h.turn = t
 	h.mu.Unlock()
-	h.queue.Lock()
-	h.running = true
-	h.queue.Unlock()
+	h.running.Store(true)
 	sent := make(chan error, 1)
 	h.sends.Go(func() {
 		defer finish()
@@ -424,7 +442,7 @@ func (h *Harness) run(ctx context.Context, id contract.TurnID, send func(context
 	// A run that ended takes no input, however it ended. An input queued after its last look at the queue reaches no
 	// request, so the end of every run drops it, a failed one too, and the runner's ClearQueue then finds nothing.
 	h.queue.Lock()
-	h.running = false
+	h.running.Store(false)
 	h.session.ClearQueue()
 	h.queue.Unlock()
 	h.mu.Lock()
@@ -436,7 +454,7 @@ func (h *Harness) run(ctx context.Context, id contract.TurnID, send func(context
 func (h *Harness) Steer(ctx context.Context, input contract.TurnInput) error {
 	h.queue.Lock()
 	defer h.queue.Unlock()
-	if !h.running {
+	if !h.running.Load() {
 		return harness.ErrNoTurn
 	}
 	_, err := h.session.Steer(ctx, input.Text, nil, &coding.QueueInputOptions{Members: members(input)})
@@ -446,7 +464,7 @@ func (h *Harness) Steer(ctx context.Context, input contract.TurnInput) error {
 func (h *Harness) FollowUp(ctx context.Context, input contract.TurnInput) error {
 	h.queue.Lock()
 	defer h.queue.Unlock()
-	if !h.running {
+	if !h.running.Load() {
 		return harness.ErrNoTurn
 	}
 	_, err := h.session.FollowUp(ctx, input.Text, nil, &coding.QueueInputOptions{Members: members(input)})
