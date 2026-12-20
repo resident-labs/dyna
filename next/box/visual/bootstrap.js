@@ -53,7 +53,7 @@
   };
   addEventListener('DOMContentLoaded', () => {
     let queued = false, lastViewport = 0;
-    const measure = () => {
+    const measure = (force = false) => {
       queued = false;
       const body = document.body;
       if (!body) return;
@@ -61,11 +61,14 @@
       // A vh-sized child plus padding grows by the same amount as its viewport.
       // Stop feeding that delta back to the parent. Content changes at a fixed
       // viewport and width-driven reflows still get measured normally.
-      if (lastViewport && innerHeight !== lastViewport && next - height === innerHeight - lastViewport) return;
+      if (!force && lastViewport && innerHeight !== lastViewport && next - height === innerHeight - lastViewport) return;
       lastViewport = innerHeight;
-      if (height !== next || !height) notify('height', height = next);
+      if (force || height !== next || !height) notify('height', height = next);
     };
-    const schedule = () => { if (!queued) { queued = true; requestAnimationFrame(measure); } };
+    const schedule = () => { if (!queued) { queued = true; requestAnimationFrame(() => measure()); } };
+    addEventListener('message', event => {
+      if (event.source === parent && event.data?.visual === 'measure') measure(true);
+    });
     new ResizeObserver(schedule).observe(document.body);
     new MutationObserver(schedule).observe(root, {subtree:true, childList:true, attributes:true, characterData:true});
     addEventListener('resize', schedule);

@@ -299,11 +299,11 @@
   }
 </script>
 
-{#snippet message(key: string, text: string, attachments: Attachment[] | null | undefined, room: string, at?: string, data?: import("../contract.gen.ts").JSONData, dataRef?: import("../contract.gen.ts").PostDataRef | null, dataAttachment?: number | null, from: Principal = { kind: "session", session })}
-  <Markdown rhythm="thread" {text} {room} source={{ key, from, at: at ?? "" }} />
+{#snippet message(key: string, text: string, attachments: Attachment[] | null | undefined, at?: string, data?: import("../contract.gen.ts").JSONData, dataRef?: import("../contract.gen.ts").PostDataRef | null, dataAttachment?: number | null, from: Principal = { kind: "session", session })}
+  <Markdown rhythm="thread" {text} source={{ key, from, at: at ?? "" }} />
   {#if data !== undefined || dataRef}{#key dataRef?.file.sha256}<PostData value={data} reference={dataRef} />{/key}{/if}
   {@const shownAttachments = visibleAttachments(attachments ?? [],dataAttachment)}
-  {#if shownAttachments.length}<PostAttachments onmedia={position => openMedia(key, shownAttachments[position].position)} attachments={shownAttachments.map(({file})=>file)} {room} session={from.session} />{/if}
+  {#if shownAttachments.length}<PostAttachments onmedia={position => openMedia(key, shownAttachments[position].position)} attachments={shownAttachments.map(({file})=>file)} />{/if}
 {/snippet}
 
 {#snippet textRetry(turn: TranscriptTurn, item: string)}
@@ -368,7 +368,7 @@
     {@const to = item.kind === "post" ? postDestination(item, session, store.room, roomName, id => sender("session", id)) : undefined}
     {#snippet destination()}<div class="post-destination"><PostTarget to={to!} onjump={item.room && item.seq ? () => onpostlocation(item.room!, item.seq!) : undefined} /></div>{/snippet}
     {#snippet content()}
-      {@render message(item.id, chunks[item.id + "/text"] ?? item.text ?? "", item.attachments, item.room ?? store.room, item.at, item.data, item.dataRef, item.dataAttachment, item.from ?? { kind: "session", session })}
+      {@render message(item.id, chunks[item.id + "/text"] ?? item.text ?? "", item.attachments, item.at, item.data, item.dataRef, item.dataAttachment, item.from ?? { kind: "session", session })}
       {@render textRetry(turn, item.id)}
     {/snippet}
     {#snippet body()}{#if to}{@render destination()}{/if}{@render content()}{/snippet}
@@ -382,7 +382,7 @@
 {#snippet inputRow(turn: TranscriptTurn, key: string, part: string, input: TranscriptInput)}
   {@const shown = timelineInput(input, id => sender("session", id), chunks[part + "/text"])}
   {#snippet body()}
-    {@render message(key, shown.text, input.attachments, input.room ?? store.room, input.at, input.data, input.dataRef, input.dataAttachment, input.from)}
+    {@render message(key, shown.text, input.attachments, input.at, input.data, input.dataRef, input.dataAttachment, input.from)}
     {@render textRetry(turn, part)}
   {/snippet}
   {#if shown.kind === "feed"}
@@ -470,14 +470,14 @@
     {#each requesting as request (request.id)}<div class="question"><RequestCard {admin} {request} {store} {now} feed /></div>{/each}
     {#if waitingSince}{@render dayMark(waitingSince, turns.at(-1)?.started)}{/if}
     {#each tailPosts as { post, queued } (post.id)}
-      {#snippet body()}{@render message(post.id, post.body.text, post.body.attachments, post.room ?? store.room, post.at, post.body.data, undefined, post.body.dataAttachment, post.from)}{/snippet}
+      {#snippet body()}{@render message(post.id, post.body.text, post.body.attachments, post.at, post.body.data, undefined, post.body.dataAttachment, post.from)}{/snippet}
       {#snippet note()}<p class="owner-note queued">{queuedNote}</p>{/snippet}
       {#if post.from.kind === "owner"}{@render ownerMessage(post.id, post.at, false, body, queued && !closed ? note : undefined)}
       {:else if post.from.kind === "session" && post.from.session === session && !post.body.via?.run}<div class="agent-message" data-media-key={post.id}>{@render body()}</div>
       {:else}{@render inbound(post.id, post.from, post.at, body, !!post.body.attachments?.length, post.body)}{/if}
     {/each}
     {#each pendingPosts as post (post.id)}
-      {#snippet body()}{@render message(pendingKey(post.id), post.request.text, post.request.attachments, store.room, post.at, post.request.data, undefined, undefined, { kind: "owner" })}{/snippet}
+      {#snippet body()}{@render message(pendingKey(post.id), post.request.text, post.request.attachments, post.at, post.request.data, undefined, undefined, { kind: "owner" })}{/snippet}
       {#snippet unsent()}<p class="owner-note unsent" role="alert">Not sent<button class="retry" onclick={() => void view.retry(post.id)}>Retry</button><button class="retry" onclick={() => view.discard(post.id)}>Discard</button></p>{/snippet}
       {#snippet slow()}<SlowSend at={post.at} />{/snippet}
       {@render ownerMessage(pendingKey(post.id), undefined, !post.failed && post.seq === undefined, body, post.failed ? unsent : post.seq === undefined ? slow : undefined)}

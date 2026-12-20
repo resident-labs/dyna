@@ -12,7 +12,7 @@
 </script>
 <svelte:window onmessage={event => { if (event.data === "update") count++; if (event.data === "thumb") thumbs = !thumbs; }} />
 {#if thumbs}
-  {#key count}<PostAttachments attachments={[{...items[0].file, sha256:"thumb"}]} room="room" onmedia={() => {}} />{/key}
+  {#key count}<PostAttachments attachments={[{...items[0].file, sha256:"thumb"}]} onmedia={() => {}} />{/key}
 {:else}
   <MediaViewer {items} initial={0} name={() => ""} root={() => false} room="room" onclose={() => {}} />
 {/if}

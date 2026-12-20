@@ -54,7 +54,7 @@
 
 <script lang="ts">
   // A file preview is not chat, so it disables app-specific autolinks.
-  let { text, rhythm, mentions = true, references = true, source, room }: { text: string; rhythm?: "thread"; mentions?: boolean; references?: boolean; source?: MessageSource; room?: string } = $props();
+  let { text, rhythm, mentions = true, references = true, source }: { text: string; rhythm?: "thread"; mentions?: boolean; references?: boolean; source?: MessageSource } = $props();
   const links = mentionLinks();
   const openPath = pathLinks();
   let blocks = $derived((references ? messageBlocks(text) : [{ markdown: text }]).map(block => {
@@ -83,7 +83,7 @@
   {#each blocks as block}
     {#if "prose" in block}{@html block.prose}
     {:else if block.html === undefined}<div class="pending" role="status">Preparing visual…</div>
-    {:else}{#key block.html}<InlineVisual html={block.html} title={block.title} room={room ?? links().room} session={source?.from.session} />{/key}{/if}
+    {:else}{#key block.html}<InlineVisual html={block.html} title={block.title} />{/key}{/if}
   {/each}
 </div>
 

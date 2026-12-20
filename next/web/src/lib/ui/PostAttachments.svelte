@@ -8,7 +8,7 @@
   import { fileSize, isImage, isThumb } from "../feed.ts";
   import { fileBadge, mediaKind } from "../media.ts";
   import type { Attachment } from "../contract.gen.ts";
-  let { attachments, room, session, onmedia }: { attachments: Attachment[]; room: string; session?: string; onmedia: (position: number) => void } = $props();
+  let { attachments, onmedia }: { attachments: Attachment[]; onmedia: (position: number) => void } = $props();
   // The engine serves each file sandboxed; the owner's cookie covers the request.
   const url = (file: Attachment) => `/v1/files/${encodeURIComponent(file.sha256)}`;
   // Images the engine refused. Each shows as a file card that does not open, as it would open only the refusal.
@@ -23,7 +23,7 @@
   let durations: Record<string, string> = $state({});
 </script>
   {#each files as { file, position, kind } (position)}
-    {#if kind === "html"}{#key file.sha256}<InlineVisual {file} {room} {session} />{/key}{/if}
+    {#if kind === "html"}{#key file.sha256}<InlineVisual {file} />{/key}{/if}
   {/each}
   {#if images.length}<div class="images" class:many={images.length > 1}>{#each images as { file, position } (position)}
     {@const size = sizes.get(file.sha256)}

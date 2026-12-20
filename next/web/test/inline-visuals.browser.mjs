@@ -22,13 +22,15 @@ try {
   await page.locator("[data-app-ready=true]").waitFor();
   const html = `<script>window.initial = document.documentElement.dataset.theme; window.instance = Math.random()</script>
     <button onclick="dyna.send('Use this budget')">Apply</button>`;
-  await page.evaluate(async ({ room, html }) => {
+  const attachment = await page.evaluate(async ({ room, html }) => {
     const file = await fetch(`/v1/files?room=${room}&name=budget.htm`, { method: "POST", headers: { "Content-Type": "text/html" }, body: html });
     if (!file.ok) throw Error(await file.text());
     const text = 'Before\n```visual title="Report"\n<div style="height:100vh">Chart</div>\n```\nAfter\n```visual\n<script>throw Error()</script>';
+    const attachment = await file.json();
     const post = await fetch("/v1/post", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ room, text, attachments: [await file.json()], home: { kind: "feed" } }) });
+      body: JSON.stringify({ room, text, attachments: [attachment], home: { kind: "feed" } }) });
     if (!post.ok) throw Error(await post.text());
+    return attachment;
   }, { room, html });
   await page.getByText("Preparing visual…").waitFor();
   const chart = page.frameLocator('iframe[title="Report"]'), tool = page.frameLocator('iframe[title="budget.htm"]');
@@ -60,15 +62,60 @@ try {
   await visual.getByTitle("Expand").click();
   await page.locator("dialog:modal").waitFor();
   assert.equal(await apply.evaluate(() => innerHeight), 844);
+  await apply.evaluate(node => node.style.height = "180px");
+  await apply.evaluate(async () => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    if (window.dyna.contentHeight < 180) throw Error("Expanded frame did not remeasure");
+  });
   await apply.press("Escape");
   await page.locator("dialog:modal").waitFor({state:"detached"});
   assert.equal(await apply.evaluate(() => window.instance), id);
+  await page.waitForFunction(() => document.querySelector('iframe[title="budget.htm"]').offsetHeight >= 180);
+  await apply.evaluate(node => node.style.height = "");
+  await page.waitForFunction(() => document.querySelector('iframe[title="budget.htm"]').offsetHeight === 56);
   await apply.click();
+  await visual.locator(".confirm").waitFor();
+  assert.ok(await visual.evaluate(node => node.querySelector(".confirm").getBoundingClientRect().top >= node.querySelector("iframe").getBoundingClientRect().bottom));
   await visual.getByText("Cancel").click();
   await apply.click();
   const sent = page.waitForResponse(response => new URL(response.url()).pathname === "/v1/post");
   await visual.getByText("Send", { exact: true }).click();
-  assert.ok((await sent).ok());
+  const response = await sent;
+  assert.ok(response.ok());
+  assert.equal(response.request().postDataJSON().home, undefined);
   assert.deepEqual(files, ["document", "document", "fetch"]);
+  // Move across two sandboxed frames and back to the room header.
+  const desktop = await browser.newPage({ storageState: await page.context().storageState(), viewport: { width: 1280, height: 960 } });
+  desktop.setDefaultTimeout(8000);
+  desktop.on("pageerror", error => errors.push(error.message));
+  await desktop.route("**/api/connect/routes", route => route.fulfill({ json: {} }));
+  await desktop.goto(page.url());
+  await desktop.frameLocator('iframe[title="budget.htm"]').getByText("Apply").waitFor();
+  assert.equal(await desktop.locator(".visual").count(), 2);
+  for (const item of await desktop.locator(".visual").all()) {
+    await item.hover();
+    await desktop.waitForFunction(node => getComputedStyle(node).opacity === "1", await item.locator(".actions").elementHandle());
+  }
+  await desktop.mouse.move(250, 20);
+  await desktop.waitForFunction(() => [...document.querySelectorAll(".visual .actions")].every(node => getComputedStyle(node).opacity === "0"));
+  const session = await desktop.locator("a.member").first().getAttribute("data-key");
+  const home = { kind: "dm", session };
+  await desktop.evaluate(async ({ room, home, html, attachment }) => {
+    const text = '```visual title="Budget"\n' + html + '\n```';
+    const response = await fetch("/v1/post", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ room, text, attachments: [attachment], home }) });
+    if (!response.ok) throw Error(await response.text());
+  }, { room, home, html, attachment });
+  await desktop.locator("a.member").first().click();
+  for (const title of ["Budget", "budget.htm"]) {
+    const item = desktop.locator(`.visual:has(iframe[title="${title}"])`).first();
+    await item.frameLocator("iframe").getByText("Apply").click();
+    const sent = desktop.waitForResponse(response => new URL(response.url()).pathname === "/v1/post");
+    await item.getByText("Send", { exact: true }).click();
+    const response = await sent;
+    assert.deepEqual(response.request().postDataJSON().home, home);
+    assert.ok(response.ok());
+  }
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }

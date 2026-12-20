@@ -1,4 +1,6 @@
 <script lang="ts" module>
+  import type { PostResponse } from "../contract.gen.ts";
+  import { createContext } from "svelte";
   import { theme } from "../theme.svelte.ts";
   import regular from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2?url";
   import medium from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-500-normal.woff2?url";
@@ -6,6 +8,9 @@
   import bold from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-700-normal.woff2?url";
   import mono from "@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2?url";
 
+  export const [visualSend, setVisualSend] = createContext<(text: string) => Promise<PostResponse>>();
+  // Moving directly between out-of-process frames may skip pointerleave.
+  let hovered = $state<string>();
   const heights = new Map<string, number>();
   export const visualHeight = (id: string) => heights.get(id) ?? 260;
 
@@ -25,11 +30,12 @@
 <script lang="ts">
   import { untrack, type Snippet } from "svelte";
   import type { Attachment } from "../contract.gen.ts";
-  import { call } from "../client.ts";
   import Icon from "./Icon.svelte";
+  const instance = $props.id();
+  const reply = visualSend();
 
-  let { file, html, title, room, session, share }: {
-    file?: Attachment; html?: string; title?: string; room: string; session?: string; share?: Snippet;
+  let { file, html, title, share }: {
+    file?: Attachment; html?: string; title?: string; share?: Snippet;
   } = $props();
   let label = $derived(title || file?.name || "Interactive visual");
   let id = $derived(file?.sha256 ?? html!);
@@ -37,16 +43,22 @@
   // Theme changes update the running document, never its URL.
   let url = $derived(`${path}?visual=1#${encodeURIComponent(JSON.stringify(untrack(palette)))}`);
   let height = $derived(visualHeight(id));
-  let frame: HTMLIFrameElement;
+  let frame = $state<HTMLIFrameElement>();
   let dialog: HTMLDialogElement;
-  let hovered = $state(false), expanded = $state(false), ready = $state(false), source = $state(false);
+  let expanded = $state(false), ready = $state(false), source = $state(false);
   let raw = $derived(html), copied = $state(false), error = $state("");
   let pending = $state(""), sending = $state(false);
 
   function updateTheme() {
-    frame.contentWindow?.postMessage({ visual: "theme", value: palette() }, "*");
+    frame?.contentWindow?.postMessage({ visual: "theme", value: palette() }, "*");
   }
   $effect(updateTheme);
+  $effect(() => {
+    if (hovered !== instance) return;
+    const leave = () => hovered = undefined;
+    window.addEventListener("pointermove", leave, { once: true });
+    return () => window.removeEventListener("pointermove", leave);
+  });
   function receive(event: MessageEvent) {
     if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
     const { visual, value } = event.data ?? {};
@@ -61,7 +73,8 @@
       if (!ready) updateTheme();
       ready = true;
     } else if (visual === "hover") {
-      hovered = value === true;
+      if (value === true) hovered = instance;
+      else if (hovered === instance) hovered = undefined;
     } else if (visual === "send" && navigator.userActivation.isActive && typeof value === "string" && value.trim() && !pending) {
       pending = value;
     } else if (visual === "key" && (value === "Escape" || value === "k" || value === "K")) {
@@ -72,6 +85,10 @@
       }
       window.dispatchEvent(new KeyboardEvent("keydown", { key: value, ctrlKey: value !== "Escape" }));
     }
+  }
+  function closed() {
+    expanded = false;
+    frame?.contentWindow?.postMessage({ visual: "measure" }, "*");
   }
   function toggleSource() {
     source = !source;
@@ -86,39 +103,46 @@
   }
   function send() {
     sending = true;
-    void call("post", { room, text: pending, home: session ? { kind: "dm", session } : undefined }).then(() => {
+    void reply(pending).then(() => {
       pending = error = "";
     }, () => error = "Could not send. Try again.").finally(() => sending = false);
   }
 </script>
 
-<svelte:window onmessage={receive} />
-<div class="visual" style:height="{height}px">
-  <dialog bind:this={dialog} aria-label={label} onclose={() => expanded = false}>
-    <iframe bind:this={frame} title={label} src={url} class:concealed={!ready || source}
-      sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals"
-      allow="clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>
-    {#if source}
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="source" role="region" aria-label="HTML source" tabindex="0">{raw ?? error}</div>
-    {/if}
-    <div class="actions" class:shown={source || expanded || hovered}>
-      {@render share?.()}
-      {#if source && raw !== undefined}
-        <button title={copied ? "Copied" : "Copy HTML"} onclick={() => navigator.clipboard.writeText(raw!).then(() => copied = true, () => error = "Could not copy.")}><Icon name={copied ? "check" : "copy"} /></button>
-      {/if}
-      <button title="Source" aria-pressed={source} onclick={toggleSource}><Icon name="code" /></button>
-      <button title={expanded ? "Close" : "Expand"} onclick={() => { if (expanded) dialog.close(); else { expanded = true; dialog.showModal(); } }}><Icon name={expanded ? "close" : "maximize"} /></button>
+{#snippet confirmation()}
+  {#if pending}
+    <div class="confirm">
+      <div>{pending}{#if error}<strong>{error}</strong>{/if}</div>
+      <button disabled={sending} onclick={() => pending = error = ""}>Cancel</button>
+      <button disabled={sending} onclick={send}>Send</button>
     </div>
-    {#if source && raw !== undefined && error}<div role="alert">{error}</div>{/if}
-    {#if pending}
-      <div class="confirm">
-        <div>{pending}{#if error}<strong>{error}</strong>{/if}</div>
-        <button disabled={sending} onclick={() => pending = error = ""}>Cancel</button>
-        <button disabled={sending} onclick={send}>Send</button>
+  {/if}
+{/snippet}
+
+<svelte:window onmessage={receive} />
+<div class="visual">
+  <div class="frame" style:height="{height}px">
+    <dialog bind:this={dialog} aria-label={label} onclose={closed}>
+      <iframe bind:this={frame} title={label} src={url} class:concealed={!ready || source}
+        sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals"
+        allow="clipboard-write; fullscreen" referrerpolicy="no-referrer"></iframe>
+      {#if source}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="source" role="region" aria-label="HTML source" tabindex="0">{raw ?? error}</div>
+      {/if}
+      <div class="actions" class:shown={source || expanded || hovered === instance}>
+        {@render share?.()}
+        {#if source && raw !== undefined}
+          <button title={copied ? "Copied" : "Copy HTML"} onclick={() => navigator.clipboard.writeText(raw!).then(() => copied = true, () => error = "Could not copy.")}><Icon name={copied ? "check" : "copy"} /></button>
+        {/if}
+        <button title="Source" aria-pressed={source} onclick={toggleSource}><Icon name="code" /></button>
+        <button title={expanded ? "Close" : "Expand"} onclick={() => { if (expanded) dialog.close(); else { expanded = true; dialog.showModal(); } }}><Icon name={expanded ? "close" : "maximize"} /></button>
       </div>
-    {/if}
-  </dialog>
+      {#if source && raw !== undefined && error}<div role="alert">{error}</div>{/if}
+      {#if expanded}{@render confirmation()}{/if}
+    </dialog>
+  </div>
+  {#if !expanded}{@render confirmation()}{/if}
 </div>
 
 <style>
@@ -134,11 +158,15 @@
   button { display: grid; place-items: center; min-width: 30px; height: 30px; border: 0; padding: 0 6px; border-radius: 18px; color: var(--muted); background: transparent; font: 500 13px var(--sans); }
   button:hover, button[aria-pressed=true] { color: var(--text); background: var(--selected); }
   button:focus-visible { outline: 2px solid var(--focus); }
-  .confirm { inset: auto 4px 4px; padding-left: 10px; gap: 4px; border-radius: 12px; font-size: 14px; }
+  .confirm { position: relative; margin-top: 6px; padding-left: 10px; gap: 4px; border-radius: 12px; font-size: 14px; }
+  dialog:modal .confirm { position: absolute; inset: auto 8px 8px; }
   .confirm div { flex: 1; max-height: 7em; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
   .confirm button:last-child { color: var(--focus); }
   @media (hover:hover) and (pointer:fine) {
-    dialog:not(:hover):not(:focus-within) .actions:not(.shown) { opacity: 0; pointer-events: none; }
+    dialog:not(:hover) .actions:not(.shown):not(:has(:focus-visible)) { opacity: 0; pointer-events: none; }
   }
-  @media (pointer:coarse) { button { min-width: 40px; height: 40px; } }
+  @media (pointer:coarse) {
+    .frame { min-height: 56px; }
+    button { min-width: 40px; height: 40px; }
+  }
 </style>

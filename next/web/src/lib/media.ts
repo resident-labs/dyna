@@ -2,7 +2,7 @@
 import type { Attachment, Principal, TranscriptImage } from "./contract.gen.ts";
 import { fileSize } from "./feed.ts";
 
-// Every attachment is media. src is set when the bytes are not a room file, as for a read's image.
+// src is set when the bytes are not a room file, as for a read's image.
 export type MediaItem = { file: Attachment; src?: string; sharedPath?: string; available?: boolean; sizeKnown?: boolean; modified?: string; key: string; position: number; from: Principal; at: string; room?: string };
 
 export type MediaRow = { key: string; from: Principal; at: string; room?: string; src?: string; attachments: Attachment[] };
@@ -12,7 +12,9 @@ export type OfficeKind = "word" | "spreadsheet" | "slides";
 export const isOfficeKind = (kind: MediaKind): kind is OfficeKind => kind === "word" || kind === "spreadsheet" || kind === "slides";
 
 export function conversationMedia(rows: MediaRow[]): MediaItem[] {
-  return rows.flatMap(row => row.attachments.map((file, position) => ({ file, src: row.src, key: row.key, position, from: row.from, at: row.at, room: row.room })));
+  // Live HTML has its own Expand control. Preserve original post positions for the lightbox.
+  return rows.flatMap(row => row.attachments.flatMap((file, position) => mediaKind(file) === "html" ? [] :
+    [{ file, src: row.src, key: row.key, position, from: row.from, at: row.at, room: row.room }]));
 }
 
 export const mediaSrc = (item: Pick<MediaItem, "file" | "src">) => item.src ?? `/v1/files/${encodeURIComponent(item.file.sha256)}`;
