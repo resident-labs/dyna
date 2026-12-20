@@ -35,10 +35,21 @@ func TestPostHTMLWithoutTextOrChromium(t *testing.T) {
 }
 
 func TestVisualPreview(t *testing.T) {
-	if _, err := exec.LookPath("chromium"); err != nil {
+	binary, err := exec.LookPath("chromium")
+	if err != nil {
 		t.Skip("Chromium unavailable")
 	}
 	dir := t.TempDir()
+	// The CI container cannot create Chromium's nested sandbox. Use the
+	// cookie tests' launch flags for this fixed local fixture only.
+	t.Setenv("TEST_CHROMIUM", binary)
+	wrapper := `#!/bin/sh
+exec "$TEST_CHROMIUM" --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "chromium"), []byte(wrapper), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("DYNA_SCRATCH", dir)
 	doc := filepath.Join(dir, "test.html")
 	if err := os.WriteFile(doc, []byte(`<p>Hello!</p><script>console.log(location.hash, innerWidth);console.warn('warning');console.error('error')</script>`), 0600); err != nil {
