@@ -85,7 +85,20 @@ try {
   for (const width of [1440, 390]) for (const dm of [false, true]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto(base + "/r/room-a" + (dm ? "/s/room-a-builder" : ""));
-    await input.waitFor(); await input.fill("!");
+    await input.waitFor();
+    await input.fill("@");
+    const names = page.locator(".mentions .name");
+    assert.deepEqual((await names.allTextContents()).slice(0, 2), dm ? [] : ["root", "everyone"]);
+    if (!dm) {
+      await input.fill("@lead");
+      assert.deepEqual(await names.allTextContents(), ["build-lead", "review-lead"]);
+      await input.press("ArrowDown"); await input.press("Tab");
+      assert.equal(await input.inputValue(), "@review-lead ");
+      await input.fill("@review-lead @ev"); await names.first().click();
+      assert.equal(await input.inputValue(), "@review-lead @everyone ");
+      assert.deepEqual(await page.locator(".underlay .mention").allTextContents(), ["@review-lead", "@everyone"]);
+    }
+    await input.fill("!");
     await page.getByRole("listbox", { name: "Profiles" }).waitFor();
     assert.equal(await input.getAttribute("aria-expanded"), "true");
     await page.getByText(dm ? "Switch this session to…" : "Start a new session with…", { exact: true }).waitFor({ timeout: 2000 });

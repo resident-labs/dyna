@@ -125,3 +125,9 @@ test("visual fences interleave with prose and stay inert until closed", () => {
   const example = '````md\n' + source + '```\n````';
   assert.deepEqual(messageBlocks(example), [{ markdown: example }]);
 });
+
+test("everyone is a mention without a session link, except in code or when mentions are disabled", () => {
+  assert.equal(shown("@everyone, hi!"), '<p><span data-mention="everyone">@everyone</span>, hi!</p>\n');
+  assert.equal(shown("`@everyone`"), "<p><code>@everyone</code></p>\n");
+  assert.equal(showMentions(renderOnce(parse)("@everyone"), "room"), "<p>@everyone</p>\n");
+});

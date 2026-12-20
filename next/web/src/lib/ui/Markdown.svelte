@@ -60,14 +60,14 @@
   let blocks = $derived((references ? messageBlocks(text) : [{ markdown: text }]).map(block => {
     if (!("markdown" in block)) return block;
     const parts = render(block.markdown);
-    const mentioned = parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : new Map());
+    const mentioned = parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : undefined);
     return { prose: showTextLinks(mentioned, { room: source ? links().room : undefined, references }) };
   }));
   let container: HTMLDivElement;
   $effect(() => {
     blocks;
     // The page's CSP refuses style attributes in markup, so each name takes its hue here, before the first paint.
-    for (const name of container.querySelectorAll<HTMLElement>("a[data-mention]")) name.style.setProperty("--hue", String(hue(name.dataset.mention ?? "")));
+    for (const name of container.querySelectorAll<HTMLElement>("[data-mention]")) name.style.setProperty("--hue", String(hue(name.dataset.mention ?? "")));
     const codeBlocks = container.querySelectorAll<HTMLElement>("pre code[class*='language-']");
     for (const block of codeBlocks) {
       const language = [...block.classList].find(name => name.startsWith("language-"))?.slice(9) ?? "";
@@ -128,7 +128,7 @@
   .markdown :global(a[data-shared-path]) { font: inherit; text-decoration: none; }
   .markdown :global(a[data-shared-path]:hover) { text-decoration: underline; }
   /* A name in the text, as in Discord: its session's color on a soft tint. It stays inline, so it wraps with the text and never changes a line's height. */
-  .markdown :global(a[data-mention]) { padding: 0 2px; border-radius: 6px; background: oklch(var(--id-face) var(--hue) / var(--id-alpha)); color: oklch(var(--id-name) var(--hue)); font-weight: 600; text-decoration: none; box-decoration-break: clone; }
+  .markdown :global([data-mention]) { padding: 0 2px; border-radius: 6px; background: oklch(var(--id-face) var(--hue) / var(--id-alpha)); color: oklch(var(--id-name) var(--hue)); font-weight: 600; text-decoration: none; box-decoration-break: clone; }
   .markdown :global(a[data-mention]:focus-visible) { outline: 2px solid var(--focus); outline-offset: 0; }
   @media (hover: hover) { .markdown :global(a[data-mention]:hover) { background: oklch(var(--id-face) var(--hue) / calc(var(--id-alpha) * 2)); } }
 </style>

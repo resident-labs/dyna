@@ -476,7 +476,7 @@ func (s *Service) HookPost(ctx context.Context, sub contract.SubscriptionID, id 
 		return contract.PostResponse{}, failure(err)
 	}
 	deliveries := tree.Deliveries(room.DeliveryInput{Event: event, Surface: contract.SurfaceService, Recipients: recipients, HasMentions: len(mentions) > 0, Home: home})
-	posted, seq, err := s.store.PostOnce(ctx, event, deliveries)
+	posted, seq, err := s.store.PostOnce(ctx, event, deliveries, nil)
 	if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}

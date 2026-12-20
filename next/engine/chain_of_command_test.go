@@ -56,6 +56,7 @@ func TestMentionOutsideChainIsRefused(t *testing.T) {
 		mention string
 		want    string
 	}{
+		{kid, "worker", "@everyone", kidLine},
 		{kid, "worker", "@root", kidLine},
 		{kid, "worker", "@" + rootName, kidLine},
 		{kid, "worker", string(root), kidLine},

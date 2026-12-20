@@ -17,7 +17,7 @@
   import { maxFiles, type FileDraft } from "../attach.svelte.ts";
   import { filesSummary } from "../files-summary.ts";
   import { hue } from "../identity.ts";
-  import { mentionToken } from "../mentions.ts";
+  import { draftMentions, matchMentions, mentionToken } from "../mentions.ts";
   import { holdDrags } from "../viewport.ts";
   // Enter sends and Shift+Enter starts a new line. A touch screen has no Shift+Enter, so there Enter starts a new line
   // and the Send button sends. The action row keeps room for the attach and mention buttons.
@@ -108,15 +108,36 @@
   const id = $props.id();
   const touch = new MediaQuery("pointer: coarse");
   let caret = $state(0), scrollTop = $state(0);
+  let underlay: HTMLDivElement | undefined = $state();
+  let names = $derived(new Set(sessions.map(session => session.name)));
+  let mirror = $derived.by(() => {
+    const invalid = prefix?.name && !prefix.command ? prefix.name.length + 1 : 0;
+    const hits = names.size && value.includes("@") ? draftMentions(value, names).hits : [];
+    if (!invalid && !hits.length) return;
+    const parts: { text: string; name?: string; invalid?: boolean }[] = [];
+    if (invalid) parts.push({ text: value.slice(0, invalid), invalid: true });
+    let cursor = invalid;
+    for (const { start, name } of hits) {
+      if (start < cursor) continue;
+      if (cursor < start) parts.push({ text: value.slice(cursor, start) });
+      parts.push({ text: `@${name}`, name });
+      cursor = start + name.length + 1;
+    }
+    // A div needs a glyph on the final empty line for its height to match the textarea.
+    parts.push({ text: value.slice(cursor) + (value.endsWith("\n") ? "\u200b" : "") });
+    return parts;
+  });
+  // The mirrored text scrolls in its own box to reserve exactly the same scrollbar gutter.
+  $effect(() => { if (underlay) underlay.scrollTop = scrollTop; });
   // Escape closes the list until the next typed character, as in v1.
   let dismissed = $state(-1);
   let pick = $state(0);
   let token = $derived(sessions.length ? mentionToken(value, caret) : undefined);
   let mentionMatches = $derived(token && token.start !== dismissed
-    ? sessions.filter(session => session.name.toLowerCase().startsWith(token.query.toLowerCase())).slice(0, 8) : []);
+    ? matchMentions(sessions, token.query) : []);
   let commandMatches = $derived(prefix && dismissed !== 0 && caret <= prefix.name.length + 1 && !/\s/.test(value.slice(0, caret))
     ? commands.filter(command => command.trigger === prefix.trigger && command.name.startsWith(prefix.name)) : []);
-  let matches = $derived(commandMatches.length ? commandMatches.map(command => ({ name: command.name, root: false, status: command.detail })) : mentionMatches);
+  let matches = $derived(commandMatches.length ? commandMatches.map(command => ({ name: command.name, root: false, status: command.detail, hits: [] as number[] })) : mentionMatches);
   // A new query or a shorter list starts at the first row, so pick never points past the end.
   $effect(() => { void token?.query; void prefix?.name; void matches.length; pick = 0; });
   $effect(() => {
@@ -168,10 +189,12 @@
     <div class="mentions" class:profiles={commandMatches.length > 0} id="{id}-list" role="listbox" aria-label={commandMatches.length ? "Profiles" : "Sessions"}>
       <p class="head" aria-hidden="true">{commandMatches.length ? "Profiles" : "Sessions"}</p>
       {#each matches as session, i (session.name)}
+        {@const everyone = !commandMatches.length && session.name === "everyone"}
         <button type="button" id="{id}-{i}" class="option" class:active={i === pick} role="option" aria-selected={i === pick} tabindex="-1"
           onmousedown={event => event.preventDefault()} onmousemove={() => { pick = i; }} onclick={() => void complete(session.name)}>
-          {#if !commandMatches.length}<Avatar kind="session" name={session.name} root={session.root} size={24} />{/if}
-          <span class="name" style:--hue={hue(session.name)}>{session.name}</span>
+          {#if everyone}<span class="group"><Icon name="people" size={18} /></span>
+          {:else if !commandMatches.length}<Avatar kind="session" name={session.name} root={session.root} size={24} />{/if}
+          <span class="name" class:everyone style:--hue={hue(session.name)}>{#each session.name as char, index}{#if session.hits.includes(index)}<mark>{char}</mark>{:else}{char}{/if}{/each}</span>
           {#if session.status}<span class="status">{session.status}</span>{/if}
         </button>
       {/each}
@@ -203,8 +226,10 @@
   {#if commandHint}<p class="note" id="{id}-command" role="status">{commandHint}</p>{/if}
   {#if problem || commandError}<p class="note" id="{id}-problem" role="status">{problem || commandError}</p>{/if}
   <div class="inputline">
-  {#if prefix?.name && !prefix.command}<div class="underlay" aria-hidden="true"><div style:transform={"translateY(-" + scrollTop + "px)"}><span>{prefix.trigger}{prefix.name}</span>{value.slice(prefix.name.length + 1)}</div></div>{/if}
-  <textarea data-conversation-draft={commandContext ? "" : undefined} readonly={sending} disabled={commandBusy} aria-invalid={!!problem} aria-describedby={commandHint || problem || commandError ? [commandHint ? `${id}-command` : "", problem || commandError ? `${id}-problem` : ""].filter(Boolean).join(" ") : undefined} rows="2" aria-label={files ? "Message" : placeholder} bind:this={element} bind:value onkeydown={keydown} onpaste={paste} {placeholder}
+  {#if mirror}
+    <div class="underlay" aria-hidden="true" bind:this={underlay}>{#each mirror as part}<span class:invalid={part.invalid} class:mention={part.name} class:everyone={part.name === "everyone"} style:--hue={part.name && hue(part.name)}>{part.text}</span>{/each}</div>
+  {/if}
+  <textarea class:mirrored={!!mirror} data-conversation-draft={commandContext ? "" : undefined} readonly={sending} disabled={commandBusy} aria-invalid={!!problem} aria-describedby={commandHint || problem || commandError ? [commandHint ? `${id}-command` : "", problem || commandError ? `${id}-problem` : ""].filter(Boolean).join(" ") : undefined} rows="2" aria-label={files ? "Message" : placeholder} bind:this={element} bind:value onkeydown={keydown} onpaste={paste} {placeholder}
     onscroll={() => { scrollTop = element?.scrollTop ?? 0; }} oninput={() => { dismissed = -1; track(); }} onclick={track} onkeyup={track} onblur={() => { dismissed = prefix ? 0 : token?.start ?? -1; }} onfocus={() => { dismissed = -1; if (commandContext && !profilesLoaded) void loadProfiles(); }}
     role={completions ? "combobox" : undefined} aria-autocomplete={completions ? "list" : undefined} aria-expanded={completions ? matches.length > 0 : undefined} aria-controls={matches.length ? `${id}-list` : undefined}
     aria-activedescendant={matches.length ? `${id}-${pick}` : undefined}></textarea>
@@ -237,6 +262,8 @@
   .option.active { background: var(--selected); }
   @media (hover: none) { .option { min-height: 44px; } }
   .name { flex: none; font-weight: 600; font-size: 14px; color: oklch(var(--id-name) var(--hue)); }
+  .group { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: color-mix(in srgb, var(--focus) 14%, transparent); color: var(--focus); }
+  mark { color: inherit; background: color-mix(in srgb, currentColor 17%, transparent); }
   .status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
   /* v1's draft chip: a left rule in the focus color, the label, and the post folded to three lines. */
   .quote { margin-bottom: 8px; padding: 6px 10px; border: 1px solid var(--line); border-left: 3px solid var(--focus); border-radius: 6px; background: var(--sidebar); }
@@ -255,11 +282,16 @@
   .quoted :global(:is(h1, h2, h3, h4, h5, h6)) { margin: 0; font-size: inherit; }
   .files { margin: 4px 0 0; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .inputline { display: block; position: relative; }
-  .underlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; color: transparent; }
-  .underlay span { text-decoration: underline wavy var(--danger); text-underline-offset: 4px; }
-  textarea { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; resize: none; field-sizing: content; min-height: 3em; max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; }
+  .underlay, textarea { white-space: pre-wrap; overflow-wrap: break-word; tab-size: 8; font: inherit; overflow-y: auto; }
+  .underlay { position: absolute; inset: 0; pointer-events: none; }
+  .mention { color: oklch(var(--id-name) var(--hue)); }
+  .everyone { color: var(--focus); }
+  .invalid { text-decoration: underline wavy var(--danger); text-underline-offset: 4px; }
+  textarea { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; resize: none; field-sizing: content; min-height: 3em; max-height: 40vh; overscroll-behavior: contain; }
+  textarea.mirrored { position: relative; color: transparent; caret-color: var(--text); }
+  textarea.mirrored::selection { background: color-mix(in srgb, var(--focus) 35%, transparent); color: transparent; }
   /* iOS zooms into a field under 16 px when it takes focus. */
-  @media (pointer: coarse) { textarea { font-size: 16px; } }
+  @media (pointer: coarse) { textarea, .underlay { font-size: 16px; } }
   /* A phone keeps most of its screen for the feed: the box grows to a quarter of the visible height, then scrolls; the file
      tray scrolls too. Coarse pointers count, so a phone turned sideways gets this too, and vh would ignore the keyboard. */
   @media (max-width: 640px), (pointer: coarse) {
@@ -299,8 +331,8 @@
     .note.over { grid-row: 5; margin: 4px 0 0; }
     .inputline { display: flex; align-items: center; gap: 6px; min-width: 0; grid-column: 2; grid-row: 4; }
     textarea::placeholder { white-space: nowrap; text-overflow: ellipsis; }
-    .underlay { padding: 8px 0; font-size: 16px; }
-    textarea { min-width: 0; flex: 1; min-height: 40px; padding: 8px 0; }
+    textarea, .underlay { padding: 8px 0; }
+    textarea { min-width: 0; flex: 1; min-height: 40px; }
     .actions { display: contents; }
     .actions .attach { grid-column: 1; grid-row: 4; }
     .actions .send { grid-column: 3; grid-row: 4; }
@@ -313,8 +345,8 @@
     .quote, .tray, .file-summary, .note, .mentions { grid-column: 1 / -1; }
     /* The input's row comes last by order, not by a row number, so any count of notes, a quote and a tray stay above it. */
     .inputline { grid-column: 2; order: 2; }
-    textarea { min-height: 32px; padding: 5px 0; }
-    .underlay { padding: 5px 0; }
+    textarea { min-height: 32px; }
+    textarea, .underlay { padding: 5px 0; }
     .actions { display: contents; }
     .actions .attach { grid-column: 1; order: 1; }
     .actions .keys { grid-column: 3; order: 3; line-height: 32px; white-space: nowrap; }

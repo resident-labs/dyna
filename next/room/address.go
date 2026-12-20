@@ -15,6 +15,7 @@ const (
 	AddressParent   AddressKind = "parent"
 	AddressChildren AddressKind = "children"
 	AddressSiblings AddressKind = "siblings"
+	AddressEveryone AddressKind = "everyone"
 	AddressRoot     AddressKind = "root"
 )
 
@@ -45,6 +46,8 @@ func ParseAddress(s string) (Address, error) {
 		return Address{Kind: AddressChildren}, nil
 	case "siblings":
 		return Address{Kind: AddressSiblings}, nil
+	case "everyone":
+		return Address{Kind: AddressEveryone}, nil
 	case "root":
 		return Address{Kind: AddressRoot}, nil
 	default:
@@ -54,7 +57,7 @@ func ParseAddress(s string) (Address, error) {
 
 // Resolve uses names loaded by the engine for the address's room.
 func (t Tree) Resolve(from contract.SessionID, address Address, names map[string]contract.SessionID) ([]contract.SessionID, bool) {
-	group := address.Kind == AddressChildren || address.Kind == AddressSiblings
+	group := address.Kind == AddressEveryone || address.Kind == AddressChildren || address.Kind == AddressSiblings
 	var result []contract.SessionID
 	switch address.Kind {
 	case AddressName:
@@ -68,6 +71,12 @@ func (t Tree) Resolve(from contract.SessionID, address Address, names map[string
 	case AddressParent:
 		if n, ok := t.nodes[from]; ok && n.Parent != "" {
 			result = append(result, n.Parent)
+		}
+	case AddressEveryone:
+		for id := range t.nodes {
+			if id != from {
+				result = append(result, id)
+			}
 		}
 	case AddressChildren, AddressSiblings:
 		n, ok := t.nodes[from]

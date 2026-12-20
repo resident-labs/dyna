@@ -38,7 +38,7 @@ func (s *Service) startChild(ctx context.Context, caller contract.Principal, req
 		return contract.SessionStartResponse{}, invalid("session name cannot be a session ID")
 	}
 	switch req.Name {
-	case "root", "parent", "children", "siblings":
+	case "root", "parent", "children", "siblings", "everyone":
 		// room.ParseAddress reads these names as roles, so no one could mention the session by its name.
 		return contract.SessionStartResponse{}, invalid("session name " + req.Name + " is reserved for a mention role")
 	}

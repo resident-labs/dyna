@@ -3,9 +3,9 @@
 // follows a space or "(". A mention may end in punctuation ("@lead," is lead). Names inside `code`,
 // after a letter (an email), or of no open session stay plain text. Outside code, "\@" sends a plain "@".
 // Each name counts once. The engine resolves a bare name in the post's room. It reads @parent, @children
-// and @siblings as groups and @root as the room's root, so a session with a group name, or a session
+// @siblings and @everyone as groups and @root as the room's root, so a session with a group name, or a session
 // named root that is not the room's root, gets no mention.
-const groups = new Set(["parent", "children", "siblings"]);
+const groups = new Set(["parent", "children", "siblings", "everyone"]);
 export const mentionable = ({ name, parent }: { name: string; parent?: string }) => !groups.has(name) && !(name === "root" && parent);
 const opensName = (before: string | undefined) => !before || " \t\n(".includes(before);
 // The name an @ opens, given the character before it and the text after it. Empty when it opens none.
@@ -25,10 +25,10 @@ export function mentionTargets(names: Iterable<[string, string]>, sessions: Read
   for (const [id, session] of sessions) if (mentionable(session)) targets.set(session.name, id);
   return targets;
 }
-export function parseMentions(draft: string, sessions: Iterable<{ name: string; parent?: string }>): { text: string; mentions: string[] } {
-  const names = new Set([...sessions].filter(mentionable).map(({ name }) => name));
-  const mentions: string[] = [];
-  const text = draft.trim();
+// Both the composer and the send path consume the same ranges. Keep escaped @s
+// intact in the editor and strip their backslash only when posting.
+export function draftMentions(text: string, names: ReadonlySet<string>) {
+  const hits: { start: number; name: string }[] = [];
   let out = "";
   let code = 0;
   for (let i = 0; i < text.length; i++) {
@@ -44,16 +44,66 @@ export function parseMentions(draft: string, sessions: Iterable<{ name: string; 
     if (!code && text[i] === "\\" && text[i + 1] === "@") continue;
     if (!code && text[i] === "@") {
       const name = mentionName(text[i - 1], text.slice(i + 1));
-      if (names.has(name) && !mentions.includes(name)) mentions.push(name);
+      if (names.has(name)) hits.push({ start: i, name });
     }
     out += text[i];
   }
-  return { text: out, mentions };
+  return { text: out, hits };
+}
+
+export function parseMentions(draft: string, sessions: Iterable<{ name: string; parent?: string }>): { text: string; mentions: string[] } {
+  const open = [...sessions];
+  const names = new Set(open.filter(mentionable).map(({ name }) => name));
+  if (open.length) names.add("everyone");
+  const { text, hits } = draftMentions(draft.trim(), names);
+  return { text, mentions: [...new Set(hits.map(hit => hit.name))] };
 }
 
 // The @word the caret ends, by the same rule: it starts the text or follows a space, a line break or "(".
-// The composer offers the sessions whose names start with its query.
 export function mentionToken(text: string, caret: number): { start: number; query: string } | undefined {
   const match = /(?:^|[\s(])@([A-Za-z0-9._:-]*)$/.exec(text.slice(0, caret));
   return match ? { start: caret - match[1].length - 1, query: match[1] } : undefined;
+}
+
+const boundary = (name: string, i: number) => i === 0 || "-_.:".includes(name[i - 1]);
+
+// Keep the best path ending at each character. An initial at a segment start
+// beats an interior letter, even when the interior letter came first (council-neon).
+function subsequence(name: string, query: string) {
+  type Path = { score: number; hits: number[] };
+  let paths: (Path | undefined)[] = [];
+  for (let q = 0; q < query.length; q++) {
+    const next: (Path | undefined)[] = [];
+    let best: Path | undefined;
+    for (let i = q; i < name.length; i++) {
+      const adjacent = paths[i - 1];
+      if (adjacent && (!best || adjacent.score > best.score)) best = adjacent;
+      if (name[i] !== query[q] || (q && !best)) continue;
+      const join = adjacent && adjacent.score + 1 > (best?.score ?? 0);
+      const prior = join ? adjacent : best;
+      next[i] = { score: (prior?.score ?? 0) + (join ? 1 : 0) + (boundary(name, i) ? 2 : 0), hits: [...prior?.hits ?? [], i] };
+    }
+    if (!next.length) return;
+    paths = next;
+  }
+  return paths.reduce((best, path) => path && (!best || path.score > best.score) ? path : best);
+}
+
+export function matchMentions<T extends { name: string }>(items: T[], query: string, limit = 8) {
+  if (!query) return items.filter((item, i) => i || item.name !== "everyone").slice(0, limit).map(item => ({ ...item, hits: [] as number[] }));
+  const q = query.toLowerCase();
+  return items.flatMap(item => {
+    const name = item.name.toLowerCase();
+    const first = name.indexOf(q);
+    if (first < 0) {
+      const path = subsequence(name, q);
+      return path ? [{ item, tier: 4, order: -path.score, hits: path.hits }] : [];
+    }
+    let at = first;
+    while (at >= 0 && !boundary(name, at)) at = name.indexOf(q, at + 1);
+    const tier = name === q ? 0 : at === 0 ? 1 : at > 0 ? 2 : 3;
+    const order = at < 0 ? first : at;
+    return [{ item, tier, order, hits: Array.from(q, (_, i) => order + i) }];
+  }).sort((a, b) => a.tier - b.tier || a.order - b.order || a.item.name.length - b.item.name.length || a.item.name.localeCompare(b.item.name))
+    .slice(0, limit).map(({ item, hits }) => ({ ...item, hits }));
 }
