@@ -136,15 +136,6 @@ func SanitizeAttachments(attachments []contract.Attachment) []contract.Attachmen
 		a := &attachments[i]
 		a.Name = Clip(harness.Mask(a.Name), 128)
 		a.Media = Clip(harness.Mask(a.Media), 128)
-		if a.Visual != nil {
-			visual := *a.Visual
-			visual.Checks = slices.Clone(visual.Checks)
-			a.Visual = &visual
-			a.Visual.Title = Clip(harness.Mask(a.Visual.Title), 128)
-			for j := range a.Visual.Checks {
-				a.Visual.Checks[j].Detail = Clip(harness.Mask(a.Visual.Checks[j].Detail), 128)
-			}
-		}
 	}
 	return attachments
 }

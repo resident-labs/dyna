@@ -1216,7 +1216,7 @@ func writeError(w http.ResponseWriter, err *contract.Error) {
 		status = http.StatusForbidden
 	case contract.ErrNotFound:
 		status = http.StatusNotFound
-	case contract.ErrConflict, contract.ErrRoomLimited, contract.ErrProfileExists, contract.ErrStale, contract.ErrVisualSuperseded, contract.ErrMoveBusy, contract.ErrHasChildren, contract.ErrParentClosing, contract.ErrSessionClosing, contract.ErrPortTaken, contract.ErrPortPrivileged:
+	case contract.ErrConflict, contract.ErrRoomLimited, contract.ErrProfileExists, contract.ErrStale, contract.ErrMoveBusy, contract.ErrHasChildren, contract.ErrParentClosing, contract.ErrSessionClosing, contract.ErrPortTaken, contract.ErrPortPrivileged:
 		status = http.StatusConflict
 	case contract.ErrTooLarge:
 		status = http.StatusRequestEntityTooLarge

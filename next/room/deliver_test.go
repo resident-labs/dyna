@@ -30,7 +30,6 @@ func TestDeliveries(t *testing.T) {
 		{"owner dm", owner, contract.SurfaceDM, "child", dm, "", false, contract.ReplyChannel{Kind: contract.ReplyFinal, Target: owner, Home: dm}},
 		{"brief", session("parent"), contract.SurfaceSession, "child", feed, "", false, contract.ReplyChannel{Kind: contract.ReplyFinal, Target: session("parent"), Home: feed}},
 		{"parent post", session("parent"), contract.SurfaceFeed, "child", feed, "", false, contract.ReplyChannel{Kind: contract.ReplyFinal, Target: session("parent"), Home: feed}},
-		{"card", owner, contract.SurfaceCard, "child", feed, "card", false, contract.ReplyChannel{Kind: contract.ReplyFinal, Target: owner, Home: feed, ReplyTo: "card"}},
 		{"child result", session("child"), contract.SurfaceSession, "parent", feed, "", false, contract.ReplyChannel{Kind: contract.ReplyPost, Target: session("child"), Home: feed}},
 		{"sibling post", session("sibling"), contract.SurfaceFeed, "child", feed, "", false, contract.ReplyChannel{Kind: contract.ReplyPost, Target: session("sibling"), Home: feed}},
 		{"other room post", session("outside"), contract.SurfaceFeed, "child", feed, "", false, contract.ReplyChannel{Kind: contract.ReplyPost, Target: session("outside"), Home: feed}},

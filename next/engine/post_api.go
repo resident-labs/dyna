@@ -18,13 +18,13 @@ import (
 
 // postFile finds a blob for a post in a room. A session uses only what its room holds. The owner can forward a blob from
 // another room, which hard-links it here: a blob never changes, so each room keeps its own link and neither depends on the other.
-func (s *Service) postFile(ctx context.Context, caller contract.Principal, room contract.RoomID, hash, missing string) (os.FileInfo, *contract.Error) {
+func (s *Service) postFile(ctx context.Context, caller contract.Principal, room contract.RoomID, hash string) (os.FileInfo, *contract.Error) {
 	path := s.layout.File(room, hash)
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		from, found := s.layout.FindFile(hash)
 		if !found {
-			return nil, invalid(missing)
+			return nil, invalid("attachment not found")
 		}
 		if caller.Kind != contract.PrincipalOwner {
 			return nil, forbidden()
@@ -39,7 +39,7 @@ func (s *Service) postFile(ctx context.Context, caller contract.Principal, room 
 			return nil
 		})
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, invalid(missing)
+			return nil, invalid("attachment not found")
 		}
 		if err != nil {
 			return nil, failure(err)
@@ -47,7 +47,7 @@ func (s *Service) postFile(ctx context.Context, caller contract.Principal, room 
 		info, err = os.Stat(path)
 	}
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, invalid(missing)
+		return nil, invalid("attachment not found")
 	}
 	return info, nil
 }
@@ -92,8 +92,8 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			if len(req.Mentions) == 0 {
 				req.Mentions = []string{"root"}
 			}
-			if strings.TrimSpace(req.Text) == "" || len(req.Mentions) != 1 || (req.Mentions[0] != "root" && req.Mentions[0] != "@root") || req.Home.Session != "" || (req.Home.Kind != "" && req.Home.Kind != contract.ConversationFeed) || req.ReplyTo != "" || req.VisualUpdate != "" || req.VisualReply != "" || req.Forward != "" {
-				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "a post to another room takes text and mentions [\"root\"] only: no home, reply, visual or forward"}
+			if strings.TrimSpace(req.Text) == "" || len(req.Mentions) != 1 || (req.Mentions[0] != "root" && req.Mentions[0] != "@root") || req.Home.Session != "" || (req.Home.Kind != "" && req.Home.Kind != contract.ConversationFeed) || req.ReplyTo != "" || req.Forward != "" {
+				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "a post to another room takes text and mentions [\"root\"] only: no home, reply or forward"}
 			}
 			source = &contract.PostSource{Room: session.Room}
 		} else if req.EndTurn {
@@ -167,61 +167,18 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	if len(req.Attachments) > 16 {
 		return contract.PostResponse{}, invalid("too many attachments")
 	}
-	visuals := 0
 	for i := range req.Attachments {
 		file := &req.Attachments[i]
-		if v := file.Visual; v != nil {
-			visuals++
-			if visuals > 1 || file.Media != "text/html" || strings.TrimSpace(req.Text) == "" || v.Height < 120 || v.Height > 1200 || len(v.Title) > 255 || len(v.Shots) > 16 || len(v.Checks) > 16 {
-				return contract.PostResponse{}, invalid("invalid visual")
-			}
-			refs := []string{v.Banner, v.Thumbnail}
-			for _, shot := range v.Shots {
-				if shot.Width <= 0 {
-					return contract.PostResponse{}, invalid("invalid visual width")
-				}
-				refs = append(refs, shot.File)
-			}
-			for _, check := range v.Checks {
-				switch check.Name {
-				case contract.VisualCheckRenders, contract.VisualCheckConsole, contract.VisualCheckWidths, contract.VisualCheckContrast, contract.VisualCheckNetwork:
-				default:
-					return contract.PostResponse{}, invalid("invalid visual check")
-				}
-				switch check.Status {
-				case contract.VisualCheckPass, contract.VisualCheckWarn, contract.VisualCheckFail, contract.VisualCheckSkip:
-				default:
-					return contract.PostResponse{}, invalid("invalid visual status")
-				}
-			}
-			for _, ref := range refs {
-				if ref == "" {
-					continue
-				}
-				if !validHash(ref) {
-					return contract.PostResponse{}, invalid("invalid visual file")
-				}
-				if _, problem := s.postFile(ctx, caller, req.Room, ref, "visual file not found"); problem != nil {
-					return contract.PostResponse{}, problem
-				}
-			}
-		}
 		media, _, mediaErr := mime.ParseMediaType(file.Media)
 		if !validHash(file.SHA256) || file.Name == "" || len(file.Name) > 255 || mediaErr != nil {
 			return contract.PostResponse{}, invalid("invalid attachment")
 		}
-		info, problem := s.postFile(ctx, caller, req.Room, file.SHA256, "attachment not found")
+		info, problem := s.postFile(ctx, caller, req.Room, file.SHA256)
 		if problem != nil {
 			return contract.PostResponse{}, problem
 		}
 		file.Bytes = info.Size()
 		file.Media = media
-	}
-	if req.VisualReply != "" && (req.VisualUpdate != "" || caller.Kind != contract.PrincipalOwner || len(req.Mentions) != 0 || req.ReplyTo != "") {
-		return contract.PostResponse{}, invalid("invalid visual reply")
-	}
-	if req.VisualUpdate != "" && visuals != 1 {
-		return contract.PostResponse{}, invalid("visual update requires one visual")
 	}
 	// A session may name only its own DM. With no home, a post that names no one goes to the owner's conversation with it.
 	if caller.Kind == contract.PrincipalSession && req.Home.Kind == contract.ConversationDM && req.Home.Session == "" {
@@ -322,22 +279,9 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 		return contract.PostResponse{}, failure(err)
 	}
 	deliveries := tree.Deliveries(room.DeliveryInput{Event: event, Surface: surface, Recipients: recipients, HasMentions: len(req.Mentions) > 0, Home: req.Home, ReplyTo: req.ReplyTo})
-	id, seq, err := s.store.PostOnce(ctx, event, deliveries, req.VisualUpdate, req.VisualReply)
-	var superseded *store.VisualSupersededError
-	if errors.As(err, &superseded) {
-		return contract.PostResponse{}, &contract.Error{Code: contract.ErrVisualSuperseded, Message: "visual has a newer version", Visual: &contract.VisualSuperseded{Event: superseded.Event, Version: superseded.Version, Seq: superseded.Seq}}
-	}
+	id, seq, err := s.store.PostOnce(ctx, event, deliveries)
 	if problem := chainProblem(err); problem != nil {
 		return contract.PostResponse{}, problem
-	}
-	if errors.Is(err, store.ErrVisualNoAuthor) {
-		return contract.PostResponse{}, invalid("visual has no session author")
-	}
-	if errors.Is(err, store.ErrVisualForbidden) {
-		return contract.PostResponse{}, forbidden()
-	}
-	if errors.Is(err, store.ErrNotFound) && (req.VisualUpdate != "" || req.VisualReply != "") {
-		return contract.PostResponse{}, invalid("visual not found")
 	}
 	if errors.Is(err, store.ErrNotFound) && source != nil {
 		return contract.PostResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "that room has no open root to receive the post"}

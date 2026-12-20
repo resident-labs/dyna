@@ -296,11 +296,6 @@ func TestTranscriptInputAttachmentsAndBudget(t *testing.T) {
 	for i := range attachments {
 		attachments[i] = contract.Attachment{Name: "token=secretvalue123456 " + strings.Repeat("\x01", 200), Media: strings.Repeat("\x01", 200), SHA256: strings.Repeat("a", 64), Bytes: 42}
 	}
-	checks := make([]contract.VisualCheck, 16)
-	for i := range checks {
-		checks[i].Detail = strings.Repeat("\x01", 200)
-	}
-	attachments[0].Visual = &contract.VisualCard{Title: "token=secretvalue123456", Checks: checks}
 	ids := make([]contract.EventID, 6)
 	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
 		for i := range ids {
@@ -350,7 +345,7 @@ func TestTranscriptInputAttachmentsAndBudget(t *testing.T) {
 				t.Fatalf("attachments=%d", len(input.Attachments))
 			}
 			a := input.Attachments[0]
-			if strings.Contains(a.Name, "secretvalue") || len(a.Name) > 128 || len(a.Media) > 128 || a.SHA256 != strings.Repeat("a", 64) || a.Bytes != 42 || a.Visual == nil || strings.Contains(a.Visual.Title, "secretvalue") || len(a.Visual.Checks[0].Detail) > 128 {
+			if strings.Contains(a.Name, "secretvalue") || len(a.Name) > 128 || len(a.Media) > 128 || a.SHA256 != strings.Repeat("a", 64) || a.Bytes != 42 {
 				t.Fatalf("attachment was not safely preserved: %+v", a)
 			}
 			count++

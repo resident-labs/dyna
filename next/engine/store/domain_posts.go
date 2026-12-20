@@ -92,7 +92,7 @@ func (s *Store) InsertDelivery(ctx context.Context, tx *sql.Tx, seq int64, body 
 }
 
 func (s *Store) Post(ctx context.Context, event contract.Event, deliveries []contract.Delivery) (int64, error) {
-	_, seq, err := s.PostOnce(ctx, event, deliveries, "", "")
+	_, seq, err := s.PostOnce(ctx, event, deliveries)
 	return seq, err
 }
 
@@ -111,18 +111,18 @@ func (s *Store) PostByClientID(ctx context.Context, room contract.RoomID, from c
 
 // PostOnce appends a post. When the same author already posted the same client ID in the room, it appends
 // nothing and returns that first post.
-func (s *Store) PostOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery, visualUpdate, visualReply contract.EventID) (contract.EventID, int64, error) {
-	return s.postOnce(ctx, event, deliveries, visualUpdate, visualReply, "")
+func (s *Store) PostOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery) (contract.EventID, int64, error) {
+	return s.postOnce(ctx, event, deliveries, "")
 }
 
 // PostWorkflowInput commits an agent post only while the attempt still owns
 // its node. A forced stop and the wake it would otherwise send are serialized.
 func (s *Store) PostWorkflowInput(ctx context.Context, event contract.Event, delivery contract.Delivery, attempt contract.AgentID) error {
-	_, _, err := s.postOnce(ctx, event, []contract.Delivery{delivery}, "", "", attempt)
+	_, _, err := s.postOnce(ctx, event, []contract.Delivery{delivery}, attempt)
 	return err
 }
 
-func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery, visualUpdate, visualReply contract.EventID, attempt contract.AgentID) (contract.EventID, int64, error) {
+func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery, attempt contract.AgentID) (contract.EventID, int64, error) {
 	var seq int64
 	id := event.ID
 	err := s.Write(ctx, func(tx *sql.Tx) error {
@@ -146,71 +146,7 @@ func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries [
 		if err := refuseNewWork(ctx, tx, event.Room); err != nil {
 			return err
 		}
-		if visualReply != "" {
-			var visualID contract.EventID
-			var version, current int
-			var authorKind contract.PrincipalKind
-			var author contract.SessionID
-			err := tx.QueryRowContext(ctx, `SELECT json_extract(a.value,'$.visual.id'), json_extract(a.value,'$.visual.version')
-				FROM events e, json_each(e.body,'$.attachments') a
-				WHERE e.id=? AND e.room=? AND e.type='post.created' AND json_type(a.value,'$.visual')='object'`, visualReply, event.Room).Scan(&visualID, &version)
-			if err != nil {
-				return err
-			}
-			if err := tx.QueryRowContext(ctx, "SELECT version,author_kind,author_id FROM visuals WHERE id=? AND room=?", visualID, event.Room).Scan(&current, &authorKind, &author); err != nil {
-				return err
-			}
-			if version != current {
-				var latest contract.EventID
-				var seq int64
-				err := tx.QueryRowContext(ctx, `SELECT e.id, e.seq FROM events e, json_each(e.body,'$.attachments') a
-					WHERE e.room=? AND e.type='post.created' AND json_extract(a.value,'$.visual.id')=? AND json_extract(a.value,'$.visual.version')=?
-					ORDER BY e.seq DESC LIMIT 1`, event.Room, visualID, current).Scan(&latest, &seq)
-				if err != nil {
-					return err
-				}
-				return &VisualSupersededError{Event: latest, Version: current, Seq: seq}
-			}
-			if authorKind != contract.PrincipalSession || author == "" {
-				return ErrVisualNoAuthor
-			}
-			post := event.Body.(contract.PostCreated)
-			target := contract.Principal{Kind: contract.PrincipalSession, Session: author}
-			post.Mentions = []contract.Principal{target}
-			post.ReplyTo = visualReply
-			event.Body = post
-			deliveries = []contract.Delivery{{To: target, Surface: contract.SurfaceCard, Wake: true,
-				Reply: contract.ReplyChannel{Kind: contract.ReplyFinal, Target: event.From, Home: post.Home, ReplyTo: visualReply}}}
-		}
 		post, isPost := event.Body.(contract.PostCreated)
-		if isPost {
-			for i := range post.Attachments {
-				v := post.Attachments[i].Visual
-				if v == nil {
-					continue
-				}
-				v.ID, v.Version = event.ID, 1
-				if visualUpdate != "" {
-					v.ID = visualUpdate
-					var room, kind, author string
-					if err := tx.QueryRowContext(ctx, "SELECT room,author_kind,author_id,version FROM visuals WHERE id=?", v.ID).Scan(&room, &kind, &author, &v.Version); err != nil {
-						return err
-					}
-					if room != string(event.Room) || (event.From.Kind != contract.PrincipalOwner && (kind != string(event.From.Kind) || author != string(event.From.Session))) {
-						return ErrVisualForbidden
-					}
-					v.Version++
-					if _, err := tx.ExecContext(ctx, "UPDATE visuals SET version=? WHERE id=?", v.Version, v.ID); err != nil {
-						return err
-					}
-				} else {
-					if _, err := tx.ExecContext(ctx, "INSERT INTO visuals(id,room,author_kind,author_id,version) VALUES(?,?,?,?,1)", v.ID, event.Room, event.From.Kind, event.From.Session); err != nil {
-						return err
-					}
-				}
-			}
-			event.Body = post
-		}
 		var crossRoom bool
 		var outgoing *contract.Event
 		if event.From.Kind == contract.PrincipalSession {
@@ -233,8 +169,8 @@ func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries [
 			if err := tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE room=? AND parent IS NULL AND closed_at IS NULL`, event.Room).Scan(&target); err != nil {
 				return err
 			}
-			if event.From.Kind != contract.PrincipalSession || parent.Valid || sourceRoom == event.Room || len(deliveries) != 1 || deliveries[0].To.Session != target || deliveries[0].To.Kind != contract.PrincipalSession || deliveries[0].Surface != contract.SurfaceFeed || deliveries[0].Reply.Kind != contract.ReplyPost || len(post.Mentions) != 1 || post.Mentions[0] != deliveries[0].To || post.Home.Kind != contract.ConversationFeed || post.Home.Session != "" || post.ReplyTo != "" || len(post.Attachments) != 0 || strings.TrimSpace(post.Text) == "" || visualUpdate != "" || visualReply != "" {
-				return &ChainError{Message: "only a room's root posts to another room: one plain-text post in that room's feed that mentions only its root, with no reply, visual or attachment"}
+			if event.From.Kind != contract.PrincipalSession || parent.Valid || sourceRoom == event.Room || len(deliveries) != 1 || deliveries[0].To.Session != target || deliveries[0].To.Kind != contract.PrincipalSession || deliveries[0].Surface != contract.SurfaceFeed || deliveries[0].Reply.Kind != contract.ReplyPost || len(post.Mentions) != 1 || post.Mentions[0] != deliveries[0].To || post.Home.Kind != contract.ConversationFeed || post.Home.Session != "" || post.ReplyTo != "" || len(post.Attachments) != 0 || strings.TrimSpace(post.Text) == "" {
+				return &ChainError{Message: "only a room's root posts to another room: one plain-text post in that room's feed that mentions only its root, with no reply or attachment"}
 			}
 			var targetName contract.RoomName
 			if err := tx.QueryRowContext(ctx, "SELECT name FROM rooms WHERE id=? AND state='open'", event.Room).Scan(&targetName); err != nil {
@@ -304,19 +240,6 @@ func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries [
 			for _, file := range post.Attachments {
 				if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO event_files(seq,sha256,media) VALUES(?,?,?)", seq, file.SHA256, file.Media); err != nil {
 					return err
-				}
-				if file.Visual != nil {
-					refs := []string{file.Visual.Banner, file.Visual.Thumbnail}
-					for _, shot := range file.Visual.Shots {
-						refs = append(refs, shot.File)
-					}
-					for _, ref := range refs {
-						if ref != "" {
-							if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO event_files(seq,sha256,media) VALUES(?,?,?)", seq, ref, "image/webp"); err != nil {
-								return err
-							}
-						}
-					}
 				}
 			}
 		}

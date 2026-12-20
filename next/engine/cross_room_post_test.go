@@ -64,7 +64,6 @@ func TestRootCrossRoomPost(t *testing.T) {
 		{Room: other.Room, Text: "x", Mentions: []string{"parent"}},
 		{Room: other.Room, Text: "x", Mentions: []string{"root"}, ReplyTo: "ev-test"},
 		{Room: other.Room, Text: "x", Mentions: []string{"root"}, Home: contract.Conversation{Kind: contract.ConversationDM, Session: root}},
-		{Room: other.Room, Text: "x", Mentions: []string{"root"}, VisualUpdate: "ev-test"},
 		{Room: other.Room, Text: " ", Mentions: []string{"root"}},
 	} {
 		if _, p := s.Post(ctx, caller, bad); p == nil {
@@ -107,7 +106,6 @@ func TestOwnerPostWithoutRoomIsRefused(t *testing.T) {
 	}
 }
 
-// Model horizon, 2026-11-23: root posted with room "dyna", a name, and got "visual not found".
 // A room name resolves to its ID; an unknown one says how to name a room.
 func TestRootCrossRoomPostByName(t *testing.T) {
 	s, _, root, ctx := setupRoot(t)
@@ -126,7 +124,7 @@ func TestRootCrossRoomPostByName(t *testing.T) {
 		t.Fatalf("events: %v %v", events, err)
 	}
 	_, problem = s.Post(ctx, caller, contract.PostRequest{Room: "nowhere", Text: "hello", Mentions: []string{"root"}})
-	if problem == nil || problem.Code != contract.ErrNotFound || strings.Contains(problem.Message, "visual") {
+	if problem == nil || problem.Code != contract.ErrNotFound || !strings.Contains(problem.Message, "room ID") {
 		t.Fatalf("unknown room: %+v", problem)
 	}
 }

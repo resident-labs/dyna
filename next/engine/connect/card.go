@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// CardListener reserves a separate loopback origin. Visual cards are not
-// exposed through Connect until their remote access design is implemented.
+// CardListener reserves the separate loopback origin required by the relay.
+// It never serves app content.
 func CardListener() (net.Listener, *http.Server, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
