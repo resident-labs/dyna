@@ -155,3 +155,27 @@ export function showMentions(parts: string[], room: string, sessions: ReadonlyMa
     return id ? `<a href="/r/${encodeURIComponent(room)}/s/${encodeURIComponent(id)}" data-mention="${part}">@${part}</a>` : `@${part}`;
   }).join("");
 }
+
+export type MessageBlock = { markdown: string } | { title?: string; html?: string };
+
+// Ask Marked where fences end, so an example inside a larger code block stays code.
+// Marked also returns a code token at EOF while a reply is still streaming.
+export function messageBlocks(text: string): MessageBlock[] {
+  if (!/^[ ]{0,3}`{3,}\s*visual\b/m.test(text)) return [{ markdown: text }];
+  const blocks: MessageBlock[] = [];
+  let prose = "";
+  for (const token of markdown.lexer(text)) {
+    if (token.type !== "code" || !/^visual(?:\s|$)/.test(token.lang ?? "")) {
+      prose += token.raw;
+      continue;
+    }
+    if (prose.trim()) blocks.push({ markdown: prose });
+    prose = "";
+    const fence = /^ *(`+)/.exec(token.raw)?.[1];
+    const closed = fence && token.raw.trimEnd().split("\n").at(-1)?.trimStart();
+    const title = /\btitle="([^"]*)"/.exec(token.lang ?? "")?.[1];
+    blocks.push({ title, html: closed && closed.startsWith(fence) && /^`+$/.test(closed) ? token.text : undefined });
+  }
+  if (prose.trim()) blocks.push({ markdown: prose });
+  return blocks;
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { githubReferences, parse, renderOnce, showMentions } from "./markdown.ts";
+import { githubReferences, messageBlocks, parse, renderOnce, showMentions } from "./markdown.ts";
 
 test("thread text renders bold and list markdown", () => {
   const html = parse("**Done.** Two steps:\n\n- first\n- second");
@@ -113,4 +113,15 @@ test("raw HTML in a post shows as the text it is, so a placeholder such as <name
   assert.equal(parse("before <!-- note --> after"), "<p>before  after</p>\n");
   assert.equal(parse("<!-- note -->\n\ntext"), "<p>text</p>\n");
   assert.doesNotMatch(parse("one\n<br>\ntwo"), /&lt;br/);
+});
+
+test("visual fences interleave with prose and stay inert until closed", () => {
+  const source = 'Intro\n```visual title="Turn share"\n<script>draw()</script>\n';
+  assert.deepEqual(messageBlocks(source), [{ markdown: "Intro\n" }, { title: "Turn share", html: undefined }]);
+  assert.deepEqual(messageBlocks(source + '```\nMore\n```visual\n<b>2</b>\n```'), [
+    { markdown: "Intro\n" }, { title: "Turn share", html: "<script>draw()</script>" },
+    { markdown: "More\n" }, { title: undefined, html: "<b>2</b>" },
+  ]);
+  const example = '````md\n' + source + '```\n````';
+  assert.deepEqual(messageBlocks(example), [{ markdown: example }]);
 });
