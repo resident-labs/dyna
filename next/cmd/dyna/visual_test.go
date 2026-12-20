@@ -1,55 +1,66 @@
 package main
 
 import (
-	"bytes"
-	"github.com/resident-labs/dyna/box/visual"
-
-	"github.com/resident-labs/dyna/contract"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestVisualCheckOutput(t *testing.T) {
-	var out bytes.Buffer
-	printVisualChecks(&out, []contract.VisualCheck{{Name: contract.VisualCheckRenders, Status: contract.VisualCheckPass}, {Name: contract.VisualCheckWidths, Status: contract.VisualCheckWarn, Detail: "360"}})
-	out.WriteString("/tmp/banner.webp\n")
-	if got, want := out.String(), "renders: pass \nwidths: warn 360\n/tmp/banner.webp\n"; got != want {
-		t.Fatalf("got %q, want %q", got, want)
+func TestPostHTMLWithoutTextOrChromium(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	doc := filepath.Join(dir, "test.HTM")
+	if err := os.WriteFile(doc, []byte(`<p>hello</p>`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeClient{}
+	out, err := execCLI(f, "post", "--file", doc, "--attach", "one.png", "--html", doc, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.post.Attachments) != 3 || f.post.Text != "" || strings.Contains(out, "checks") {
+		t.Fatalf("post=%+v out=%s", f.post, out)
+	}
+	for i, want := range []string{"test.HTM", "one.png", "test.HTM"} {
+		if got := filepath.Base(f.uploads[i]); got != want {
+			t.Errorf("upload %d = %s, want %s", i, got, want)
+		}
+	}
+	if _, err := execCLI(f, "visual", "preview", doc); err == nil || !strings.Contains(err.Error(), "Chromium") {
+		t.Fatalf("preview error = %v", err)
 	}
 }
 
-func TestVisualFlagsAndMetadata(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		doc     string
-		height  int
-		wantErr bool
-	}{
-		{"default", "<title>Chart</title>", 360, false},
-		{"low", `<meta name="dyna-height" content="1">`, 120, false},
-		{"high", `<meta name="dyna-height" content="1201">`, 1200, false},
-		{"requested", `<meta name="dyna-height" content="480">`, 480, false},
-		{"refresh", `<meta http-equiv="refresh" content="0">`, 0, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, height, err := visual.Meta("test.html", []byte(tc.doc))
-			if (err != nil) != tc.wantErr || height != tc.height {
-				t.Fatalf("height=%d err=%v", height, err)
-			}
-		})
+func TestVisualPreview(t *testing.T) {
+	if _, err := exec.LookPath("chromium"); err != nil {
+		t.Skip("Chromium unavailable")
 	}
-	title, _, err := visual.Meta("test.html", []byte("<title>"+strings.Repeat("漢", 86)+"</title>"))
-	if err != nil || title != strings.Repeat("漢", 85) {
-		t.Fatalf("multibyte title: %q, err=%v", title, err)
+	dir := t.TempDir()
+	t.Setenv("DYNA_SCRATCH", dir)
+	doc := filepath.Join(dir, "test.html")
+	if err := os.WriteFile(doc, []byte(`<p>Hello!</p><script>console.log(location.hash, innerWidth);console.warn('warning');console.error('error')</script>`), 0600); err != nil {
+		t.Fatal(err)
 	}
-	for _, args := range [][]string{
-		{"post", "text", "--update", "ev_1"},
-		{"post", "text", "--allow-net"},
-		{"post", " ", "--html", "test.html"},
-	} {
-		_, err := execCLI(&fakeClient{}, args...)
-		if err == nil {
-			t.Fatalf("accepted %s", strings.Join(args, " "))
+	out, err := execCLI(&fakeClient{}, "visual", "preview", doc, "--width", "477", "--theme", "light")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"contentHeight: ", "log: #light 477", "warning: warning", "error: error"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
 		}
+	}
+	path, _, _ := strings.Cut(out, "\n")
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	config, err := png.DecodeConfig(f)
+	if err != nil || config.Width != 477 || config.Height <= 1 {
+		t.Fatalf("config = %+v, err = %v", config, err)
 	}
 }

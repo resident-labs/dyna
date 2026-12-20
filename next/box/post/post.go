@@ -19,109 +19,44 @@ import (
 
 type Upload func(context.Context, string) (contract.Attachment, error)
 
-// Preparer uploads local files and renders visuals before posting.
-type Preparer struct {
-	Room   contract.RoomID
-	Upload Upload
-	Render func(context.Context, []byte, string, bool) visual.Result
-	Dir    string
-}
-
-// Path places a path from a tool call in the working directory, where Pi's own file tools place it.
-func (p Preparer) Path(path string) string {
-	if filepath.IsAbs(path) {
-		return path
-	}
-	return filepath.Join(p.Dir, path)
-}
-
-func (p Preparer) Prepare(ctx context.Context, in tools.PostInput) (contract.PostRequest, []contract.VisualCheck, error) {
-	req := contract.PostRequest{Room: in.Room, Text: in.Text, Mentions: in.Mentions, Home: in.Home, ReplyTo: in.ReplyTo, ClientID: in.ClientID, VisualUpdate: in.VisualUpdate, VisualReply: in.VisualReply, Forward: in.Forward}
-	if (in.VisualUpdate != "" || in.AllowNet) && in.HTML == "" {
-		return req, nil, fmt.Errorf("visualUpdate and allowNet need html")
-	}
-	if in.HTML != "" && strings.TrimSpace(in.Text) == "" {
-		return req, nil, fmt.Errorf("html needs post text")
-	}
-	count := len(in.Paths)
+// Prepare uploads local attachments, embedding images in HTML files before upload.
+func Prepare(ctx context.Context, in tools.PostInput, upload Upload) (contract.PostRequest, error) {
+	req := contract.PostRequest{Room: in.Room, Text: in.Text, Mentions: in.Mentions, Home: in.Home, ReplyTo: in.ReplyTo, ClientID: in.ClientID, Forward: in.Forward, EndTurn: in.EndTurn}
+	paths := in.Paths
 	if in.HTML != "" {
-		count++
+		paths = append(paths, in.HTML)
 	}
-	if count > 16 {
-		return req, nil, fmt.Errorf("a post can carry at most 16 attachments")
+	if len(paths) > 16 {
+		return req, fmt.Errorf("a post can carry at most 16 attachments")
 	}
-	for _, path := range in.Paths {
-		file, err := p.Upload(ctx, p.Path(path))
+	for i, path := range paths {
+		ext := strings.ToLower(filepath.Ext(path))
+		html := ext == ".html" || ext == ".htm"
+		if html || i == len(in.Paths) {
+			data, err := visual.ReadHTML(path)
+			if err != nil {
+				return req, err
+			}
+			dir, err := os.MkdirTemp("", "dyna-html-")
+			if err != nil {
+				return req, err
+			}
+			defer os.RemoveAll(dir)
+			path = filepath.Join(dir, filepath.Base(path))
+			if !html {
+				path += ".html"
+			}
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				return req, err
+			}
+		}
+		file, err := upload(ctx, path)
 		if err != nil {
-			return req, nil, err
+			return req, err
 		}
 		req.Attachments = append(req.Attachments, file)
 	}
-	if in.HTML == "" {
-		return req, nil, nil
-	}
-	data, err := visual.ReadFile(p.Path(in.HTML))
-	if err != nil {
-		return req, nil, err
-	}
-	title, height, err := visual.Meta(in.HTML, data)
-	if err != nil {
-		return req, nil, err
-	}
-	card := &contract.VisualCard{Title: title, Height: height, AllowNet: in.AllowNet}
-	preview := p.Render(ctx, data, visual.CSP(in.AllowNet), in.AllowNet)
-	if err = visualImages(ctx, p.Upload, preview, card); err != nil {
-		return req, nil, err
-	}
-	dir, err := os.MkdirTemp("", "dyna-card-")
-	if err != nil {
-		return req, nil, err
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, filepath.Base(in.HTML))
-	if err = os.WriteFile(path, data, 0600); err != nil {
-		return req, nil, err
-	}
-	file, err := p.Upload(ctx, path)
-	if err != nil {
-		return req, nil, err
-	}
-	file.Visual = card
-	req.Attachments = append(req.Attachments, file)
-	return req, preview.Checks, nil
-}
-func visualImages(ctx context.Context, uploadFile Upload, result visual.Result, card *contract.VisualCard) error {
-	dir, err := os.MkdirTemp("", "dyna-visual-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	upload := func(name string, data []byte) (string, error) {
-		if len(data) == 0 {
-			return "", nil
-		}
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, data, 0600); err != nil {
-			return "", err
-		}
-		file, err := uploadFile(ctx, path)
-		return file.SHA256, err
-	}
-	if card.Banner, err = upload("banner.webp", result.Banner); err != nil {
-		return err
-	}
-	if card.Thumbnail, err = upload("thumbnail.webp", result.Thumb); err != nil {
-		return err
-	}
-	for _, shot := range result.Widths {
-		file, err := upload(fmt.Sprintf("%d.webp", shot.Width), shot.Image)
-		if err != nil {
-			return err
-		}
-		card.Shots = append(card.Shots, contract.VisualShot{Width: shot.Width, File: file})
-	}
-	card.Checks = result.Checks
-	return nil
+	return req, nil
 }
 
 // UploadHTTP sends a local file over the caller's authenticated transport. The owner names the room; a box's socket already fixes it.

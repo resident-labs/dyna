@@ -7,19 +7,19 @@ import (
 	"os"
 
 	"github.com/resident-labs/dyna/box/post"
-	"github.com/resident-labs/dyna/box/visual"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/tools"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 func postCommand(getClient func() client) *cobra.Command {
-	var postRoom, htmlPath, update, visualReply, replyTo, clientID, homeFlag, forward string
-	var allowNet, endTurn, asJSON bool
+	var postRoom, htmlPath, replyTo, clientID, homeFlag, forward string
+	var endTurn, asJSON bool
 	var mentions, paths []string
 	postCmd := &cobra.Command{
 		Use:     "post [TEXT]",
-		Long:    "Post text, attach files or send a visual card. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted. Pass --mention NAME to deliver to a session; writing @name in TEXT only links the name and does not notify a session.",
+		Long:    "Post text or attach files. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted. Pass --mention NAME to deliver to a session; writing @name in TEXT only links the name and does not notify a session.",
 		Example: `  dyna post --room myroom --mention reviewer "Please review this branch"`,
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -35,38 +35,28 @@ func postCommand(getClient func() client) *cobra.Command {
 			upload := func(ctx context.Context, path string) (contract.Attachment, error) {
 				return c.Upload(ctx, contract.RoomID(postRoom), path)
 			}
-			request, checks, err := (post.Preparer{Upload: upload, Render: visual.Preview}).Prepare(cmd.Context(), tools.PostInput{
-				Room:         contract.RoomID(postRoom),
-				Text:         text,
-				Mentions:     mentions,
-				Home:         home,
-				ReplyTo:      contract.EventID(replyTo),
-				ClientID:     clientID,
-				Paths:        paths,
-				HTML:         htmlPath,
-				AllowNet:     allowNet,
-				VisualUpdate: contract.EventID(update),
-				VisualReply:  contract.EventID(visualReply),
-				Forward:      contract.EventID(forward),
-				EndTurn:      endTurn,
-			})
+			request, err := post.Prepare(cmd.Context(), tools.PostInput{
+				Room:     contract.RoomID(postRoom),
+				Text:     text,
+				Mentions: mentions,
+				Home:     home,
+				ReplyTo:  contract.EventID(replyTo),
+				ClientID: clientID,
+				Paths:    paths,
+				HTML:     htmlPath,
+				Forward:  contract.EventID(forward),
+				EndTurn:  endTurn,
+			}, upload)
 			if err != nil {
 				return err
 			}
-			if !asJSON {
-				printVisualChecks(cmd.ErrOrStderr(), checks)
-			}
-			request.EndTurn = endTurn
 			request.ToolCallID = os.Getenv(contract.ToolCallIDEnv)
 			r, err := c.Post(cmd.Context(), request)
 			if err != nil {
 				return err
 			}
 			if asJSON {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
-					contract.PostResponse
-					Checks []contract.VisualCheck `json:"checks,omitempty"`
-				}{r, checks})
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
 			}
 			if _, err = fmt.Fprintln(cmd.OutOrStdout(), r.Event); err != nil {
 				return err
@@ -77,11 +67,14 @@ func postCommand(getClient func() client) *cobra.Command {
 			return nil
 		},
 	}
-	postCmd.Flags().StringVar(&htmlPath, "html", "", "Attach an HTML visual card")
-	postCmd.Flags().StringVar(&update, "update", "", "Add a version to a visual post")
-	postCmd.Flags().StringVar(&visualReply, "visual-reply", "", "Visual post version this post answers")
-	postCmd.Flags().BoolVar(&allowNet, "allow-net", false, "Allow HTTPS resources in the visual")
-	postCmd.Flags().StringArrayVar(&paths, "attach", nil, "Attach a file (repeatable)")
+	postCmd.Flags().StringVar(&htmlPath, "html", "", "Attach an HTML file with local images embedded")
+	postCmd.Flags().SetNormalizeFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
+		if name == "attach" {
+			name = "file"
+		}
+		return pflag.NormalizedName(name)
+	})
+	postCmd.Flags().StringArrayVar(&paths, "file", nil, "Attach a file (alias --attach, repeatable). HTML files embed local img sources.")
 	postCmd.Flags().StringVar(&forward, "forward", "", "Forward a post by ID, with TEXT as your note (may be empty)")
 	postCmd.Flags().StringVar(&postRoom, "room", "", "Room ID or name (default: yours)")
 	postCmd.Flags().StringSliceVar(&mentions, "mention", nil, "Session recipients to notify (repeatable or comma-separated; @name in TEXT alone does not notify)")

@@ -166,13 +166,12 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 		{[]string{"pr", "track"}, []string{"room", "session"}},
 		{[]string{"issue", "track"}, []string{"room", "session"}},
 		{[]string{"hostexec", "grant"}, []string{"room"}},
-		{[]string{"post"}, []string{"visual-reply"}},
 	}
 	if scope == scopeAgent {
 		hiddenFlags = append(hiddenFlags, struct {
 			path  []string
 			flags []string
-		}{[]string{"post"}, []string{"end-turn", "client-id", "mention", "home", "reply-to", "forward", "update", "room", "html", "allow-net"}})
+		}{[]string{"post"}, []string{"end-turn", "client-id", "mention", "home", "reply-to", "forward", "room"}})
 	}
 	for _, spec := range hiddenFlags {
 		cmd, rest, err := root.Find(spec.path)
@@ -183,14 +182,14 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 		}
 	}
 	// Replace MCP-only parameter names in shared tool descriptions with CLI flag wording for box/agent help.
-	postShort := "Post text, attach files (--attach) or publish a visual (--html; --update). Use --mention NAME to notify a session; --end-turn ends a PiG turn."
+	postShort := "Post text or attach files (--file, --html). Use --mention NAME to notify a session; --end-turn ends a PiG turn."
 	if cmd, rest, err := root.Find([]string{"post"}); err == nil && len(rest) == 0 && cmd != root {
 		if scope == scopeAgent {
-			postShort = "Post text or attach files (--attach) to your parent session."
+			postShort = "Post text or attach files (--file, --html) to your parent session."
 			cmd.Long = "Post text or attach files to your parent session. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted."
 			cmd.Example = `  dyna post "Need input before continuing"`
 		} else {
-			cmd.Long = "Post text, attach files or send a visual card. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted. Pass --mention NAME to deliver to a session; writing @name in TEXT only links the name and does not notify a session. Without --mention, a post in your room goes to the owner."
+			cmd.Long = "Post text or attach files. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted. Pass --mention NAME to deliver to a session; writing @name in TEXT only links the name and does not notify a session. Without --mention, a post in your room goes to the owner."
 			cmd.Example = `  dyna post --mention reviewer "Please review this branch"`
 		}
 	}
