@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/resident-labs/dyna/box/visual"
@@ -73,11 +74,12 @@ func (s *Service) Files(caller contract.Principal, room contract.RoomID) http.Ha
 				http.Error(w, "invalid file", http.StatusBadRequest)
 				return
 			}
-			limit := int64(25 << 20)
-			if media == "text/html" {
-				limit = 36 << 20
+			// A browser or box may not have a MIME mapping for .htm.
+			switch strings.ToLower(filepath.Ext(name)) {
+			case ".htm", ".html":
+				media = "text/html"
 			}
-			sum, n, err := s.saveFile(r.Context(), target, r.Body, limit)
+			sum, n, err := s.saveFile(r.Context(), target, r.Body, 25<<20)
 			switch {
 			case errors.Is(err, errFileTooLarge):
 				http.Error(w, "too large", http.StatusRequestEntityTooLarge)

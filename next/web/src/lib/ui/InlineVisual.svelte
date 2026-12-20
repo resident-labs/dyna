@@ -7,6 +7,7 @@
   import mono from "@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2?url";
 
   const heights = new Map<string, number>();
+  export const visualHeight = (id: string) => heights.get(id) ?? 260;
 
   function palette() {
     const { mode, tokens: t, terminal } = theme();
@@ -35,10 +36,10 @@
   let path = $derived(`/v1/files/${file?.sha256 ?? "inline"}`);
   // Theme changes update the running document, never its URL.
   let url = $derived(`${path}?visual=1#${encodeURIComponent(JSON.stringify(untrack(palette)))}`);
-  let height = $derived(heights.get(id) ?? 260);
+  let height = $derived(visualHeight(id));
   let frame: HTMLIFrameElement;
   let dialog: HTMLDialogElement;
-  let expanded = $state(false), ready = $state(false), source = $state(false);
+  let hovered = $state(false), expanded = $state(false), ready = $state(false), source = $state(false);
   let raw = $derived(html), copied = $state(false), error = $state("");
   let pending = $state(""), sending = $state(false);
 
@@ -59,6 +60,8 @@
       }
       if (!ready) updateTheme();
       ready = true;
+    } else if (visual === "hover") {
+      hovered = value === true;
     } else if (visual === "send" && navigator.userActivation.isActive && typeof value === "string" && value.trim() && !pending) {
       pending = value;
     } else if (visual === "key" && (value === "Escape" || value === "k" || value === "K")) {
@@ -99,7 +102,7 @@
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="source" role="region" aria-label="HTML source" tabindex="0">{raw ?? error}</div>
     {/if}
-    <div class="actions" class:shown={source || expanded}>
+    <div class="actions" class:shown={source || expanded || hovered}>
       {@render share?.()}
       {#if source && raw !== undefined}
         <button title={copied ? "Copied" : "Copy HTML"} onclick={() => navigator.clipboard.writeText(raw!).then(() => copied = true, () => error = "Could not copy.")}><Icon name={copied ? "check" : "copy"} /></button>
@@ -107,6 +110,7 @@
       <button title="Source" aria-pressed={source} onclick={toggleSource}><Icon name="code" /></button>
       <button title={expanded ? "Close" : "Expand"} onclick={() => { if (expanded) dialog.close(); else { expanded = true; dialog.showModal(); } }}><Icon name={expanded ? "close" : "maximize"} /></button>
     </div>
+    {#if source && raw !== undefined && error}<div role="alert">{error}</div>{/if}
     {#if pending}
       <div class="confirm">
         <div>{pending}{#if error}<strong>{error}</strong>{/if}</div>
@@ -125,6 +129,7 @@
   .concealed { visibility: hidden; }
   .source { position: absolute; inset: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 var(--mono); padding: 42px 12px 12px; background: var(--sidebar); border-radius: 8px; }
   .actions, .confirm { position: absolute; display: flex; align-items: center; padding: 3px; border: 1px solid var(--firm); background: color-mix(in srgb, var(--raised) 86%, transparent); backdrop-filter: blur(12px); box-shadow: 0 2px 8px var(--shadow-sm); }
+  [role=alert] { position: absolute; inset: 10px auto auto 12px; color: var(--danger); }
   .actions { top: 4px; right: 4px; border-radius: 24px; }
   button { display: grid; place-items: center; min-width: 30px; height: 30px; border: 0; padding: 0 6px; border-radius: 18px; color: var(--muted); background: transparent; font: 500 13px var(--sans); }
   button:hover, button[aria-pressed=true] { color: var(--text); background: var(--selected); }

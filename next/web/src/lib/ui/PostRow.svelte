@@ -143,7 +143,7 @@
   {:else}
     <time class="follow-time" datetime={row.at} title={fullTime(row.at)}>{clock(row.at)}</time>
   {/if}
-  <Markdown text={row.text} source={row} />
+  <Markdown text={row.text} source={row} room={row.source?.room ?? room} />
   {#if row.data !== undefined}<PostData value={row.data} />{/if}
   <PostAttachments onmedia={position => onmedia(shownAttachments[position].position)} attachments={shownAttachments.map(({ file }) => file)} room={row.source?.room ?? room} session={row.from.session} />
   <DeliveryReceipt {receipts} />

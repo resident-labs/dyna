@@ -19,8 +19,8 @@ func TestHTMLPreview(t *testing.T) {
 	author := contract.Principal{Kind: contract.PrincipalSession, Session: session}
 	files := s.Files(author, room)
 	const html = "<!doctype html><title>Report</title><p>Results</p>"
-	req := httptest.NewRequest("POST", "/v1/files?name=report.html", strings.NewReader(html))
-	req.Header.Set("Content-Type", "text/html; charset=utf-8")
+	req := httptest.NewRequest("POST", "/v1/files?name=report.HTM", strings.NewReader(html))
+	req.Header.Set("Content-Type", "application/octet-stream")
 	rec := httptest.NewRecorder()
 	files.ServeHTTP(rec, req)
 	var file contract.Attachment
@@ -51,22 +51,5 @@ func TestHTMLPreview(t *testing.T) {
 	s.Files(author, "other").ServeHTTP(rec, httptest.NewRequest("GET", path+"?visual=1", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("other room: %d", rec.Code)
-	}
-}
-
-func TestHTMLUploadSize(t *testing.T) {
-	s, room, session, _ := setup(t)
-	s.SetLayout(box.Layout{Data: t.TempDir()})
-	files := s.Files(contract.Principal{Kind: contract.PrincipalSession, Session: session}, room)
-	const limit = 36 << 20
-	body := make([]byte, limit+1)
-	for n, want := range map[int]int{limit: http.StatusOK, limit + 1: http.StatusRequestEntityTooLarge} {
-		req := httptest.NewRequest("POST", "/v1/files?name=large.html", bytes.NewReader(body[:n]))
-		req.Header.Set("Content-Type", "text/html; charset=utf-8")
-		rec := httptest.NewRecorder()
-		files.ServeHTTP(rec, req)
-		if rec.Code != want {
-			t.Fatalf("%d bytes: %d, want %d", n, rec.Code, want)
-		}
 	}
 }

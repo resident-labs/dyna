@@ -300,7 +300,7 @@
 </script>
 
 {#snippet message(key: string, text: string, attachments: Attachment[] | null | undefined, room: string, at?: string, data?: import("../contract.gen.ts").JSONData, dataRef?: import("../contract.gen.ts").PostDataRef | null, dataAttachment?: number | null, from: Principal = { kind: "session", session })}
-  <Markdown rhythm="thread" {text} source={{ key, from, at: at ?? "" }} />
+  <Markdown rhythm="thread" {text} {room} source={{ key, from, at: at ?? "" }} />
   {#if data !== undefined || dataRef}{#key dataRef?.file.sha256}<PostData value={data} reference={dataRef} />{/key}{/if}
   {@const shownAttachments = visibleAttachments(attachments ?? [],dataAttachment)}
   {#if shownAttachments.length}<PostAttachments onmedia={position => openMedia(key, shownAttachments[position].position)} attachments={shownAttachments.map(({file})=>file)} {room} session={from.session} />{/if}

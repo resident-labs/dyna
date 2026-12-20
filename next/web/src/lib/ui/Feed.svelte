@@ -5,6 +5,8 @@
   import { APIError, call } from "../client.ts";
   import VirtualList from "./VirtualList.svelte";
   import PostRow from "./PostRow.svelte";
+  import { visualHeight } from "./InlineVisual.svelte";
+  import { messageBlocks } from "../markdown.ts";
   import MediaViewer from "./MediaViewer.svelte";
   import { mediaKind, conversationMedia, type MediaRow } from "../media.ts";
   import BoxRestart from "./BoxRestart.svelte";
@@ -179,9 +181,12 @@
   // Rows above the reader are measured as they arrive, so a close estimate keeps the view from jumping. A reading-width
   // line holds about 95 characters. HTML pages and images are the tall rows.
   const postHeight = (item: Extract<Item, { kind: "post" }>): number => {
-    const lines = item.text.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 95)), 0);
-    const media = item.attachments.reduce((sum, file) => sum + (mediaKind(file) === "html" ? 340 : file.media.startsWith("image/") ? 240 : 44), 0);
-    return (item.first ? 48 : 24) + 25 * lines + media;
+    const text = messageBlocks(item.text).reduce((sum, block) => {
+      if (!("markdown" in block)) return sum + (block.html === undefined ? 36 : visualHeight(block.html));
+      return sum + 25 * block.markdown.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 95)), 0);
+    }, 0);
+    const media = item.attachments.reduce((sum, file) => sum + (mediaKind(file) === "html" ? visualHeight(file.sha256) : file.media.startsWith("image/") ? 240 : 44), 0);
+    return (item.first ? 48 : 24) + text + media;
   };
   const estimate = (item: Item): number => {
     if (item.kind === "post") return postHeight(item);

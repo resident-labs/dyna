@@ -36,6 +36,9 @@
   addEventListener('message', event => {
     if (event.source === parent && event.data?.visual === 'theme') apply(event.data.value);
   });
+  // Pointer events in an out-of-process frame need not hover its parent.
+  root.addEventListener('pointerenter', () => notify('hover', true));
+  root.addEventListener('pointerleave', () => notify('hover', false));
   addEventListener('keydown', event => {
     if (event.defaultPrevented || !(event.key === 'Escape' || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k'))) return;
     event.preventDefault();
