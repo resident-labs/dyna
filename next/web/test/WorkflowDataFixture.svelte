@@ -42,7 +42,7 @@
 </script>
 <main><header><h1>Room feed</h1><span>Workflow data · component fixture</span></header>
  {#if query.has("transcript")}<WorkflowTranscriptFixture />{:else if integrityOnly}<section aria-label="Numeric integrity"><PostData value={numeric} /></section><section aria-label="Exponent integrity"><PostData value={exponent} /></section><section aria-label="Deep integrity"><PostData value={deep} /></section>{:else if referenceOnly}<PostData {reference} /><button type="button" onclick={() => { reference = {...reference,file:{...reference.file}}; }}>Refresh same post</button>{:else}
- {#each values as [text,value],i}<PostRow row={row(text,value,i)} author="newest-green-sync-0b9hbj" to="upstream-sync" room="horizon" root={false} navigate={event=>event.preventDefault()} onretry={()=>{}} ondiscard={()=>{}} newest={new Map()} visualEvent={undefined} onmedia={position => { opened = position; }} />{/each}{/if}
+ {#each values as [text,value],i}<PostRow row={row(text,value,i)} author="newest-green-sync-0b9hbj" to="upstream-sync" room="horizon" root={false} navigate={event=>event.preventDefault()} onretry={()=>{}} ondiscard={()=>{}} onmedia={position => { opened = position; }} />{/each}{/if}
  {#if unrelated}<output aria-label="Opened attachment">{opened ?? "none"}</output>{/if}
 </main>
 <style>
