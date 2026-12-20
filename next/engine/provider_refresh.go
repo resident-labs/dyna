@@ -12,7 +12,7 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-// AccountsRefresh replaces only an idle, published PiG or Vibe runtime. Unlike
+// AccountsRefresh replaces only an idle, published provider runtime. Unlike
 // activation, this cannot bootstrap a provider or force a drain. Only explicit
 // recreation can abandon a held refresh of this exact generation.
 func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Principal, req contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, *contract.Error) {
@@ -37,6 +37,18 @@ func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Pr
 	target, problem := a.refreshTarget(ctx, req.Account)
 	if problem != nil {
 		return out, problem
+	}
+	if target.Account.Provider == contract.ProviderAgy {
+		end, ok := a.service.AgyExclusive()
+		if !ok {
+			return out, &contract.Error{Code: contract.ErrConflict, Message: errAgyBusy.Error()}
+		}
+		defer end()
+	}
+	if target.Account.Provider == contract.ProviderAgy || target.Account.Provider == contract.ProviderVibe {
+		if !a.acpSignedIn(target.Account) {
+			return out, &contract.Error{Code: contract.ErrConflict, Message: "provider sign-in missing or invalid"}
+		}
 	}
 	var plan *store.RefreshPlan
 	if !req.Recreate {
@@ -110,25 +122,24 @@ func (a *AccountActions) cleanRefreshes(ctx context.Context) {
 	}
 }
 
-// Vibe has its own private sign-in and never asks the model proxy for credentials.
+// Isolated ACP runtimes never ask the model proxy for credentials.
 func (a *AccountActions) refreshTarget(ctx context.Context, id contract.AccountID) (private.AccountBinding, *contract.Error) {
 	var out private.AccountBinding
-	vibe, err := a.service.store.VibeAccountExists(ctx, id)
-	if err != nil {
-		return out, failure(err)
-	}
 	harness := contract.HarnessPig
-	if vibe {
+	if agy, err := a.service.store.AgyAccountExists(ctx, id); err != nil {
+		return out, failure(err)
+	} else if agy {
+		harness = contract.HarnessAgy
+	} else if vibe, err := a.service.store.VibeAccountExists(ctx, id); err != nil {
+		return out, failure(err)
+	} else if vibe {
 		harness = contract.HarnessVibe
 	}
 	if !slices.Contains(a.activationHarnesses, harness) {
 		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "runtime maintenance is unavailable for this harness"}
 	}
-	if vibe {
-		if !a.service.vibeSignedIn(id) {
-			return out, &contract.Error{Code: contract.ErrConflict, Message: "Vibe sign-in missing or not private"}
-		}
-		return private.AccountBinding{Account: contract.Account{ID: id, Provider: contract.ProviderVibe}}, nil
+	if provider := acpProvider(harness); provider != "" {
+		return private.AccountBinding{Account: contract.Account{ID: id, Provider: provider}}, nil
 	}
 	bindings, err := a.service.store.Accounts(ctx)
 	if err != nil {
@@ -141,7 +152,7 @@ func (a *AccountActions) refreshTarget(ctx context.Context, id contract.AccountI
 	target := bindings[i]
 	provider := target.Account.Provider
 	if provider == contract.ProviderAgy || provider == contract.ProviderVibe || provider == contract.ProviderAntigravity || !model.KnownProvider(provider) {
-		return out, invalid("refresh is only for active PiG or Vibe providers")
+		return out, invalid("account does not support provider runtime maintenance")
 	}
 	credentials, err := a.credentials(ctx)
 	if err != nil {

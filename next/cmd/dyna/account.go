@@ -137,7 +137,7 @@ func accountCommand(get func() client) *cobra.Command {
 		{"recreate", "discard all native conversations and start fresh", "recreated"},
 	} {
 		var confirm bool
-		command := &cobra.Command{Use: action.name + " ACCOUNT_ID [GENERATION --confirm]", Short: "On an idle PiG or Vibe account, " + action.effect + " (owner socket only)", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
+		command := &cobra.Command{Use: action.name + " ACCOUNT_ID [GENERATION --confirm]", Short: "On an idle provider account, " + action.effect + " (owner socket only)", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
 			req := contract.AccountsRefreshRequest{Account: contract.AccountID(args[0]), Confirm: confirm, Recreate: action.name == "recreate"}
 			if confirm != (len(args) == 2) {
 				return fmt.Errorf("give GENERATION and --confirm together")

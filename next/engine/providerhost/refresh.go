@@ -18,6 +18,7 @@ import (
 	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/harness/agy"
 	"golang.org/x/sys/unix"
 )
 
@@ -25,10 +26,10 @@ var ErrRefreshUnsafe = errors.New("could not verify the exact native conversatio
 
 // Read only bounded ownership records. Even during preview a worker can
 // replace a directory, so resolve the entire path under the original mount
-// without any links. A nil dst only checks existence and type (e.g. jsonl).
-func nativeFile(root *os.File, path string, dst any) os.FileInfo {
+// without any links. A nil check only checks existence and type (e.g. jsonl).
+func nativeFile(root *os.File, path string, check func(*os.File) bool) os.FileInfo {
 	flags := unix.O_PATH
-	if dst != nil {
+	if check != nil {
 		flags = unix.O_RDONLY | unix.O_NONBLOCK
 	}
 	fd, err := unix.Openat2(int(root.Fd()), path, &unix.OpenHow{
@@ -43,20 +44,23 @@ func nativeFile(root *os.File, path string, dst any) os.FileInfo {
 	if err != nil {
 		return nil
 	}
-	if info.IsDir() && dst == nil {
+	if info.IsDir() && check == nil {
 		return info
 	}
 	if !info.Mode().IsRegular() || info.Size() == 0 || info.Sys().(*syscall.Stat_t).Nlink != 1 {
 		return nil
 	}
-	if dst == nil {
-		return info
-	}
-	data, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
-	if err != nil || len(data) > 1<<20 || json.Unmarshal(data, dst) != nil {
+	if check != nil && !check(file) {
 		return nil
 	}
 	return info
+}
+
+func nativeRecord(root *os.File, path string, dst any) bool {
+	return nativeFile(root, path, func(file *os.File) bool {
+		data, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
+		return err == nil && len(data) <= 1<<20 && json.Unmarshal(data, dst) == nil
+	}) != nil
 }
 
 func openScratch(dir string) (*os.File, error) {
@@ -100,7 +104,7 @@ func refreshHomes(root *os.File, workers []private.RefreshWorker) (map[string]re
 			continue
 		}
 		var state provider.ConversationState
-		if !entry.IsDir() || !strings.HasPrefix(home, "conversation-") || nativeFile(root, home+"/sessions/conversation.json", &state) == nil {
+		if !entry.IsDir() || !strings.HasPrefix(home, "conversation-") || !nativeRecord(root, home+"/sessions/conversation.json", &state) {
 			return nil, ErrRefreshUnsafe
 		}
 		o := state.Owner
@@ -116,16 +120,18 @@ func refreshHomes(root *os.File, workers []private.RefreshWorker) (map[string]re
 			filepath.Base(state.File) != state.File || filepath.Ext(state.File) != ".jsonl" {
 			return nil, ErrRefreshUnsafe
 		}
-		file := nativeFile(root, home+"/sessions/"+state.File, nil)
-		cwd := nativeFile(root, home+"/cwd", nil)
-		if file == nil || file.IsDir() || cwd == nil || !cwd.IsDir() ||
-			w.Native.Path != "" && (state.File != w.Native.Path || file.Size() < w.Native.Bytes) {
-			return nil, ErrRefreshUnsafe
-		}
+		var checkMirror func(*os.File) bool
 		switch w.Harness {
+		case contract.HarnessAgy:
+			var meta agy.SessionMeta
+			data := nativeFile(root, home+"/agy", nil)
+			if data == nil || !data.IsDir() || !nativeRecord(root, home+"/sessions/agy-session.json", &meta) {
+				return nil, ErrRefreshUnsafe
+			}
+			checkMirror = func(file *os.File) bool { return meta.CanResume(w.Generation, state.File, file) }
 		case contract.HarnessVibe:
 			var meta struct{ ID, Generation string }
-			if state.File != "vibe.jsonl" || nativeFile(root, home+"/sessions/vibe-session.json", &meta) == nil || meta.Generation != w.Generation || meta.ID == "" {
+			if state.File != "vibe.jsonl" || !nativeRecord(root, home+"/sessions/vibe-session.json", &meta) || meta.Generation != w.Generation || meta.ID == "" {
 				return nil, ErrRefreshUnsafe
 			}
 		case contract.HarnessPig:
@@ -133,11 +139,17 @@ func refreshHomes(root *os.File, workers []private.RefreshWorker) (map[string]re
 				Gen, Status string
 				Bound       bool
 			}
-			if w.Agent == "" && (nativeFile(root, home+"/handoff-gen", &marker) == nil || !marker.Bound || marker.Gen != w.Generation ||
+			if w.Agent == "" && (!nativeRecord(root, home+"/handoff-gen", &marker) || !marker.Bound || marker.Gen != w.Generation ||
 				!slices.Contains([]string{"pending", "sending", "accepted", "cleared"}, marker.Status)) {
 				return nil, ErrRefreshUnsafe
 			}
 		default:
+			return nil, ErrRefreshUnsafe
+		}
+		file := nativeFile(root, home+"/sessions/"+state.File, checkMirror)
+		cwd := nativeFile(root, home+"/cwd", nil)
+		if file == nil || file.IsDir() || cwd == nil || !cwd.IsDir() ||
+			w.Native.Path != "" && (state.File != w.Native.Path || file.Size() < w.Native.Bytes) {
 			return nil, ErrRefreshUnsafe
 		}
 		homes[key] = refreshHome{home, contract.TranscriptFile{Path: state.File, Bytes: file.Size()}}
@@ -220,7 +232,7 @@ func (s *Supervisor) startRefresh(ctx context.Context, source, attempt private.A
 
 func sameAccount(source, attempt private.Activation) bool {
 	return source.Provider == attempt.Provider && source.Account == attempt.Account && source.Generation > 0 && source.Generation < attempt.Generation &&
-		source.Provider != contract.ProviderAgy && source.Provider != contract.ProviderAntigravity
+		source.Provider != contract.ProviderAntigravity
 }
 
 const outgoing = ".outgoing"

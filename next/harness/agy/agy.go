@@ -95,7 +95,7 @@ type Harness struct {
 	mu         sync.Mutex
 	handoff    string   // the handoff the next prompt carries, until agy has accepted a prompt that did
 	gen        string   // the generation of the handoff, pending or delivered, that the session was opened for
-	cleared    []string // the session files /clear left behind (sessionMeta.Cleared)
+	cleared    []string // the session files /clear left behind (SessionMeta.Cleared)
 	hstatus    string   // the handoff's status (handoffstate.go)
 	p          *process
 	sessionID  string
@@ -196,7 +196,7 @@ func Prepare(c Config) (*Harness, error) {
 	if err := os.MkdirAll(c.SessionDir, 0o700); err != nil {
 		return nil, err
 	}
-	var meta sessionMeta
+	var meta SessionMeta
 	var err error
 	if c.LegacyBox || !c.New {
 		if meta, err = readMeta(c.SessionDir); err != nil {

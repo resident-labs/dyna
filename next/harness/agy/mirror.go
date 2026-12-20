@@ -28,8 +28,8 @@ import (
 
 var mirrorName = regexp.MustCompile(`^agy-(\d+)\.jsonl$`)
 
-// sessionMeta is <SessionDir>/agy-session.json: the agy conversation and the mirror file that records it.
-type sessionMeta struct {
+// SessionMeta is <SessionDir>/agy-session.json: the agy conversation and the mirror file that records it.
+type SessionMeta struct {
 	SessionID string `json:"sessionId"`
 	Mirror    string `json:"mirror"`
 	// The acknowledged baseline belongs to this native conversation, not the CLI process.
@@ -78,14 +78,20 @@ func clearedWith(dir, keep string, cleared []string) []string {
 	return cleared
 }
 
-// verifyResume checks the binding before any provider process starts. Refuse
-// a mirror left behind by /clear.
-func verifyResume(c Config, meta sessionMeta) error {
-	if c.HandoffGen != meta.Gen || strings.TrimSpace(meta.SessionID) == "" ||
-		!mirrorName.MatchString(meta.Mirror) || c.Resume != filepath.Join(c.SessionDir, meta.Mirror) || slices.Contains(meta.Cleared, meta.Mirror) {
-		return ErrStateLost
-	}
-	if !slices.Contains([]string{handoffAccepted, handoffCleared, handoffPending, handoffSending}, meta.Status) {
+// CanResume checks a refresh against the same binding and delivery receipt
+// as Prepare. The supervisor supplies a mirror opened beneath its scratch mount.
+func (meta SessionMeta) CanResume(generation, mirror string, file *os.File) bool {
+	return meta.matches(generation, mirror) && (meta.Status != handoffSending || deliveredIn(file, generation))
+}
+
+func (meta SessionMeta) matches(generation, mirror string) bool {
+	return generation == meta.Gen && strings.TrimSpace(meta.SessionID) != "" &&
+		mirrorName.MatchString(meta.Mirror) && mirror == meta.Mirror && !slices.Contains(meta.Cleared, meta.Mirror) &&
+		slices.Contains([]string{handoffAccepted, handoffCleared, handoffPending, handoffSending}, meta.Status)
+}
+
+func verifyResume(c Config, meta SessionMeta) error {
+	if !meta.matches(c.HandoffGen, filepath.Base(c.Resume)) || c.Resume != filepath.Join(c.SessionDir, meta.Mirror) {
 		return ErrStateLost
 	}
 	info, err := os.Lstat(c.Resume)
@@ -95,8 +101,8 @@ func verifyResume(c Config, meta sessionMeta) error {
 	return err
 }
 
-func readMeta(dir string) (sessionMeta, error) {
-	var meta sessionMeta
+func readMeta(dir string) (SessionMeta, error) {
+	var meta SessionMeta
 	path := filepath.Join(dir, "agy-session.json")
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -115,7 +121,7 @@ func readMeta(dir string) (sessionMeta, error) {
 	return meta, json.Unmarshal(data, &meta)
 }
 
-func writeMeta(dir string, meta sessionMeta) error {
+func writeMeta(dir string, meta SessionMeta) error {
 	data, err := json.Marshal(meta)
 	if err != nil {
 		return err
@@ -208,6 +214,10 @@ func handoffDelivered(path, gen string) bool {
 		return false
 	}
 	defer file.Close()
+	return deliveredIn(file, gen)
+}
+
+func deliveredIn(file *os.File, gen string) bool {
 	// Acceptance is written immediately before the metadata transition. If
 	// its complete record isn't in this tail, the outcome remains unknown.
 	info, err := file.Stat()

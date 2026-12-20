@@ -34,7 +34,14 @@ func legacyHome(t *testing.T, dir string, w private.RefreshWorker) string {
 		}
 	}
 	file := "bound.jsonl"
-	if w.Harness == contract.HarnessVibe {
+	if w.Harness == contract.HarnessAgy {
+		file = "agy-1.jsonl"
+		if err := os.Mkdir(filepath.Join(home, "agy"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		write("agy/native", w.Generation)
+		write("sessions/agy-session.json", `{"handoffGen":"`+w.Generation+`","sessionId":"original-acp-id","mirror":"agy-1.jsonl","handoffStatus":"accepted"}`)
+	} else if w.Harness == contract.HarnessVibe {
 		file = "vibe.jsonl"
 		write("sessions/vibe-session.json", `{"generation":"`+w.Generation+`","id":"original-acp-id"}`)
 	} else if w.Agent == "" {
@@ -294,5 +301,125 @@ func TestRefreshVibeRequiresExactNativeSession(t *testing.T) {
 		if valid != (err == nil && len(homes) == 1) {
 			t.Fatalf("valid=%v homes=%v err=%v", valid, homes, err)
 		}
+	}
+}
+
+func TestRefreshAgyMovesExactHomesAndRollsBackInterruptedLaunch(t *testing.T) {
+	ctx := t.Context()
+	s, source := proofFixture(t)
+	if err := s.Start(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	id, boot, err := s.receipt(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.Layout.ProviderBoot(identity(source)), []byte("agy2 "+strings.Repeat("1", 64)+" "+id+" "+boot), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := s.scratch(source, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := private.RefreshWorker{RefreshOwner: private.RefreshOwner{Session: "session", Generation: "g1", Harness: contract.HarnessAgy, Provider: contract.ModelProviderGoogle, Model: "fixture"}}
+	agent := session
+	agent.Generation, agent.Agent = "g2", "reviewer"
+	homes := map[string]string{filepath.Base(legacyHome(t, dir, session)): session.Generation, filepath.Base(legacyHome(t, dir, agent)): agent.Generation}
+	restarted := &Supervisor{Layout: s.Layout, Binary: s.Binary + ".new"}
+	workers, err := restarted.CheckRefresh(ctx, source, []private.RefreshWorker{session, agent})
+	if err != nil || len(workers) != 2 {
+		t.Fatal(workers, err)
+	}
+	if err := restarted.StopForRefresh(ctx, source, workers); err != nil {
+		t.Fatal(err)
+	}
+	attempt := source
+	for i := range 2 {
+		attempt.Generation++
+		if err := restarted.StartRefresh(ctx, source, attempt, workers); err != nil {
+			t.Fatal(err)
+		}
+		next, err := restarted.scratch(attempt, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, gen := range homes {
+			data, err := os.ReadFile(filepath.Join(next, name, "agy/native"))
+			if err != nil || string(data) != gen {
+				t.Fatal(name, err)
+			}
+		}
+		if i == 0 {
+			restarted = &Supervisor{Layout: s.Layout, Binary: s.Binary + ".new"}
+			if err := restarted.AbortRefresh(ctx, source, attempt); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := restarted.FinishRefresh(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if log := logCalls(t); strings.Count(log, "provider-runtime agy 4 ") != 2 || !strings.Contains(log, restarted.Binary) {
+		t.Fatal(log)
+	}
+}
+
+func TestRefreshAgyRequiresResumableHome(t *testing.T) {
+	for _, fault := range []string{"missing", "truncated", "generation", "session", "mirror", "status", "sending", "cleared", "no agy dir", "delivered"} {
+		t.Run(fault, func(t *testing.T) {
+			dir := t.TempDir()
+			w := private.RefreshWorker{RefreshOwner: private.RefreshOwner{Session: "session", Generation: "g", Harness: contract.HarnessAgy, Provider: contract.ModelProviderGoogle, Model: "fixture"}}
+			home := legacyHome(t, dir, w)
+			path := filepath.Join(home, "sessions/agy-session.json")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := string(data)
+			switch fault {
+			case "missing":
+				err = os.Remove(path)
+			case "truncated":
+				body = body[:len(body)-1]
+			case "generation":
+				body = strings.Replace(body, `"g"`, `"other"`, 1)
+			case "session":
+				body = strings.Replace(body, "original-acp-id", " ", 1)
+			case "mirror":
+				body = strings.Replace(body, "agy-1", "agy-2", 1)
+			case "status":
+				body = strings.Replace(body, "accepted", "invalid", 1)
+			case "cleared":
+				body = body[:len(body)-1] + `,"cleared":["agy-1.jsonl"]}`
+			case "sending", "delivered":
+				body = strings.Replace(body, "accepted", "sending", 1)
+				if fault == "delivered" {
+					err = os.WriteFile(filepath.Join(home, "sessions/agy-1.jsonl"), []byte(`{"type":"handoff","gen":"g"}`+"\n"), 0600)
+				}
+			case "no agy dir":
+				err = os.RemoveAll(filepath.Join(home, "agy"))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body != string(data) {
+				if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			root, err := os.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			homes, err := refreshHomes(root, []private.RefreshWorker{w})
+			if fault == "delivered" {
+				if err != nil || len(homes) != 1 {
+					t.Fatal(homes, err)
+				}
+			} else if !errors.Is(err, ErrRefreshUnsafe) {
+				t.Fatal(homes, err)
+			}
+		})
 	}
 }

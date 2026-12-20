@@ -439,6 +439,7 @@ func testConversation(t *testing.T, adapter contract.Harness, silent bool) {
 			t.Fatal(ctx.Err())
 		}
 	}
+	var saved agy.SessionMeta
 	for i, word := range []string{"first", "second", "third"} {
 		if i == 2 {
 			park()
@@ -464,6 +465,21 @@ func testConversation(t *testing.T, adapter contract.Harness, silent bool) {
 					}
 				}
 				park()
+				// Refresh moves the entire HOME. The new worker must resume
+				// the same native ID with its own MCP grant and current token.
+				moved := filepath.Join(t.TempDir(), "conversation-restored")
+				if err := os.Rename(home, moved); err != nil {
+					t.Fatal(err)
+				}
+				home, cwd = moved, filepath.Join(moved, "cwd")
+				t.Setenv("HOME", home)
+				t.Setenv("FAKE_AGY_LOG", filepath.Join(home, "fake.log"))
+				data, err := os.ReadFile(filepath.Join(home, "sessions/agy-session.json"))
+				if err != nil || json.Unmarshal(data, &saved) != nil || saved.SessionID == "" || saved.Gen != hello.Generation {
+					t.Fatal("missing saved agy session", err)
+				}
+				writeSession(t, filepath.Join(worker.accountDir, "antigravity-acp/antigravity-oauth-token"), "updated-fixture")
+				writeSession(t, filepath.Join(home, "agy/antigravity-acp/settings.json"), "stale")
 			}
 			park = start()
 		}
@@ -524,13 +540,27 @@ func testConversation(t *testing.T, adapter contract.Harness, silent bool) {
 		} else if bytes.Count(wire, []byte("verified skill")) != 1 {
 			t.Error("missing or duplicated skill recovery")
 		}
+		if adapter == contract.HarnessAgy {
+			app := filepath.Join(home, "agy/antigravity-acp")
+			if token, err := os.ReadFile(filepath.Join(app, "antigravity-oauth-token")); err != nil || string(token) != "updated-fixture" {
+				t.Error("did not sync current account")
+			}
+			if settings, err := os.ReadFile(filepath.Join(app, "settings.json")); err != nil || !json.Valid(settings) {
+				t.Error("did not rewrite policy")
+			}
+		}
 		setups := 0
+		var firstGrant json.RawMessage
 		for _, raw := range bytes.Split(bytes.TrimSpace(wire), []byte("\n")) {
 			var msg struct {
 				Method string
 				Params struct {
-					MCPServers []struct{ Name string }
-					Meta       struct {
+					SessionID  string
+					MCPServers []struct {
+						Name, URL string
+						Headers   json.RawMessage
+					}
+					Meta struct {
 						Antigravity struct {
 							SystemPrompt    struct{ Append string }
 							EagerMcpServers []string
@@ -548,6 +578,13 @@ func testConversation(t *testing.T, adapter contract.Harness, silent bool) {
 					continue
 				}
 				if adapter == contract.HarnessAgy {
+					if len(servers) == 1 {
+						if setups == 0 {
+							firstGrant = servers[0].Headers
+						} else if msg.Method != "session/resume" || msg.Params.SessionID != saved.SessionID || servers[0].URL == "" || bytes.Equal(firstGrant, servers[0].Headers) {
+							t.Error("worker did not resume the saved agy ID with a fresh sandbox grant")
+						}
+					}
 					setup := msg.Params.Meta.Antigravity
 					prefixOK := strings.HasPrefix(setup.SystemPrompt.Append, hello.SessionPrefix+"\n\n") && !strings.Contains(setup.SystemPrompt.Append, "test worker")
 					if silent {
