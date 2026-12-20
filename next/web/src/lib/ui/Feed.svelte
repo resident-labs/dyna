@@ -43,10 +43,12 @@
   onDestroy(leave);
   type Item = Row | { kind: "intro"; key: string } | { kind: "steps"; key: string; labels: string[] } | { kind: "working"; key: string; lines: string[] };
   // A pending post's mentions are names; its row shows them as the sessions the engine will resolve.
-  const mentioned = (names: string[]) => names.flatMap(name => {
-    const session = [...store.sessions.values()].find(open => open.name === name)?.session;
-    return session ? [{ kind: "session" as const, session }] : [];
-  });
+  const mentioned = (names: string[]) => names.includes("everyone")
+    ? [...store.sessions.keys()].map(session => ({ kind: "session" as const, session }))
+    : names.flatMap(name => {
+      const session = [...store.sessions.values()].find(open => open.name === name)?.session;
+      return session ? [{ kind: "session" as const, session }] : [];
+    });
   let pending = $derived([...view.pendingPosts.values()].map(({ id, request, at, failed, seq }) => ({
     id, at, failed, seq, text: request.text, data: request.data, attachments: request.attachments ?? [], to: mentioned(request.mentions ?? []),
   })));

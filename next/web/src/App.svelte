@@ -745,11 +745,17 @@
     // Home's strip leaves with its last active room, and then the menu button takes focus.
     if (open) members?.focus({ focusVisible: !tapped }); else if (held) { if (toggle?.isConnected) toggle.focus({ focusVisible: !tapped }); else if (session) roomMenu?.focus({ focusVisible: !tapped }); else menuButton?.focus({ focusVisible: !tapped }); }
   }
-  // The sessions the feed composer offers after @: the root first, then by name. A DM offers none.
-  let mentions = $derived(session ? [] : [...store?.sessions.values() ?? []].filter(mentionable)
-    .map(item => { const state = store?.status(item.session);
-      return { name: item.name, root: !item.parent, status: state === "idle" ? "" : state === "failed" ? `Failed · ${status(item.session)}` : status(item.session) }; })
-    .sort((a, b) => Number(b.root) - Number(a.root) || a.name.localeCompare(b.name)));
+  let mentions = $derived.by(() => {
+    if (session || !store?.sessions.size) return [];
+    const size = store.sessions.size;
+    const options = [...store.sessions.values()].filter(mentionable)
+      .map(item => { const state = store?.status(item.session);
+        return { name: item.name, root: !item.parent, status: state === "idle" ? "" : state === "failed" ? `Failed · ${status(item.session)}` : status(item.session) }; })
+      .sort((a, b) => Number(b.root) - Number(a.root) || a.name.localeCompare(b.name));
+    // Bare @ + Enter should always pick an individual, never broadcast.
+    options.splice(1, 0, { name: "everyone", root: false, status: size === 1 ? "1 open session" : `All ${size} open sessions` });
+    return options;
+  });
   let title = $derived(lost ? "Not found" : !room ? "Home" : session ? store?.names.get(session) ?? "Session" : roomName);
   // Each fact shows once: profile, state and trouble live on the session's row. A closed session has no row.
   let closed = $derived(!!session && !!store?.ready && !store.sessions.has(session));

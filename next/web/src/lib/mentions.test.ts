@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mentionTargets, mentionToken, parseMentions } from "./mentions.ts";
+import { draftMentions, matchMentions, mentionTargets, mentionToken, parseMentions } from "./mentions.ts";
 
 test("a draft mentions open sessions by v1's rule, once each, and leaves other @text alone", () => {
   const names = [{ name: "root" }, { name: "lead-web", parent: "s1" }, { name: "parent", parent: "s1" }];
@@ -25,4 +25,63 @@ test("the mention list opens on an @word that ends at the caret, by the mention 
   assert.deepEqual(mentionToken("@", 1), { start: 0, query: "" });
   assert.equal(mentionToken("mail me@ro", 10), undefined);
   assert.equal(mentionToken("@lead now", 9), undefined);
+});
+
+const options = (names: string[]) => names.map(name => ({ name }));
+const ranked = (names: string[], query: string, limit?: number) => matchMentions(options(names), query, limit).map(item => item.name);
+
+test("bare @ preserves root first, while typed queries rank everyone like a session", () => {
+  const names = ["root", "everyone", "big-neon", "echo"];
+  assert.deepEqual(ranked(names, ""), names);
+  assert.deepEqual(ranked(["everyone"], ""), []);
+  assert.deepEqual(ranked(names, "e"), ["echo", "everyone", "big-neon"]);
+  for (const query of ["ev", "everyone"]) assert.deepEqual(ranked(names, query), ["everyone"]);
+});
+
+test("exact, prefix, segment, substring, then subsequence, limiting only after ranking", () => {
+  const names = ["council-neon", "no-match", "n-e-o-n", "xneon", "big-neon", "Neonator", "NEON"];
+  assert.deepEqual(ranked(names, "neon"), ["NEON", "Neonator", "big-neon", "council-neon", "xneon", "n-e-o-n"]);
+  assert.deepEqual(ranked(names, "NeOn", 2), ["NEON", "Neonator"]);
+  assert.deepEqual(ranked(["abc:go", "b.go", "a_go", "b-go-fast", "ago"], "GO"), ["a_go", "b.go", "b-go-fast", "abc:go", "ago"]);
+});
+
+test("fuzzy initials highlight segment starts and prefer consecutive hits", () => {
+  const names = options(["council-neon", "big-neon", "coin"]);
+  assert.deepEqual(matchMentions(names, "cn"), [{ name: "council-neon", hits: [0, 8] }, { name: "coin", hits: [0, 3] }]);
+  assert.deepEqual(matchMentions(names, "BN"), [{ name: "big-neon", hits: [0, 4] }]);
+  assert.deepEqual(ranked(["a1b2c", "ab123c"], "abc"), ["ab123c", "a1b2c"]);
+  assert.deepEqual(matchMentions(names, "nnnn"), []);
+});
+
+test("everyone is a single room address, not a session, and only offered in an open room", () => {
+  const names = options(["root", "big-neon"]);
+  assert.deepEqual(parseMentions("@everyone, @root (@everyone)", names).mentions, ["everyone", "root"]);
+  assert.deepEqual(parseMentions("@everyone", []).mentions, []);
+  assert.deepEqual(parseMentions("`@everyone` `` @everyone `` \\@everyone", names), { text: "`@everyone` `` @everyone `` @everyone", mentions: [] });
+  assert.equal(mentionTargets([["s", "everyone"]], new Map()).size, 0);
+});
+
+test("draft ranges keep repeated mentions and original offsets around code and escapes", () => {
+  const text = "  @root, \\@everyone ` @root `\n@everyone (@root). ";
+  const { hits } = draftMentions(text, new Set(["root", "everyone"]));
+  assert.deepEqual(hits, [{ name: "root", start: 2 }, { name: "everyone", start: text.lastIndexOf("@everyone") }, { name: "root", start: text.lastIndexOf("@root") }]);
+});
+
+test("exact case and trailing dots identify individual sessions before everyone", () => {
+  const names = ["root", "everyone", "Everyone", "everyone."];
+  for (const query of ["everyone", "Everyone", "everyone."]) {
+    const [picked] = ranked(names, query);
+    assert.equal(picked, query);
+    assert.deepEqual(parseMentions(`@${picked} `, options(names.slice(2))).mentions, [query]);
+  }
+  assert.deepEqual(parseMentions("Hello @everyone.", options(["root"])).mentions, ["everyone"]);
+});
+
+test("nonbreaking spaces open the same mentions for completion, highlighting and sending", () => {
+  for (const before of ["\u00a0", "hello\u00a0"]) {
+    const text = `${before}@everyone`;
+    assert.deepEqual(mentionToken(text, text.length), { start: before.length, query: "everyone" });
+    assert.deepEqual(draftMentions(text, new Set(["everyone"])).hits, [{ start: before.length, name: "everyone" }]);
+    assert.deepEqual(parseMentions(text, options(["root"])), { text: text.trim(), mentions: ["everyone"] });
+  }
 });

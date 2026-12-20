@@ -13,7 +13,7 @@ const at = "2026-11-06T10:00:00Z";
 const owner = { kind: "owner" };
 const principal = session => ({ kind: "session", session });
 function sessions(room) {
-  return [["root", ""], ["build-lead", "root"], ["review-lead", "root"], ["builder", "build-lead"], ["deep-builder", "builder"], ["fix-the-bug", "root"]].map(([name, parent]) => ({
+  return [["root", ""], ["build-lead", "root"], ["review-lead", "root"], ["builder", "build-lead"], ["deep-builder", "builder"], ["fix-the-bug", "root"], ["Everyone", "root"], ["everyone.", "root"]].map(([name, parent]) => ({
     id: `${room}-${name}`, name, parent: parent && `${room}-${parent}`, profile: "sol", box: `box-${room}-${name}`, boxState: "ready", computer: "stopped", goal: "", lastRead: 100, hadJobs: false, startedAt: at,
   }));
 }
@@ -85,7 +85,25 @@ try {
   for (const width of [1440, 390]) for (const dm of [false, true]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto(base + "/r/room-a" + (dm ? "/s/room-a-builder" : ""));
-    await input.waitFor(); await input.fill("!");
+    await input.waitFor();
+    await input.fill("@");
+    const names = page.locator(".mentions .name");
+    assert.deepEqual((await names.allTextContents()).slice(0, 2), dm ? [] : ["root", "everyone"]);
+    if (!dm) {
+      await input.fill("!sol tell @ev"); await names.first().waitFor();
+      await input.press("Escape"); assert.equal(await names.count(), 0);
+      await input.fill("!sol tell @eve"); await names.first().waitFor();
+      await input.blur(); assert.equal(await names.count(), 0);
+      await input.focus();
+      await input.fill("@lead");
+      assert.deepEqual(await names.allTextContents(), ["build-lead", "review-lead"]);
+      await input.press("ArrowDown"); await input.press("Tab");
+      assert.equal(await input.inputValue(), "@review-lead ");
+      await input.fill("@review-lead @ev"); await names.first().click();
+      assert.equal(await input.inputValue(), "@review-lead @everyone ");
+      assert.deepEqual(await page.locator(".underlay .mention").allTextContents(), ["@review-lead", "@everyone"]);
+    }
+    await input.fill("!");
     await page.getByRole("listbox", { name: "Profiles" }).waitFor();
     assert.equal(await input.getAttribute("aria-expanded"), "true");
     await page.getByText(dm ? "Switch this session to…" : "Start a new session with…", { exact: true }).waitFor({ timeout: 2000 });
@@ -109,6 +127,21 @@ try {
     }
   }
   await page.goto(base + "/r/room-a"); await input.waitFor();
+  for (const name of ["Everyone", "everyone.", "everyone"]) {
+    await input.fill(`@${name}`); await input.press("Tab");
+    assert.equal(await input.inputValue(), `@${name} `);
+    assert.deepEqual(await page.locator(".underlay .mention").allTextContents(), [`@${name}`]);
+    const sent = page.waitForRequest(request => request.url().endsWith("/v1/post"));
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    assert.deepEqual((await sent).postDataJSON().mentions, [name]);
+  }
+  await input.fill("\u00a0@everyone hello");
+  assert.deepEqual(await page.locator(".underlay .mention").allTextContents(), ["@everyone"]);
+  const broadcast = page.waitForRequest(request => request.url().endsWith("/v1/post"));
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  const payload = (await broadcast).postDataJSON();
+  assert.deepEqual(payload.mentions, ["everyone"]);
+  assert.equal(payload.text, "@everyone hello");
   await input.fill("!missing task"); assert.equal(await page.getByRole("button", { name: "Send", exact: true }).isDisabled(), true);
   await page.getByText("No profile named missing", { exact: true }).waitFor();
   await input.fill("!sol"); await page.getByText("Add what the new session should do", { exact: true }).waitFor();

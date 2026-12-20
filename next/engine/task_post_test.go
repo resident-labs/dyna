@@ -41,6 +41,8 @@ func TestGroupPostSkipsEndedTasksButExplicitMentionsStillFail(t *testing.T) {
 		want     []contract.SessionID
 		reply    contract.ReplyKind
 	}{
+		{contract.Principal{Kind: contract.PrincipalOwner}, []string{"root", "everyone", "peer"}, []contract.SessionID{root.Session, worker, peer.Session}, contract.ReplyFinal},
+		{root, []string{"everyone"}, []contract.SessionID{worker, peer.Session}, contract.ReplyNone},
 		{root, []string{"children"}, []contract.SessionID{worker, peer.Session}, contract.ReplyNone},
 		{sibling, []string{"siblings"}, []contract.SessionID{worker}, contract.ReplyNone},
 		{sibling, []string{"siblings", "worker"}, []contract.SessionID{worker}, contract.ReplyPost},
@@ -63,6 +65,12 @@ func TestGroupPostSkipsEndedTasksButExplicitMentionsStillFail(t *testing.T) {
 			if wakes != 1 || !slices.Contains(mentions, contract.Principal{Kind: contract.PrincipalSession, Session: id}) {
 				t.Fatalf("%v to %s: %d wakes with reply %s, mentions %+v", tc.mentions, id, wakes, tc.reply, mentions)
 			}
+		}
+	}
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	for _, mentions := range [][]string{{"everyone", ended.Task.Name}, {overdue.Task.Name, "everyone"}} {
+		if _, e := s.Post(ctx, owner, contract.PostRequest{Room: room, Text: "explicit", Mentions: mentions}); e == nil || e.Code != contract.ErrConflict {
+			t.Errorf("%v: expected task conflict, got %v", mentions, e)
 		}
 	}
 	for _, mentions := range [][]string{{ended.Task.Name}, {"children", string(ended.Task.Lead)}, {overdue.Task.Name, "children"}} {

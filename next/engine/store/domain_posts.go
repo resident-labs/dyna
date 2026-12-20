@@ -92,7 +92,7 @@ func (s *Store) InsertDelivery(ctx context.Context, tx *sql.Tx, seq int64, body 
 }
 
 func (s *Store) Post(ctx context.Context, event contract.Event, deliveries []contract.Delivery) (int64, error) {
-	_, seq, err := s.PostOnce(ctx, event, deliveries)
+	_, seq, err := s.PostOnce(ctx, event, deliveries, nil)
 	return seq, err
 }
 
@@ -111,18 +111,18 @@ func (s *Store) PostByClientID(ctx context.Context, room contract.RoomID, from c
 
 // PostOnce appends a post. When the same author already posted the same client ID in the room, it appends
 // nothing and returns that first post.
-func (s *Store) PostOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery) (contract.EventID, int64, error) {
-	return s.postOnce(ctx, event, deliveries, "")
+func (s *Store) PostOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery, groupOnly map[contract.SessionID]bool) (contract.EventID, int64, error) {
+	return s.postOnce(ctx, event, deliveries, groupOnly, "")
 }
 
 // PostWorkflowInput commits an agent post only while the attempt still owns
 // its node. A forced stop and the wake it would otherwise send are serialized.
 func (s *Store) PostWorkflowInput(ctx context.Context, event contract.Event, delivery contract.Delivery, attempt contract.AgentID) error {
-	_, _, err := s.postOnce(ctx, event, []contract.Delivery{delivery}, attempt)
+	_, _, err := s.postOnce(ctx, event, []contract.Delivery{delivery}, nil, attempt)
 	return err
 }
 
-func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery, attempt contract.AgentID) (contract.EventID, int64, error) {
+func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery, groupOnly map[contract.SessionID]bool, attempt contract.AgentID) (contract.EventID, int64, error) {
 	var seq int64
 	id := event.ID
 	err := s.Write(ctx, func(tx *sql.Tx) error {
@@ -201,10 +201,10 @@ func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries [
 			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.id=? AND s.closed_at IS NULL AND b.want NOT IN ('close','discard'))", delivery.To.Session).Scan(&open); err != nil {
 				return err
 			}
-			// On the feed, Tree.Deliveries gives ReplyNone to group members
-			// unless they were also explicitly addressed. Keep explicit errors.
+			// An owner's @everyone requests final replies, but ended tasks
+			// still drop out unless also addressed individually.
 			admission := checkTaskAdmission(ctx, tx, delivery.To.Session)
-			if errors.Is(admission, ErrTaskEnded) && isPost && delivery.Surface == contract.SurfaceFeed && delivery.Reply.Kind == contract.ReplyNone {
+			if errors.Is(admission, ErrTaskEnded) && isPost && delivery.Surface == contract.SurfaceFeed && (delivery.Reply.Kind == contract.ReplyNone || groupOnly[delivery.To.Session]) {
 				skipped[delivery.To] = true
 				continue
 			}

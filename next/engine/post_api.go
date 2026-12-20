@@ -217,7 +217,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	}
 	var mentions []contract.Principal
 	var recipients []room.Recipient
-	seen := make(map[contract.SessionID]bool)
+	groupOnly := make(map[contract.SessionID]bool)
 	for _, name := range req.Mentions {
 		if !strings.HasPrefix(name, "@") {
 			name = "@" + name
@@ -263,11 +263,14 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			names[address.Name] = session.ID
 		}
 		ids, group := tree.Resolve(caller.Session, address, names)
+		explicit := !group || (caller.Kind == contract.PrincipalOwner && address.Kind == room.AddressEveryone)
 		for _, target := range ids {
-			recipients = append(recipients, room.Recipient{Session: target, Explicit: !group})
-			if !seen[target] {
+			recipients = append(recipients, room.Recipient{Session: target, Explicit: explicit})
+			if _, seen := groupOnly[target]; !seen {
 				mentions = append(mentions, contract.Principal{Kind: contract.PrincipalSession, Session: target})
-				seen[target] = true
+				groupOnly[target] = group
+			} else if !group {
+				groupOnly[target] = false
 			}
 		}
 	}
@@ -279,7 +282,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 		return contract.PostResponse{}, failure(err)
 	}
 	deliveries := tree.Deliveries(room.DeliveryInput{Event: event, Surface: surface, Recipients: recipients, HasMentions: len(req.Mentions) > 0, Home: req.Home, ReplyTo: req.ReplyTo})
-	id, seq, err := s.store.PostOnce(ctx, event, deliveries)
+	id, seq, err := s.store.PostOnce(ctx, event, deliveries, groupOnly)
 	if problem := chainProblem(err); problem != nil {
 		return contract.PostResponse{}, problem
 	}
