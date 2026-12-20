@@ -1,5 +1,5 @@
 import { Marked, type Token, type TokenizerAndRendererExtension, type Tokens } from "marked";
-import { mentionName, mentionStart } from "./mentions.ts";
+import { mentionCandidate, mentionName, mentionStart } from "./mentions.ts";
 import { sharedURL } from "./shared.ts";
 import { sharedLinkPath, sharedPaths, sharedPathToken } from "./files/links.ts";
 
@@ -14,7 +14,7 @@ const mention: TokenizerAndRendererExtension = {
     const { inLink, inRawBlock } = this.lexer.state;
     // A web address after the @ stays the link it always was.
     if (src[0] !== "@" || inLink || inRawBlock || /^@(?:https?:\/\/|ftp:\/\/|www\.)/i.test(src)) return undefined;
-    const name = mentionName(tokens.at(-1)?.raw.at(-1), src.slice(1));
+    const name = mentionCandidate(tokens.at(-1)?.raw.at(-1), src.slice(1));
     return name ? { type: "mention", raw: `@${name}`, name } : undefined;
   },
   renderer: ({ name }) => `﷐${name}﷑`,
@@ -152,9 +152,10 @@ export function showMentions(parts: string[], room: string, sessions?: ReadonlyM
   return parts.map((part, place) => {
     if (place % 2 === 0) return part;
     if (!sessions) return `@${part}`;
-    if (part === "everyone") return `<span data-mention="everyone">@everyone</span>`;
-    const id = sessions.get(part);
-    return id ? `<a href="/r/${encodeURIComponent(room)}/s/${encodeURIComponent(id)}" data-mention="${part}">@${part}</a>` : `@${part}`;
+    const name = mentionName(part, sessions), punctuation = part.slice(name.length);
+    if (name === "everyone") return `<span data-mention="everyone">@everyone</span>${punctuation}`;
+    const id = sessions.get(name);
+    return id ? `<a href="/r/${encodeURIComponent(room)}/s/${encodeURIComponent(id)}" data-mention="${name}">@${name}</a>${punctuation}` : `@${part}`;
   }).join("");
 }
 

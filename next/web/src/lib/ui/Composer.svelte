@@ -144,6 +144,7 @@
     const selected = matches.length ? `${id}-${pick}` : undefined;
     if (selected) void tick().then(() => document.getElementById(selected)?.scrollIntoView({ block: "nearest" }));
   });
+  const dismiss = () => { dismissed = commandMatches.length ? 0 : token?.start ?? -1; };
   const track = () => { caret = element?.selectionStart ?? 0; };
   async function complete(name: string) {
     if (commandMatches.length) {
@@ -176,7 +177,7 @@
     } else if (event.key === "Escape" && (matches.length || quote)) {
       // The open list closes first, then the forwarded post goes.
       event.stopPropagation();
-      if (matches.length) dismissed = prefix ? 0 : token?.start ?? -1; else onunquote?.();
+      if (matches.length) dismiss(); else onunquote?.();
     } else if (event.key === "Enter" && !event.shiftKey && !touch.current) {
       event.preventDefault();
       void submit();
@@ -230,7 +231,7 @@
     <div class="underlay" aria-hidden="true" bind:this={underlay}>{#each mirror as part}<span class:invalid={part.invalid} class:mention={part.name} class:everyone={part.name === "everyone"} style:--hue={part.name && hue(part.name)}>{part.text}</span>{/each}</div>
   {/if}
   <textarea class:mirrored={!!mirror} data-conversation-draft={commandContext ? "" : undefined} readonly={sending} disabled={commandBusy} aria-invalid={!!problem} aria-describedby={commandHint || problem || commandError ? [commandHint ? `${id}-command` : "", problem || commandError ? `${id}-problem` : ""].filter(Boolean).join(" ") : undefined} rows="2" aria-label={files ? "Message" : placeholder} bind:this={element} bind:value onkeydown={keydown} onpaste={paste} {placeholder}
-    onscroll={() => { scrollTop = element?.scrollTop ?? 0; }} oninput={() => { dismissed = -1; track(); }} onclick={track} onkeyup={track} onblur={() => { dismissed = prefix ? 0 : token?.start ?? -1; }} onfocus={() => { dismissed = -1; if (commandContext && !profilesLoaded) void loadProfiles(); }}
+    onscroll={() => { scrollTop = element?.scrollTop ?? 0; }} oninput={() => { dismissed = -1; track(); }} onclick={track} onkeyup={track} onblur={dismiss} onfocus={() => { dismissed = -1; if (commandContext && !profilesLoaded) void loadProfiles(); }}
     role={completions ? "combobox" : undefined} aria-autocomplete={completions ? "list" : undefined} aria-expanded={completions ? matches.length > 0 : undefined} aria-controls={matches.length ? `${id}-list` : undefined}
     aria-activedescendant={matches.length ? `${id}-${pick}` : undefined}></textarea>
   </div>

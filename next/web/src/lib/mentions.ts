@@ -7,10 +7,15 @@
 // named root that is not the room's root, gets no mention.
 const groups = new Set(["parent", "children", "siblings", "everyone"]);
 export const mentionable = ({ name, parent }: { name: string; parent?: string }) => !groups.has(name) && !(name === "root" && parent);
-const opensName = (before: string | undefined) => !before || " \t\n(".includes(before);
+const opensName = (before: string | undefined) => !before || /[\s(]/.test(before);
 // The name an @ opens, given the character before it and the text after it. Empty when it opens none.
-export function mentionName(before: string | undefined, after: string): string {
-  return opensName(before) ? (/^[A-Za-z0-9._:-]+/.exec(after)?.[0] ?? "").replace(/(?<=.)[.,;:!?]+$/, "") : "";
+export function mentionCandidate(before: string | undefined, after: string): string {
+  return opensName(before) ? /^[A-Za-z0-9._:-]+/.exec(after)?.[0] ?? "" : "";
+}
+// A final dot can belong to the session itself. Never turn an exact name like
+// "everyone." into a broadcast by treating its dot as sentence punctuation.
+export function mentionName(candidate: string, names: { has(name: string): boolean }): string {
+  return names.has(candidate) ? candidate : candidate.replace(/(?<=.)[.,;:!?]+$/, "");
 }
 // Where the first @ that can open a name stands in the text, or -1.
 export function mentionStart(text: string): number {
@@ -43,7 +48,7 @@ export function draftMentions(text: string, names: ReadonlySet<string>) {
     }
     if (!code && text[i] === "\\" && text[i + 1] === "@") continue;
     if (!code && text[i] === "@") {
-      const name = mentionName(text[i - 1], text.slice(i + 1));
+      const name = mentionName(mentionCandidate(text[i - 1], text.slice(i + 1)), names);
       if (names.has(name)) hits.push({ start: i, name });
     }
     out += text[i];
@@ -55,8 +60,8 @@ export function parseMentions(draft: string, sessions: Iterable<{ name: string; 
   const open = [...sessions];
   const names = new Set(open.filter(mentionable).map(({ name }) => name));
   if (open.length) names.add("everyone");
-  const { text, hits } = draftMentions(draft.trim(), names);
-  return { text, mentions: [...new Set(hits.map(hit => hit.name))] };
+  const { text, hits } = draftMentions(draft, names);
+  return { text: text.trim(), mentions: [...new Set(hits.map(hit => hit.name))] };
 }
 
 // The @word the caret ends, by the same rule: it starts the text or follows a space, a line break or "(".
@@ -101,7 +106,7 @@ export function matchMentions<T extends { name: string }>(items: T[], query: str
     }
     let at = first;
     while (at >= 0 && !boundary(name, at)) at = name.indexOf(q, at + 1);
-    const tier = name === q ? 0 : at === 0 ? 1 : at > 0 ? 2 : 3;
+    const tier = item.name === query ? -1 : name === q ? 0 : at === 0 ? 1 : at > 0 ? 2 : 3;
     const order = at < 0 ? first : at;
     return [{ item, tier, order, hits: Array.from(q, (_, i) => order + i) }];
   }).sort((a, b) => a.tier - b.tier || a.order - b.order || a.item.name.length - b.item.name.length || a.item.name.localeCompare(b.item.name))

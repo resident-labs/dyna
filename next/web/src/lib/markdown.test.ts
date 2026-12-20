@@ -131,3 +131,9 @@ test("everyone is a mention without a session link, except in code or when menti
   assert.equal(shown("`@everyone`"), "<p><code>@everyone</code></p>\n");
   assert.equal(showMentions(renderOnce(parse)("@everyone"), "room"), "<p>@everyone</p>\n");
 });
+
+test("a trailing dot stays in a session link when it belongs to the name", () => {
+  const parts = renderOnce(parse)("@everyone.");
+  assert.equal(showMentions(parts, "my room", new Map([["everyone.", "s2"]])), `<p>${pill("everyone.", "s2")}</p>\n`);
+  assert.equal(showMentions(parts, "my room", sessions), '<p><span data-mention="everyone">@everyone</span>.</p>\n');
+});

@@ -66,3 +66,22 @@ test("draft ranges keep repeated mentions and original offsets around code and e
   const { hits } = draftMentions(text, new Set(["root", "everyone"]));
   assert.deepEqual(hits, [{ name: "root", start: 2 }, { name: "everyone", start: text.lastIndexOf("@everyone") }, { name: "root", start: text.lastIndexOf("@root") }]);
 });
+
+test("exact case and trailing dots identify individual sessions before everyone", () => {
+  const names = ["root", "everyone", "Everyone", "everyone."];
+  for (const query of ["everyone", "Everyone", "everyone."]) {
+    const [picked] = ranked(names, query);
+    assert.equal(picked, query);
+    assert.deepEqual(parseMentions(`@${picked} `, options(names.slice(2))).mentions, [query]);
+  }
+  assert.deepEqual(parseMentions("Hello @everyone.", options(["root"])).mentions, ["everyone"]);
+});
+
+test("nonbreaking spaces open the same mentions for completion, highlighting and sending", () => {
+  for (const before of ["\u00a0", "hello\u00a0"]) {
+    const text = `${before}@everyone`;
+    assert.deepEqual(mentionToken(text, text.length), { start: before.length, query: "everyone" });
+    assert.deepEqual(draftMentions(text, new Set(["everyone"])).hits, [{ start: before.length, name: "everyone" }]);
+    assert.deepEqual(parseMentions(text, options(["root"])), { text: text.trim(), mentions: ["everyone"] });
+  }
+});
