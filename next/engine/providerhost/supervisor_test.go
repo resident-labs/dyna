@@ -550,7 +550,11 @@ func TestBootReceiptSurvivesDeployButCannotBindRestartedRuntime(t *testing.T) {
 	if err := s.Start(ctx, a); !errors.Is(err, ErrRuntimeLost) {
 		t.Fatalf("different boot: %v", err)
 	}
-	for status, want := range map[string]error{provider.RuntimeLost: ErrRuntimeLost, provider.ConversationLost: ErrConversationLost, provider.AtCapacity: ErrCapacity, provider.Unconfirmed: ErrRetirementUnconfirmed} {
+	for status, want := range map[string]error{
+		provider.RuntimeLost: ErrRuntimeLost, provider.ConversationLost: ErrConversationLost,
+		provider.AtCapacity: ErrCapacity, provider.Unconfirmed: ErrRetirementUnconfirmed,
+		provider.TaskPressure: ErrTaskPressure, provider.MemoryPressure: ErrMemoryPressure,
+	} {
 		if err := os.WriteFile(filepath.Join(s.Layout.HostData, "status"), []byte(status), 0600); err != nil {
 			t.Fatal(err)
 		}

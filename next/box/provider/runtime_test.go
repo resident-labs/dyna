@@ -156,6 +156,19 @@ func testReconnect(t *testing.T, adapter string) {
 	if filepath.Dir(a.home) != storage.dir || filepath.Dir(b.home) != storage.dir || a.home == b.home || <-calls != a.home || <-calls != b.home {
 		t.Fatal("workers did not get independent homes")
 	}
+	// Pressure must reach the host before any worker starts, but must
+	// not prevent reconnecting or retiring the workers already running.
+	file, data, pressure := "pids.current", "900", TaskPressure
+	if adapter == "pig" {
+		file, data, pressure = "memory.stat", "anon 1800000000\nshmem 0\n", MemoryPressure
+	}
+	if err := os.WriteFile(filepath.Join(cgroup, file), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var refusal strings.Builder
+	if err := link(ctx, socket, request{"attach", strings.Repeat("c", 64), boot}, nil, &refusal); err != nil || refusal.String() != pressure {
+		t.Fatalf("pressure response %q: %v", refusal.String(), err)
+	}
 	a.close()
 	again := attach(first)
 	defer again.close()

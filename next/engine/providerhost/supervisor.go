@@ -42,7 +42,9 @@ var (
 	ErrCapacity              = errors.New("provider runtime capacity exhausted")
 	// Only a new conversation's HOME was refused. A resume needs no new
 	// room, so it may still start. Every check for ErrCapacity matches it.
-	ErrNoRoom = fmt.Errorf("%w: no room for a new conversation", ErrCapacity)
+	ErrNoRoom         = fmt.Errorf("%w: no room for a new conversation", ErrCapacity)
+	ErrMemoryPressure = fmt.Errorf("%w: memory pressure", ErrCapacity)
+	ErrTaskPressure   = fmt.Errorf("%w: thread pressure", ErrCapacity)
 )
 
 type linkReadyKey struct{}
@@ -695,6 +697,18 @@ func (s *Supervisor) serve(ctx context.Context, a private.Activation, session co
 		s.Revoke(a)
 		return ErrRuntimeLost
 	case provider.AtCapacity:
+		// A legacy link closes immediately after the refusal. Even a lost
+		// reason byte cannot make admission ambiguous again. Don't let
+		// a slow Podman exit hold up the queue for a diagnostic.
+		conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		if _, err := io.ReadFull(conn, status[:]); err == nil {
+			switch provider.AtCapacity + string(status[:]) {
+			case provider.MemoryPressure:
+				return ErrMemoryPressure
+			case provider.TaskPressure:
+				return ErrTaskPressure
+			}
+		}
 		return ErrCapacity
 	case provider.NoRoom:
 		return ErrNoRoom

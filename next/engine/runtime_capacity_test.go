@@ -42,6 +42,7 @@ func TestRuntimeCapacityRetry(t *testing.T) {
 type capacityRuntime struct {
 	fixtureRuntime
 	full     atomic.Bool
+	refusal  error
 	attempts chan string
 }
 
@@ -61,6 +62,9 @@ func (f *capacityRuntime) attach(ctx context.Context, command string, a private.
 		return ctx.Err()
 	}
 	if full {
+		if f.refusal != nil {
+			return f.refusal
+		}
 		return providerhost.ErrCapacity
 	}
 	return f.fixtureRuntime.Serve(ctx, a, id, generation, h)
@@ -70,8 +74,12 @@ func TestRuntimeCapacityAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name                                       string
 		parked, stop, reconnect, interrupted, hold bool
+		refusal                                    error
+		waitLabel                                  string
 	}{
 		{name: "fresh"},
+		{name: "memory", refusal: providerhost.ErrMemoryPressure, waitLabel: "Waiting for provider memory"},
+		{name: "threads", refusal: providerhost.ErrTaskPressure, waitLabel: "Waiting for provider threads"},
 		{name: "parked", parked: true},
 		{name: "stop", stop: true},
 		{name: "parked-stop-after-reconnect", parked: true, stop: true, reconnect: true},
@@ -92,7 +100,7 @@ func TestRuntimeCapacityAdmission(t *testing.T) {
 			if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{ComputeOnly: true, Workspace: "compute", Conversations: true}); p != nil {
 				t.Fatal(p)
 			}
-			host := &capacityRuntime{fixtureRuntime: fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}, attempts: make(chan string, 8)}
+			host := &capacityRuntime{refusal: tc.refusal, fixtureRuntime: fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}, attempts: make(chan string, 8)}
 			s.SetRuntime(ctx, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 				return fixtureStream{messages: m, lost: lost}
 			})
@@ -172,11 +180,14 @@ func TestRuntimeCapacityAdmission(t *testing.T) {
 				t.Fatal("capacity replaced parked conversation")
 			}
 			var waitOrder uint64
+			if tc.waitLabel == "" {
+				tc.waitLabel = "Waiting for a provider slot"
+			}
 			if !tc.interrupted {
 				waitFor(t, func() bool {
 					activity, order, _ := s.live.Activity(sid)
 					waitOrder = order
-					return activity == (contract.TurnActivity{Session: sid, Turn: current.Turn, Kind: contract.ActivityModelWait, Label: "Waiting for a provider slot"})
+					return activity == (contract.TurnActivity{Session: sid, Turn: current.Turn, Kind: contract.ActivityModelWait, Label: tc.waitLabel})
 				})
 			}
 			if tc.hold {

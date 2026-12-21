@@ -108,8 +108,11 @@ const (
 	ConversationLost = "-"
 	RuntimeLost      = "!"
 	AtCapacity       = "~"
-	NoRoom           = "#" // only a new HOME is refused: a resume may still start
-	Unconfirmed      = "?"
+	// A reason byte is optional. Older engines still see a clean refusal.
+	TaskPressure   = AtCapacity + "p"
+	MemoryPressure = AtCapacity + "m"
+	NoRoom         = "#" // only a new HOME is refused: a resume may still start
+	Unconfirmed    = "?"
 )
 
 type manager struct {
@@ -282,8 +285,11 @@ func (m *manager) attach(key string, strict, live bool) string {
 	} else {
 		// Don't hold a worker slot or block resumes and retirements while
 		// walking a full disk tree. They may be what frees the space.
-		if m.scanning || m.atCapacity() {
+		if m.scanning {
 			return AtCapacity
+		}
+		if refusal := m.capacityRefusal(); refusal != "" {
+			return refusal
 		}
 		m.scanning = true
 		m.mu.Unlock()
@@ -298,13 +304,16 @@ func (m *manager) attach(key string, strict, live bool) string {
 			return NoRoom
 		}
 	}
-	if m.atCapacity() {
-		return AtCapacity
+	if refusal := m.capacityRefusal(); refusal != "" {
+		return refusal
 	}
 	w, err := m.startWorker(key, home)
 	if err != nil {
-		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || errors.Is(err, syscall.EAGAIN) {
+		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
 			return AtCapacity
+		}
+		if errors.Is(err, syscall.EAGAIN) {
+			return TaskPressure
 		}
 		return ""
 	}
@@ -632,7 +641,7 @@ func link(ctx context.Context, socket string, req request, in io.Reader, out io.
 		return nil
 	}
 	switch response {
-	case RuntimeLost, ConversationLost, AtCapacity, NoRoom, Unconfirmed:
+	case RuntimeLost, ConversationLost, AtCapacity, MemoryPressure, TaskPressure, NoRoom, Unconfirmed:
 		_, err := io.WriteString(out, response)
 		return err
 	}
