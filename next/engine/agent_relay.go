@@ -58,6 +58,9 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 			bound, err = s.store.DispatchAgent(ctx, session.ID, req, generation, admission, snapshot.Harness, snapshot.CompactTokens, s.now())
 			return err
 		})
+		if refresh, ok := err.(store.AgentRefreshWait); ok {
+			wait = refresh
+		}
 		if wait != nil {
 			if err := s.waitProvider(ctx, wait); err != nil {
 				return zero, failure(err)

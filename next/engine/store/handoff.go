@@ -66,6 +66,11 @@ func (d *conversationDispatch) handoff(ctx context.Context, s *Store, tx *sql.Tx
 	if !completed {
 		return nil
 	}
+	// A cross-provider handoff would start a new call on the outgoing
+	// activation. Let outstanding requests settle above, but don't issue one.
+	if s.refreshWait[prev.Activation] != nil {
+		return ErrRefreshBusy
+	}
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return err

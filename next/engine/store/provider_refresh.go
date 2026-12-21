@@ -19,6 +19,26 @@ var (
 	ErrRefreshStale     = errors.New("the account and generation must match the active published runtime; preview again")
 )
 
+// DeferRefreshDispatch fences only new work against one published generation.
+// Take the same lock as the dispatch transactions, never while waiting for idle.
+func (s *Store) DeferRefreshDispatch(source private.Activation) (release func()) {
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	if s.draining || s.refreshWait[source] != nil {
+		return nil
+	}
+	if s.refreshWait == nil {
+		s.refreshWait = make(map[private.Activation]chan struct{})
+	}
+	s.refreshWait[source] = make(chan struct{})
+	return func() {
+		s.dispatchMu.Lock()
+		close(s.refreshWait[source])
+		delete(s.refreshWait, source)
+		s.dispatchMu.Unlock()
+	}
+}
+
 // RefreshPlan records the last dispatch of every claim as well as its owner.
 // A turn could start and settle on the same worker during the host preflight.
 type RefreshPlan struct {
@@ -47,6 +67,94 @@ func (p *RefreshPlan) checkOffsets(ctx context.Context, q sqlQuery) error {
 	return nil
 }
 
+// RefreshSource reads the published generation without inspecting workers.
+// It uses the same account and credential identity checks as the final write.
+func (s *Store) RefreshSource(ctx context.Context, target private.AccountBinding) (private.Activation, error) {
+	row, err := refreshActivation(ctx, s.Read(), target)
+	if err == nil && !row.Serving() {
+		err = ErrRefreshStale
+	}
+	return row.Activation, err
+}
+
+func refreshActivation(ctx context.Context, q sqlQuery, target private.AccountBinding) (ProviderActivation, error) {
+	query := `SELECT ` + activationColumns + ` FROM provider_activations p WHERE provider=? AND account=?`
+	args := []any{target.Account.Provider, target.Account.ID}
+	switch target.Account.Provider {
+	case contract.ProviderAgy:
+		query += ` AND EXISTS (SELECT 1 FROM agy_accounts WHERE id=p.account)`
+	case contract.ProviderVibe:
+		query += ` AND EXISTS (SELECT 1 FROM vibe_accounts WHERE id=p.account)`
+	default:
+		query += ` AND EXISTS (SELECT 1 FROM accounts a WHERE a.id=p.account AND a.provider=p.provider AND a.proxy_id=?)`
+		args = append(args, target.ProxyID)
+	}
+	row, err := scanActivation(q.QueryRowContext(ctx, query, args...))
+	if errors.Is(err, sql.ErrNoRows) || err == nil && row.Generation <= 0 {
+		return row, ErrRefreshStale
+	}
+	return row, err
+}
+
+// CheckRefreshWork is a read-only hint. BeginProviderRefresh repeats the check
+// under the writer before any runtime inspection and again at commit.
+func (s *Store) CheckRefreshWork(ctx context.Context, provider contract.AccountProvider, now time.Time) error {
+	return checkRefreshWork(ctx, s.Read(), provider, now)
+}
+
+func checkRefreshWork(ctx context.Context, q sqlQuery, provider contract.AccountProvider, now time.Time) error {
+	// Look at the work's actual binding, never a profile that may have
+	// changed since dispatch. Unknown or missing bindings block refresh
+	// unless the agent is still waiting for dispatch. CheckAdmission fences
+	// that dispatch against the revision bump in this transaction.
+	// A handoff depends on both the outgoing worker and its exact target
+	// until the answer is delivered or the request expires unanswered.
+	rows, err := q.QueryContext(ctx, `WITH handoffs AS (
+ SELECT session,generation,target FROM session_handoffs WHERE carrier='' AND (summary<>'' OR (summary IS NULL AND expires>?)))
+ SELECT c.binding FROM turns t LEFT JOIN session_conversations c ON c.session=t.session AND c.turn=t.id WHERE t.ended_at IS NULL
+ UNION ALL SELECT c.binding FROM agents a LEFT JOIN agent_conversations c ON c.session=a.session AND c.agent=a.id WHERE a.state='running' AND `+agentMayHaveStarted+`
+ UNION ALL SELECT c.binding FROM handoffs h LEFT JOIN session_conversations c ON c.session=h.session AND c.generation=h.generation
+ UNION ALL SELECT target FROM handoffs`, now.UnixMilli())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		// The wire fields distinguish a deliberately empty local activation
+		// from a missing, null or incomplete binding.
+		var binding struct {
+			ConversationBinding
+			Activation struct {
+				Provider   *contract.AccountProvider
+				Account    *contract.AccountID
+				Generation *int64
+			}
+		}
+		if json.Unmarshal(raw, &binding) != nil {
+			return ErrRefreshBusy
+		}
+		a := binding.Activation
+		if a.Provider == nil || a.Account == nil || a.Generation == nil {
+			return ErrRefreshBusy
+		}
+		// Legacy PiG can use any proxy provider, but never an isolated ACP
+		// runtime. Only trust the harness and model committed at dispatch.
+		if (provider == contract.ProviderVibe || provider == contract.ProviderAgy) && binding.Harness == contract.HarnessPig && binding.Model.ID != "" &&
+			(binding.Model.Provider == contract.ModelProviderAnthropic || binding.Model.Provider == contract.ModelProviderOpenAI) &&
+			*a.Provider == "" && *a.Account == "" && *a.Generation == 0 {
+			continue
+		}
+		if *a.Provider == "" || *a.Account == "" || *a.Generation <= 0 || *a.Provider == provider {
+			return ErrRefreshBusy
+		}
+	}
+	return rows.Err()
+}
+
 // BeginProviderRefresh closes the route without a drain. A zero generation
 // previews the same checks but reserves nothing. The caller fences model
 // requests while the writer fences dispatch, including turns not yet admitted
@@ -60,25 +168,11 @@ func (s *Store) BeginProviderRefresh(ctx context.Context, target private.Account
 		return before, attempt, context.Canceled
 	}
 	err = s.Write(ctx, func(tx *sql.Tx) error {
-		query := `SELECT ` + activationColumns + ` FROM provider_activations p WHERE provider=? AND account=?`
-		args := []any{target.Account.Provider, target.Account.ID}
-		switch target.Account.Provider {
-		case contract.ProviderAgy:
-			query += ` AND EXISTS (SELECT 1 FROM agy_accounts WHERE id=p.account)`
-		case contract.ProviderVibe:
-			query += ` AND EXISTS (SELECT 1 FROM vibe_accounts WHERE id=p.account)`
-		default:
-			query += ` AND EXISTS (SELECT 1 FROM accounts a WHERE a.id=p.account AND a.provider=p.provider AND a.proxy_id=?)`
-			args = append(args, target.ProxyID)
-		}
-		row, err := scanActivation(tx.QueryRowContext(ctx, query, args...))
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrRefreshStale
-		}
+		row, err := refreshActivation(ctx, tx, target)
 		if err != nil {
 			return err
 		}
-		if row.Generation <= 0 || generation != 0 && row.Generation != generation {
+		if generation != 0 && row.Generation != generation {
 			return ErrRefreshStale
 		}
 		// Only explicit recreation can abandon a failed refresh. Other holds
@@ -95,56 +189,7 @@ func (s *Store) BeginProviderRefresh(ctx context.Context, target private.Account
 				return ErrRefreshStale
 			}
 		}
-		// Look at the work's actual binding, never a profile that may have
-		// changed since dispatch. Unknown or missing bindings block refresh
-		// unless the agent is still waiting for dispatch. CheckAdmission fences
-		// that dispatch against the revision bump in this transaction.
-		// A handoff depends on both the outgoing worker and its exact target
-		// until the answer is delivered or the request expires unanswered.
-		rows, err := tx.QueryContext(ctx, `WITH handoffs AS (
- SELECT session,generation,target FROM session_handoffs WHERE carrier='' AND (summary<>'' OR (summary IS NULL AND expires>?)))
- SELECT c.binding FROM turns t LEFT JOIN session_conversations c ON c.session=t.session AND c.turn=t.id WHERE t.ended_at IS NULL
- UNION ALL SELECT c.binding FROM agents a LEFT JOIN agent_conversations c ON c.session=a.session AND c.agent=a.id WHERE a.state='running' AND `+agentMayHaveStarted+`
- UNION ALL SELECT c.binding FROM handoffs h LEFT JOIN session_conversations c ON c.session=h.session AND c.generation=h.generation
- UNION ALL SELECT target FROM handoffs`, now.UnixMilli())
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var raw []byte
-			if err := rows.Scan(&raw); err != nil {
-				return err
-			}
-			// The wire fields distinguish a deliberately empty local activation
-			// from a missing, null or incomplete binding.
-			var binding struct {
-				ConversationBinding
-				Activation struct {
-					Provider   *contract.AccountProvider
-					Account    *contract.AccountID
-					Generation *int64
-				}
-			}
-			if json.Unmarshal(raw, &binding) != nil {
-				return ErrRefreshBusy
-			}
-			a := binding.Activation
-			if a.Provider == nil || a.Account == nil || a.Generation == nil {
-				return ErrRefreshBusy
-			}
-			// Legacy PiG can use any proxy provider, but never an isolated ACP
-			// runtime. Only trust the harness and model committed at dispatch.
-			if (row.Provider == contract.ProviderVibe || row.Provider == contract.ProviderAgy) && binding.Harness == contract.HarnessPig && binding.Model.ID != "" &&
-				(binding.Model.Provider == contract.ModelProviderAnthropic || binding.Model.Provider == contract.ModelProviderOpenAI) &&
-				*a.Provider == "" && *a.Account == "" && *a.Generation == 0 {
-				continue
-			}
-			if *a.Provider == "" || *a.Account == "" || *a.Generation <= 0 || *a.Provider == row.Provider {
-				return ErrRefreshBusy
-			}
-		}
-		if err := rows.Err(); err != nil {
+		if err := checkRefreshWork(ctx, tx, row.Provider, now); err != nil {
 			return err
 		}
 		before = row

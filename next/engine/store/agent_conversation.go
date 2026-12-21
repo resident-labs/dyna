@@ -196,6 +196,12 @@ func (s *Store) AgentWorkOn(ctx context.Context, provider contract.AccountProvid
 
 var ErrAgentPlacement = errors.New("the agent and its parent require different compute placements; choose a profile on the same side of the provider migration")
 
+// AgentRefreshWait lets the caller release its profile lock before waiting,
+// then resolve the profile again. No attempt has been bound yet.
+type AgentRefreshWait <-chan struct{}
+
+func (AgentRefreshWait) Error() string { return "waiting for provider refresh" }
+
 // DispatchAgent verifies the grant from registration and binds the conversation
 // after the caller acquires the name. A queued turn cannot replace a busy one.
 func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, admission Admission, harness contract.Harness, compactTokens int, now time.Time) (Conversation, error) {
@@ -203,6 +209,9 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 	defer s.dispatchMu.RUnlock()
 	if s.draining {
 		return Conversation{}, context.Canceled
+	}
+	if wait := s.refreshWait[admission.Activation]; wait != nil {
+		return Conversation{}, AgentRefreshWait(wait)
 	}
 	turn := req.Turn
 	key := turn.Key()
