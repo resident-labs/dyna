@@ -2,9 +2,29 @@ package registry
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestClaudeOpus56Listing(t *testing.T) {
+	info := LookupStaticModelInfoByChannel("claude-opus-5-6", "claude")
+	if info == nil || info.Thinking == nil || !slices.Contains(info.Thinking.Levels, "xhigh") {
+		t.Fatal("claude-opus-5-6 must support xhigh")
+	}
+
+	reg := newTestModelRegistry()
+	reg.RegisterClient(t.Name(), "claude", GetClaudeModels())
+	for _, model := range reg.GetAvailableModels("claude") {
+		if model["id"] == "claude-opus-5-6" {
+			if model["display_name"] != "Claude Opus 5.6" || model["max_input_tokens"] != 1_000_000 {
+				t.Fatalf("unexpected Opus 5.6 listing: %v", model)
+			}
+			return
+		}
+	}
+	t.Fatal("claude-opus-5-6 missing from Claude models")
+}
 
 func TestCodexConfigurationUpdateCapability(t *testing.T) {
 	// Counterexample: present in every tier without support_configuration_update.
