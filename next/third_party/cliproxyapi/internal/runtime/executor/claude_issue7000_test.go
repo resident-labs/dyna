@@ -26,7 +26,7 @@ func TestClaudeExecutor_Issue7000ForcedToolChoiceFallsBackToAuto(t *testing.T) {
 		{name: "any", body: `{"type":"any","disable_parallel_tool_use":true}`},
 		{name: "tool", body: `{"type":"tool","name":"lookup_weather","disable_parallel_tool_use":true}`},
 	}
-	for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5-5"} {
+	for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		for _, choice := range choices {
 			for _, method := range []string{"Execute", "ExecuteStream"} {
 				t.Run(model+"/"+choice.name+"/"+method, func(t *testing.T) {
