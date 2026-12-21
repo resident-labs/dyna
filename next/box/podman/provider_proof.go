@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/provider"
@@ -38,6 +39,10 @@ const (
 )
 
 var errProviderProof = errors.New("could not verify the isolated provider runtime")
+
+// ErrProviderQuery means the collector could not obtain a Podman sample.
+// Unlike a rejected sample, a failed query can be repeated.
+const ErrProviderQuery = captureFailure("podman-query")
 
 type captureFailure string
 
@@ -70,16 +75,24 @@ func CaptureProvider(ctx context.Context, spec ProviderSpec) (ProviderProof, err
 		fmt.Fprintf(hash, "%s\x00%s\x00", dest, src)
 	}
 	launch := hex.EncodeToString(hash.Sum(nil))
-	out, err := exec.CommandContext(ctx, "perl", "-e", providerObservation, "--", spec.ID, launch).Output()
+	cmd := exec.CommandContext(ctx, "perl", "-e", providerObservation, "--", spec.ID, launch)
+	cmd.WaitDelay = 2 * time.Second // a Podman child may outlive the collector and retain stderr
+	out, err := cmd.Output()
 	if err != nil {
 		reason := "collector"
 		var exit *exec.ExitError
-		if ctx.Err() != nil {
-			reason = "interrupted"
-		} else if errors.As(err, &exit) {
+		// Prefer a completed proof refusal even if the deadline raced its exit.
+		if errors.As(err, &exit) && exit.ExitCode() >= 0 {
+			if exit.ExitCode() == 60 {
+				return ProviderProof{}, ErrProviderQuery
+			}
 			if stage := observationStage[exit.ExitCode()]; stage != "" {
 				reason = stage
 			}
+		} else if ctx.Err() == context.DeadlineExceeded {
+			return ProviderProof{}, ErrProviderQuery
+		} else if ctx.Err() != nil {
+			reason = "interrupted"
 		}
 		return ProviderProof{}, captureFailure(reason)
 	}
@@ -136,11 +149,13 @@ sub read_metadata {
  die unless defined $s && length $s;
  return $s;
 }
+my $stage = 40;
 sub command {
  open my $f, '-|', @_ or die;
  local $/;
  my $s = <$f>;
- close $f or die;
+ # Distinguish a failed child from invalid data returned on success.
+ unless (close $f) { $stage = 60; die; }
  return $s;
 }
 sub inode {
@@ -166,7 +181,6 @@ sub process {
  die unless $fields[0] =~ /^[RSDI]$/ && $fields[1] =~ /^\d+$/ && $fields[19] =~ /^[1-9]\d*$/;
  return [$pid, $fields[1], $fields[19], inode("$proc/$pid/exe"), ns($pid,'pid'),read_metadata("$proc/$pid/cgroup")];
 }
-my $stage = 40;
 END { $? = $stage if $? && defined $stage; }
 my $machine = read_metadata('/etc/machine-id');
 my $boot = read_metadata("$proc/sys/kernel/random/boot_id");

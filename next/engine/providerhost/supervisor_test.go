@@ -41,6 +41,9 @@ const podmanFixture = `#!/bin/sh
 set -eu
 cd "$FAKE_PODMAN"
 printf '%s\n' "$*" >>log
+if test -f busy; then
+ case "$(cat busy)" in "$1"|"$1 $2") rm busy; exit 125;; esac
+fi
 case "$1" in
  container)
   case "$2" in
@@ -112,7 +115,13 @@ case "$1" in
   sed -i 's/ true / false /' "$file";;
  rm)
   file=$(cat "$4")
-  if test ! -e stuck; then rm "$file" "$4" "$4.limit"; fi;;
+  if test -e replace-at-rm; then
+   sed -i "s/^[^ ]*/$(printf '%064d' 1)/" "$file"
+   exit 125
+  fi
+  if test ! -e stuck; then rm "$file" "$4" "$4.limit"; fi
+  if test -e busy-after-rm; then echo 'container exists' >busy; fi
+  test ! -e lost-rm-reply;;
  exec)
   if test "$2" = '-i'; then
    test -f "$3"
@@ -131,6 +140,7 @@ case "$1" in
    test -f "$2"; test "$5" = probe; test ! -e unready
    if test -e changed-process; then echo new >process-incarnation; fi
    if test -e changed-capture; then touch missing-capture; fi
+   if test -e busy-after-probe; then touch busy-capture; fi
    if test -e malformed-boot; then echo 'PRIVATE SENTINEL'; exit; fi
    if test -e receipt-failure; then touch "$FAKE_RECEIPT_BLOCK"; fi
    if test -e rebooted; then printf replacement-boot-id; else printf fixture-runtime-boot; fi
@@ -147,6 +157,7 @@ set -eu
 cd "$FAKE_PODMAN"
 test "$3" = -- && test "${#4}" = 64 && test -f "$4" && test "${#5}" = 64 || exit 1
 echo capture >>log
+if test -e busy-capture; then rm busy-capture; exit 60; fi
 if test -e missing-capture; then echo 'PRIVATE SENTINEL' >&2; exit 47; fi
 if test -e process-incarnation; then printf '%064d\n' 2; else printf '%064d\n' 1; fi
 `

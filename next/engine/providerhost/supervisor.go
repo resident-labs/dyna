@@ -34,6 +34,8 @@ import (
 
 var (
 	errLookup                = errors.New("could not inspect provider container")
+	errInvalidLookup         = fmt.Errorf("%w: malformed container state", errLookup)
+	errRemove                = errors.New("could not remove provider container")
 	ErrLinkNotStarted        = errors.New("provider link process did not start")
 	ErrDisconnected          = errors.New("provider link disconnected")
 	ErrRuntimeLost           = errors.New("provider runtime identity lost")
@@ -124,6 +126,14 @@ func (s *Supervisor) receipt(a private.Activation) (id, boot string, err error) 
 	return id, boot, nil
 }
 
+// A timed-out Podman process may leave a descendant holding the output pipe.
+// Bound the drain as well as the command while the switch owns the lock.
+func podmanOutput(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "podman", args...)
+	cmd.WaitDelay = 2 * time.Second
+	return cmd.Output()
+}
+
 func exists(ctx context.Context, ref string) (bool, error) {
 	if err := exec.CommandContext(ctx, "podman", "container", "exists", ref).Run(); err != nil {
 		var exit *exec.ExitError
@@ -144,13 +154,13 @@ func lookup(ctx context.Context, a private.Activation) (id string, running bool,
 	if present, err := exists(ctx, name(a)); err != nil || !present {
 		return "", false, err
 	}
-	out, err := exec.CommandContext(ctx, "podman", "container", "inspect", "--format", `{{.ID}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}} {{.State.Pid}}`, name(a)).Output()
+	out, err := podmanOutput(ctx, "container", "inspect", "--format", `{{.ID}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}} {{.State.Pid}}`, name(a))
 	if err != nil {
 		return "", false, errLookup
 	}
 	fields := strings.Fields(string(out))
 	if len(fields) < 3 {
-		return "", false, errLookup
+		return "", false, errInvalidLookup
 	}
 	if fields[2] != identity(a) {
 		return "", false, ErrRuntimeLost
@@ -159,14 +169,14 @@ func lookup(ctx context.Context, a private.Activation) (id string, running bool,
 		return "", false, ErrRuntimeLost
 	}
 	if len(fields) != 4 {
-		return "", false, errLookup
+		return "", false, errInvalidLookup
 	}
 	if fields[1] == "false" {
 		return fields[0], false, nil
 	}
 	pid, err := strconv.ParseInt(fields[3], 10, 32)
 	if fields[1] != "true" || err != nil || pid <= 0 {
-		return "", false, errLookup
+		return "", false, errInvalidLookup
 	}
 	// If conmon died first, even Podman sync can report running forever.
 	// Check the host PID of the container's init, never the monitor. Only
@@ -233,6 +243,41 @@ func (s *Supervisor) ProbePublished(ctx context.Context, a private.Activation) e
 	return nil
 }
 
+// A local image operation can occupy Podman for longer than one inspection.
+// Give each observation a fresh deadline, within a single limit while the
+// switch is locked. Never replay a launch or treat an identity failure as
+// contention. Removal must re-establish ownership on every attempt.
+const switchRuntimeTimeout = 3 * time.Minute
+
+func retryPodman(ctx context.Context, a private.Activation, stage string, run func(context.Context) error) error {
+	backoff := [...]time.Duration{250 * time.Millisecond, time.Second}
+	for attempt := 1; ; attempt++ {
+		check, cancel := context.WithTimeout(ctx, time.Minute)
+		err := run(check)
+		cancel()
+		if err != errLookup && err != errRemove {
+			return err
+		}
+		if attempt > len(backoff) || ctx.Err() != nil {
+			return fmt.Errorf("%s failed after %d Podman attempts: %w", stage, attempt, err)
+		}
+		slog.Warn("retrying provider runtime operation", "provider", a.Provider, "generation", a.Generation, "stage", stage, "attempt", attempt, "error", err)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s: %w", stage, ctx.Err())
+		case <-time.After(backoff[attempt-1]):
+		}
+	}
+}
+
+func switchLookup(ctx context.Context, a private.Activation, stage string) (id string, running bool, err error) {
+	err = retryPodman(ctx, a, stage, func(check context.Context) error {
+		id, running, err = lookup(check, a)
+		return err
+	})
+	return id, running, err
+}
+
 // Start never adopts another activation or restarts a stopped runtime. A failed
 // start leaves the provider held until Stop confirms cleanup. Only the CLI needs
 // a local sign-in: PiG uses the activation-bound engine proxy over the link.
@@ -241,7 +286,7 @@ func (s *Supervisor) Start(ctx context.Context, a private.Activation) error {
 }
 
 func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smokeMode, restore *refresh) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, switchRuntimeTimeout)
 	defer cancel()
 	if restore != nil && !sameAccount(restore.source, a) {
 		return ErrRefreshUnsafe
@@ -256,7 +301,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		defer lock.Close()
 	}
 	fresh := original == ""
-	id, running, err := lookup(ctx, a)
+	id, running, err := switchLookup(ctx, a, "inspecting the provider before launch")
 	if err != nil {
 		return err
 	}
@@ -265,7 +310,11 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 	}
 	var expected podman.ProviderSpec
 	if fresh {
-		budget, err := s.budget(ctx, a.Provider, smoke)
+		var budget provider.Budget
+		err = retryPodman(ctx, a, "checking provider memory reservations", func(check context.Context) error {
+			budget, err = s.budget(check, a.Provider, smoke)
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -273,7 +322,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		if err != nil {
 			return err
 		}
-		id, running, err = lookup(ctx, a)
+		id, running, err = switchLookup(ctx, a, "inspecting the newly launched provider")
 		if err != nil {
 			if err == ErrRuntimeLost {
 				return smoke.loss("launch-ownership")
@@ -292,22 +341,49 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		}
 		return smoke.loss("launch-stopped")
 	}
+	// Retry only the missing sample. Keep the first proof across the probe
+	// and every later check so a changed process can never become the baseline.
+	capture := func(stage string) (sample podman.ProviderProof, err error) {
+		err = retryPodman(ctx, a, stage, func(check context.Context) error {
+			sample, err = podman.CaptureProvider(check, expected)
+			if errors.Is(err, podman.ErrProviderQuery) {
+				return errLookup
+			}
+			if err != nil {
+				return smoke.loss(stage + ": " + err.Error())
+			}
+			return nil
+		})
+		return sample, err
+	}
 	var proof podman.ProviderProof
 	// Check both CLI runtimes at launch. Reattach by immutable ID and boot.
 	verify := smoke == proofSmoke || fresh && (a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe)
 	if verify {
-		proof, err = podman.CaptureProvider(ctx, expected)
+		proof, err = capture("before-probe")
 		if err != nil {
-			return smoke.loss("before-probe: " + err.Error())
+			return err
 		}
 	}
-	boot, err := exec.CommandContext(ctx, "podman", "exec", id, runtimeBinary, "provider-link", "probe").Output()
+	var boot []byte
+	err = retryPodman(ctx, a, "probing provider readiness", func(check context.Context) error {
+		boot, err = podmanOutput(check, "exec", id, runtimeBinary, "provider-link", "probe")
+		// Only retry failures of Podman itself, never a refusal by the runtime.
+		var exit *exec.ExitError
+		if err != nil && (check.Err() != nil || errors.As(err, &exit) && exit.ExitCode() == 125) {
+			return errLookup
+		}
+		return err
+	})
 	if err != nil || !validBoot(string(boot)) {
 		if smoke == proofSmoke {
 			if err != nil {
 				return errors.New("provider proof: probe-exec")
 			}
 			return errors.New("provider proof: probe-receipt")
+		}
+		if errors.Is(err, errLookup) {
+			return err
 		}
 		return errors.New("provider runtime not ready")
 	}
@@ -318,9 +394,9 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		return nil
 	}
 	if verify {
-		after, err := podman.CaptureProvider(ctx, expected)
+		after, err := capture("after-probe")
 		if err != nil {
-			return smoke.loss("after-probe: " + err.Error())
+			return err
 		}
 		if after != proof {
 			return smoke.loss("observation-changed")
@@ -430,6 +506,7 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	// doesn't consume stdin and conmon redirects it to /dev/null. Never
 	// explicitly unlock it: the last close must release the fence.
 	cmd := exec.CommandContext(ctx, "systemd-run", append(scope, args...)...)
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin = lock
 	launched, err := cmd.Output()
 	if err != nil {
@@ -489,7 +566,7 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, opts stopOp
 	if err := s.Revoke(a); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, switchRuntimeTimeout)
 	defer cancel()
 	original, _, lock, err := s.fenceLaunch(a)
 	if err != nil {
@@ -501,14 +578,18 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, opts stopOp
 	if opts.published && original == "" {
 		return ErrRuntimeLost
 	}
-	id, running, err := lookup(ctx, a)
-	if err != nil {
-		return err
-	}
-	if id != "" {
+	// Pin the first verified ID even for an interrupted, unreceipted launch.
+	// If rm lost its reply, a fresh lookup can prove the effect or authorize
+	// another rm of that same container. Never chase a reused name.
+	err = retryPodman(ctx, a, "stopping the provider", func(ctx context.Context) error {
+		id, running, err := lookup(ctx, a)
+		if err != nil || id == "" {
+			return err
+		}
 		if original != "" && original != id {
 			return ErrRuntimeLost
 		}
+		original = id
 		if opts.published && opts.preserve && running {
 			present, err := s.CheckRefresh(ctx, a, opts.workers)
 			if err != nil {
@@ -527,36 +608,51 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, opts stopOp
 			grace = "--time=0" // no init left to shut down gracefully
 		}
 		if exec.CommandContext(ctx, "podman", "rm", "--force", grace, id).Run() != nil {
-			return errors.New("could not remove provider container")
+			return errRemove
 		}
-		original = id
-		if present, err := exists(ctx, name(a)); err != nil || present {
-			return errors.New("provider container name not confirmed absent")
-		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errRemove) {
+		return err
 	}
-	// A rename makes the fixed name available without stopping the old
-	// account. Never remove a renamed container; hold until its ID is gone.
-	if original != "" {
-		if present, err := exists(ctx, original); err != nil || present {
-			return errors.New("provider container ID not confirmed absent")
-		}
-	}
+	removeErr := err
 	scratch, err := s.scratch(a, false)
 	if err != nil {
 		return err
 	}
-	if scratch != "" {
-		if original == "" {
+	// Even a successful rm needs independent confirmation. Keep this phase
+	// read-only so a failed confirmation never replays a successful stop.
+	err = retryPodman(ctx, a, "confirming provider removal", func(check context.Context) error {
+		if original != "" {
+			if present, err := exists(check, name(a)); err != nil {
+				return err
+			} else if present {
+				return errors.New("provider container name not confirmed absent")
+			}
+			// A rename frees the name without stopping the old account.
+			if present, err := exists(check, original); err != nil {
+				return err
+			} else if present {
+				return errors.New("provider container ID not confirmed absent")
+			}
+		} else if scratch != "" {
 			// A launcher may have died before publishing a receipt. A renamed
 			// container could still be using this activation's scratch.
-			ids, err := exec.CommandContext(ctx, "podman", "ps", "--all", "--filter", "label="+activationLabel+"="+identity(a), "--quiet").Output()
-			if err != nil || len(ids) != 0 {
+			ids, err := podmanOutput(check, "ps", "--all", "--filter", "label="+activationLabel+"="+identity(a), "--quiet")
+			if err != nil {
+				return errLookup
+			}
+			if len(ids) != 0 {
 				return errors.New("provider activation not confirmed absent")
 			}
 		}
-		if !opts.preserve && provider.RemoveScratch(scratch) != nil {
-			return errors.New("could not remove provider scratch")
-		}
+		return nil
+	})
+	if err != nil {
+		return errors.Join(removeErr, err)
+	}
+	if scratch != "" && !opts.preserve && provider.RemoveScratch(scratch) != nil {
+		return errors.New("could not remove provider scratch")
 	}
 	if a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe {
 		dir, err := egressDir(a)
@@ -577,7 +673,7 @@ func (s *Supervisor) link(ctx context.Context, a private.Activation, session con
 	id, running, err := lookup(check, a)
 	if err != nil {
 		// Failed observation denies this link, not the activation.
-		if err == errLookup {
+		if errors.Is(err, errLookup) {
 			return nil, ErrDisconnected
 		}
 		if err == ErrRuntimeLost {

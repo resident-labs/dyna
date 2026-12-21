@@ -35,6 +35,7 @@ exec "$FIXTURE_PERL" -e "$script" -- "$4" "$5"
 `, 0700)
 	write(t, root+"/podman", `#!/bin/bash
 set -eu
+if [[ ${PROOF_BUSY:-} == "$1 $2" ]]; then echo PRIVATE >&2; exit 125; fi
 case "$1 $2" in
  'info --format') printf '["%s/graph","%s/volumes"]\n' "$PROOF_ROOT" "$PROOF_ROOT";;
  'container inspect') [[ $3 == --format && $4 != *'.Config.Env'* && $5 == -- && $6 == "$PROOF_ID" ]]; cat "$PROOF_ROOT/metadata";;
@@ -98,6 +99,27 @@ func TestProviderCapture(t *testing.T) {
 	write(t, root+"/proc/10/stat", fmt.Sprintf("10 (runtime) S 9 %s 1001\n", strings.Repeat("0 ", 17)), 0600)
 	if next, err := CaptureProvider(t.Context(), spec); err != nil || first == next {
 		t.Fatalf("PID reuse inherited proof: %v", err)
+	}
+}
+
+func TestProviderCaptureDistinguishesFailedQueriesFromInvalidSamples(t *testing.T) {
+	for _, command := range []string{"info --format", "container inspect"} {
+		t.Run(command, func(t *testing.T) {
+			spec, root := providerFixture(t)
+			t.Setenv("PROOF_BUSY", command)
+			if _, err := CaptureProvider(t.Context(), spec); err != ErrProviderQuery {
+				t.Fatalf("failed query: %v", err)
+			}
+			t.Setenv("PROOF_BUSY", "")
+			if command == "info --format" {
+				write(t, root+"/podman", "#!/bin/sh\necho PRIVATE\n", 0700)
+			} else {
+				write(t, root+"/metadata", "PRIVATE", 0600)
+			}
+			if _, err := CaptureProvider(t.Context(), spec); err == nil || errors.Is(err, ErrProviderQuery) {
+				t.Fatalf("malformed response was not a proof failure: %v", err)
+			}
+		})
 	}
 }
 
