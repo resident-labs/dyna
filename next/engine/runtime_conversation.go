@@ -46,7 +46,8 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		return runtimeTarget{}
 	}
 	binding := private.Conversation{Session: session.ID, Room: session.Room, Agent: agentKey, Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model}
-	var reportedWait, yielded bool
+	var reportedWait string
+	var yielded bool
 	return runtimeTarget{turn: c.Turn, binding: binding, serve: func(ctx context.Context, messages <-chan contract.BoxMessage, admission *runtimeAdmission) error {
 		if s.runtime.host == nil || binding.Generation == "" {
 			return errors.New("no provider runtime for this conversation")
@@ -141,11 +142,26 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 			if !yielded {
 				yielded = s.live.YieldIdleRuntime(binding.Activation.Generation)
 			}
-			// One live label for the waiting session, not a turn heartbeat.
-			// Don't advance the durable progress clock on a provider refusal.
-			if claim.Pending != "" && !reportedWait {
-				reportedWait = true
-				activity := contract.TurnActivity{Session: session.ID, Turn: claim.Pending, Kind: contract.ActivityModelWait, Label: "Waiting for a provider slot"}
+		}
+		if capacity && (unopened || agentKey != "" && !admission.reconnect) {
+			label := "Waiting for a provider slot"
+			switch {
+			case errors.Is(err, providerhost.ErrMemoryPressure):
+				label = "Waiting for provider memory"
+			case errors.Is(err, providerhost.ErrTaskPressure):
+				label = "Waiting for provider threads"
+			case errors.Is(err, providerhost.ErrNoRoom):
+				label = "Waiting for provider disk space"
+			}
+			// Publish a change of reason, not a heartbeat on every retry.
+			if label == reportedWait {
+				return err
+			}
+			reportedWait = label
+			if agentKey != "" {
+				slog.Info("workflow agent waiting for provider", "provider", binding.Activation.Provider, "session", session.ID, "agent", c.Turn, "reason", label)
+			} else if claim.Pending != "" {
+				activity := contract.TurnActivity{Session: session.ID, Turn: claim.Pending, Kind: contract.ActivityModelWait, Label: label}
 				if handle, ok := s.live.LookupSession(session.ID); ok {
 					if event, err := s.engineEvent(session.Room, activity); err == nil {
 						handle.PublishActivity(session.Room, activity, event)

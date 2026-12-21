@@ -65,7 +65,7 @@ func TestScratchPressurePreservesLiveAndParkedWorkers(t *testing.T) {
 	parked := &worker{home: home, done: make(chan struct{}), parked: true, expires: time.Now().Add(time.Hour)}
 	close(parked.done)
 	live := &worker{home: filepath.Join(s.dir, "live"), done: make(chan struct{})}
-	m := manager{ctx: t.Context(), scratch: s, binary: "/missing", slots: make(chan struct{}, 1), workers: map[string]*worker{"parked": parked, "live": live}}
+	m := manager{cgroup: testCgroup(t), ctx: t.Context(), scratch: s, binary: "/missing", slots: make(chan struct{}, 1), workers: map[string]*worker{"parked": parked, "live": live}}
 	m.scratch.dir = filepath.Join(s.dir, "missing")
 	if m.attach("fresh", false, false) != NoRoom || m.attach("parked", true, false) != AtCapacity {
 		t.Fatal("started a worker without a disk reading")

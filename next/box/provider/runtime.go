@@ -51,7 +51,8 @@ func Run(ctx context.Context, adapter string, budget Budget, restore string) err
 	if budget != want {
 		return errors.New("invalid provider budget")
 	}
-	if err := checkLimits("/sys/fs/cgroup", budget); err != nil {
+	const cgroup = "/sys/fs/cgroup"
+	if err := checkLimits(cgroup, budget); err != nil {
 		return err
 	}
 	switch adapter {
@@ -78,7 +79,7 @@ func Run(ctx context.Context, adapter string, budget Budget, restore string) err
 	if err := checkScratch(); err != nil {
 		return err
 	}
-	return supervise(ctx, control, binary, adapter, budget.scratch(), restore)
+	return supervise(ctx, control, binary, adapter, cgroup, budget.scratch(), restore)
 }
 
 func checkAgy(binary, token string) error {
@@ -107,8 +108,11 @@ const (
 	ConversationLost = "-"
 	RuntimeLost      = "!"
 	AtCapacity       = "~"
-	NoRoom           = "#" // only a new HOME is refused: a resume may still start
-	Unconfirmed      = "?"
+	// A reason byte is optional. Older engines still see a clean refusal.
+	TaskPressure   = AtCapacity + "p"
+	MemoryPressure = AtCapacity + "m"
+	NoRoom         = "#" // only a new HOME is refused: a resume may still start
+	Unconfirmed    = "?"
 )
 
 type manager struct {
@@ -116,6 +120,7 @@ type manager struct {
 	binary   string
 	adapter  string
 	proxy    string
+	cgroup   string
 	scratch  scratch
 	slots    chan struct{}
 	mu       sync.Mutex
@@ -138,7 +143,7 @@ type worker struct {
 // The manager owns conversation lifetimes. Disconnecting a link does not tear
 // down the worker or any operation it has already sent. A dead generation stays
 // retired for the rest of this activation; it must never silently start over.
-func supervise(ctx context.Context, socket, binary, adapter string, storage scratch, restore string) (result error) {
+func supervise(ctx context.Context, socket, binary, adapter, cgroup string, storage scratch, restore string) (result error) {
 	workers, err := storage.restore(restore)
 	if err != nil {
 		return err
@@ -152,7 +157,7 @@ func supervise(ctx context.Context, socket, binary, adapter string, storage scra
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	boot := rand.Text()
-	m := manager{ctx: ctx, binary: binary, adapter: adapter, scratch: storage, workers: workers}
+	m := manager{ctx: ctx, binary: binary, adapter: adapter, cgroup: cgroup, scratch: storage, workers: workers}
 	// Allow 256 MiB per native CLI. PiG runs in-process without a slot cap.
 	switch adapter {
 	case "agy":
@@ -280,8 +285,11 @@ func (m *manager) attach(key string, strict, live bool) string {
 	} else {
 		// Don't hold a worker slot or block resumes and retirements while
 		// walking a full disk tree. They may be what frees the space.
-		if m.scanning || m.slots != nil && len(m.slots) == cap(m.slots) {
+		if m.scanning {
 			return AtCapacity
+		}
+		if refusal := m.capacityRefusal(); refusal != "" {
+			return refusal
 		}
 		m.scanning = true
 		m.mu.Unlock()
@@ -296,13 +304,16 @@ func (m *manager) attach(key string, strict, live bool) string {
 			return NoRoom
 		}
 	}
-	if m.slots != nil && len(m.slots) == cap(m.slots) {
-		return AtCapacity
+	if refusal := m.capacityRefusal(); refusal != "" {
+		return refusal
 	}
 	w, err := m.startWorker(key, home)
 	if err != nil {
 		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
 			return AtCapacity
+		}
+		if errors.Is(err, syscall.EAGAIN) {
+			return TaskPressure
 		}
 		return ""
 	}
@@ -630,7 +641,7 @@ func link(ctx context.Context, socket string, req request, in io.Reader, out io.
 		return nil
 	}
 	switch response {
-	case RuntimeLost, ConversationLost, AtCapacity, NoRoom, Unconfirmed:
+	case RuntimeLost, ConversationLost, AtCapacity, MemoryPressure, TaskPressure, NoRoom, Unconfirmed:
 		_, err := io.WriteString(out, response)
 		return err
 	}
