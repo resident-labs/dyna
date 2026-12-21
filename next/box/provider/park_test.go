@@ -159,7 +159,7 @@ func TestIgnoredRootlessLimitsPreventReadiness(t *testing.T) {
 	for name, value := range limits {
 		write(name, value)
 	}
-	if err := checkLimits(dir, Full); err != nil {
+	if err := checkLimits(dir, Standard); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkLimits(dir, PiG); err == nil {
@@ -167,10 +167,18 @@ func TestIgnoredRootlessLimitsPreventReadiness(t *testing.T) {
 	}
 	for name, value := range limits {
 		write(name, "max\n")
-		if err := checkLimits(dir, Full); err == nil {
+		if err := checkLimits(dir, Standard); err == nil {
 			t.Errorf("missing %s accepted", name)
 		}
 		write(name, value)
+	}
+	write("memory.max", "8589934592")
+	write("pids.max", "2048")
+	if err := checkLimits(dir, Agy); err != nil {
+		t.Fatalf("Antigravity provider capacity: %v", err)
+	}
+	if err := checkLimits(dir, Standard); err == nil {
+		t.Fatal("Antigravity limits accepted for a Vibe reservation")
 	}
 	write("memory.max", "2147483648\n")
 	write("cpu.max", "200000 100000\n")

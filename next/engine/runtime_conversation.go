@@ -138,7 +138,7 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		if capacity && unopened {
 			// One waiting link may yield one warm session, not a different
 			// one on every retry while the first worker is still parking.
-			if !yielded && c.Harness == contract.HarnessPig {
+			if !yielded {
 				yielded = s.live.YieldIdleRuntime(binding.Activation.Generation)
 			}
 			// One live label for the waiting session, not a turn heartbeat.

@@ -17,7 +17,7 @@ func testScratch(t *testing.T) scratch {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { RemoveScratch(dir) })
-	s := Full.scratch()
+	s := Standard.scratch()
 	s.dir = dir
 	return s
 }

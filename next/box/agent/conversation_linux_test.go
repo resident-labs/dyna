@@ -144,12 +144,6 @@ func TestIdleConversationResumesOnlyTheAcknowledgedFile(t *testing.T) {
 	}
 }
 
-func TestConversationIdle(t *testing.T) {
-	if conversationIdle(contract.HarnessPig) != time.Minute || conversationIdle(contract.HarnessAgy) != 10*time.Minute {
-		t.Fatal("only PiG should checkpoint after one disconnected minute")
-	}
-}
-
 func TestRunConversationOverHTTP2(t *testing.T) {
 	for _, adapter := range []contract.Harness{contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe} {
 		t.Run(string(adapter), func(t *testing.T) { testConversation(t, adapter, false) })

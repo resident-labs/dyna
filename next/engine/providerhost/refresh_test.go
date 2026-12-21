@@ -3,6 +3,7 @@ package providerhost
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -317,6 +318,17 @@ func TestRefreshAgyMovesExactHomesAndRollsBackInterruptedLaunch(t *testing.T) {
 	if err := os.WriteFile(s.Layout.ProviderBoot(identity(source)), []byte("agy2 "+strings.Repeat("1", 64)+" "+id+" "+boot), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// A deployed 4 GiB manager and 13 GiB of peers leave too little
+	// room for another 8 GiB launch. Restart must reattach as-is and
+	// refresh must release the old reservation before taking the new one.
+	for name, gib := range map[string]int{id: 4, "peer1": 4, "peer2": 4, "peer3": 4, "peer4": 1} {
+		if err := os.WriteFile(filepath.Join(s.Layout.Data, name+".limit"), []byte(fmt.Sprint(gib<<30)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.budget(ctx, source.Provider, noSmoke); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("another Antigravity runtime would overcommit memory: %v", err)
+	}
 	dir, err := s.scratch(source, false)
 	if err != nil {
 		t.Fatal(err)
@@ -325,7 +337,10 @@ func TestRefreshAgyMovesExactHomesAndRollsBackInterruptedLaunch(t *testing.T) {
 	agent := session
 	agent.Generation, agent.Agent = "g2", "reviewer"
 	homes := map[string]string{filepath.Base(legacyHome(t, dir, session)): session.Generation, filepath.Base(legacyHome(t, dir, agent)): agent.Generation}
-	restarted := &Supervisor{Layout: s.Layout, Binary: s.Binary + ".new"}
+	restarted := &Supervisor{Layout: s.Layout, Binary: s.Binary + ".new", meminfo: s.meminfo}
+	if err := restarted.Start(ctx, source); err != nil {
+		t.Fatalf("reconnect to deployed manager: %v", err)
+	}
 	workers, err := restarted.CheckRefresh(ctx, source, []private.RefreshWorker{session, agent})
 	if err != nil || len(workers) != 2 {
 		t.Fatal(workers, err)
@@ -350,7 +365,7 @@ func TestRefreshAgyMovesExactHomesAndRollsBackInterruptedLaunch(t *testing.T) {
 			}
 		}
 		if i == 0 {
-			restarted = &Supervisor{Layout: s.Layout, Binary: s.Binary + ".new"}
+			restarted = &Supervisor{Layout: s.Layout, Binary: s.Binary + ".new", meminfo: s.meminfo}
 			if err := restarted.AbortRefresh(ctx, source, attempt); err != nil {
 				t.Fatal(err)
 			}
@@ -359,7 +374,7 @@ func TestRefreshAgyMovesExactHomesAndRollsBackInterruptedLaunch(t *testing.T) {
 	if err := restarted.FinishRefresh(ctx, source); err != nil {
 		t.Fatal(err)
 	}
-	if log := logCalls(t); strings.Count(log, "provider-runtime agy 4 ") != 2 || !strings.Contains(log, restarted.Binary) {
+	if log := logCalls(t); strings.Count(log, "provider-runtime agy 8 ") != 2 || !strings.Contains(log, restarted.Binary) {
 		t.Fatal(log)
 	}
 }

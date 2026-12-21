@@ -380,12 +380,12 @@ echo "cli died mid-turn" >&2
 	}
 }
 
-func TestPiGHasNoWorkerCeiling(t *testing.T) {
+func TestWorkerCapacityByAdapter(t *testing.T) {
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for adapter, workers := range map[string]int{"pig": 24, "agy": 16, "vibe": 16} {
+	for adapter, workers := range map[string]int{"pig": 24, "agy": 32, "vibe": 16} {
 		t.Run(adapter, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			socket := filepath.Join(t.TempDir(), "control")
@@ -416,7 +416,7 @@ func TestPiGHasNoWorkerCeiling(t *testing.T) {
 				}
 			}
 			if adapter != "pig" && ask("attach", workers) != AtCapacity {
-				t.Fatal("ACP admitted a seventeenth worker")
+				t.Fatalf("admitted more than %d workers", workers)
 			}
 			for i := range workers {
 				if got := ask("reattach", i); !filepath.IsAbs(got) {

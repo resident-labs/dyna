@@ -14,10 +14,11 @@ type Budget int
 const (
 	WorkerSmoke Budget = 1 // synthetic worker only
 	PiG         Budget = 2
-	Full        Budget = 4 // ACP and ownership proof
+	Standard    Budget = 4 // Vibe and ownership proof
+	Agy         Budget = 8
 )
 
-func (b Budget) CPUs() int { return int(b) }
+func (b Budget) CPUs() int { return int(min(b, Standard)) }
 func (b Budget) PIDs() int { return 256 * int(b) }
 
 // A rootless Podman installation without cgroup delegation can warn and ignore

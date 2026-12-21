@@ -97,6 +97,7 @@ case "$1" in
     *" --memory=1g "*" provider-runtime smoke-worker 1"*) echo 1073741824 > "$id.limit";;
     *" --memory=2g "*" provider-runtime pig 2"*) echo 2147483648 > "$id.limit";;
     *" --memory=4g "*" 4"*) echo 4294967296 > "$id.limit";;
+    *" --cpus=4 --memory=8g --memory-swap=8g --pids-limit=2048 "*" provider-runtime agy 8"*) echo 8589934592 > "$id.limit";;
     *) exit 125;;
   esac
   if test -e "$scratch/.incoming"; then
