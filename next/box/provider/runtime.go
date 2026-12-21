@@ -38,8 +38,10 @@ const (
 // Run checks the actual mounts, not the host paths they came from, before
 // opening the control socket. The CLI itself is never run by a readiness check.
 func Run(ctx context.Context, adapter string, budget Budget, restore string) error {
-	want := Full
+	want := Standard
 	switch adapter {
+	case "agy":
+		want = Agy
 	case "pig":
 		want = PiG
 	case "smoke-worker":
@@ -151,8 +153,12 @@ func supervise(ctx context.Context, socket, binary, adapter string, storage scra
 	defer stop()
 	boot := rand.Text()
 	m := manager{ctx: ctx, binary: binary, adapter: adapter, scratch: storage, workers: workers}
-	if adapter != "pig" {
-		m.slots = make(chan struct{}, 16)
+	// Allow 256 MiB per native CLI. PiG runs in-process without a slot cap.
+	switch adapter {
+	case "agy":
+		m.slots = make(chan struct{}, 4*int(Agy))
+	case "vibe", "smoke":
+		m.slots = make(chan struct{}, 4*int(Standard))
 	}
 	var group sync.WaitGroup
 	var relayErr error

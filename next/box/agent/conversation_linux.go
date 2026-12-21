@@ -313,7 +313,7 @@ func (c *runningConversation) serve(ctx context.Context) (err error) {
 			c.transcript.forgetConversation()
 		}
 	}()
-	provider.SetIdleCheck(ctx, conversationIdle(c.hello.Harness), c.park)
+	provider.SetIdleCheck(ctx, conversationIdle, c.park)
 	activityTicks := time.NewTicker(time.Second)
 	defer activityTicks.Stop()
 	go c.activity.run(ctx, activityTicks.C, c.client.TurnActivity)

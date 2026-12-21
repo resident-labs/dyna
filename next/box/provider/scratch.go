@@ -49,7 +49,8 @@ type scratch struct {
 }
 
 func (b Budget) scratch() scratch {
-	return scratch{dir: ScratchDir, bytes: int64(b) * 2 * box.GiB, files: int64(b) * 65536}
+	scale := int64(min(b, Standard))
+	return scratch{dir: ScratchDir, bytes: scale * 2 * box.GiB, files: scale * 65536}
 }
 
 // Keep an eighth free on small filesystems. Btrfs has no fixed inode
