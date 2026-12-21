@@ -534,23 +534,59 @@ func (s *Store) wakeWaitingSessions(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-// Registration marks an agent running even while it waits for a slot. Only
-// a granted node with no dispatch, transcript or binding is known not to
-// have started. Count legacy agents and local bindings without a digest.
-const agentMayHaveStarted = `(a.dispatch_digest IS NOT NULL OR a.transcript<>''
- OR NOT EXISTS (SELECT 1 FROM agent_grants g WHERE g.agent=a.id)
- OR EXISTS (SELECT 1 FROM agent_conversations b WHERE b.session=a.session AND b.agent=a.id))`
+// Use the exact dispatch, not the current profile or the providers a workflow
+// might use. A registered agent waiting for a slot is already marked running.
+// Only a granted node with no dispatch, transcript or binding is known idle.
+const runningBindings = `SELECT c.binding FROM turns t LEFT JOIN session_conversations c ON c.session=t.session AND c.turn=t.id WHERE t.ended_at IS NULL
+ UNION ALL SELECT c.binding FROM agents a LEFT JOIN agent_conversations c ON c.session=a.session AND c.agent=a.id
+ WHERE a.state='running' AND (c.agent IS NOT NULL OR a.dispatch_digest IS NOT NULL OR a.transcript<>''
+ OR NOT EXISTS (SELECT 1 FROM agent_grants g WHERE g.agent=a.id))`
 
-// ProviderWork counts the open turns and agents a switch lets settle before
-// it ends the old account's requests and stops the old runtime.
-func (s *Store) ProviderWork(ctx context.Context, sessions []contract.SessionID) (n int, err error) {
-	data, err := json.Marshal(sessions)
+// matchWorkProvider distinguishes work bound to this provider from work whose
+// route is unknown. Both must settle before the provider can stop safely.
+func matchWorkProvider(raw []byte, provider contract.AccountProvider) (bound, unknown bool) {
+	// The wire fields distinguish a deliberately empty local activation
+	// from a missing, null or incomplete binding.
+	var binding struct {
+		ConversationBinding
+		Activation struct {
+			Provider   *contract.AccountProvider
+			Account    *contract.AccountID
+			Generation *int64
+		}
+	}
+	a := &binding.Activation
+	if json.Unmarshal(raw, &binding) != nil || a.Provider == nil || a.Account == nil || a.Generation == nil {
+		return false, true
+	}
+	// Legacy PiG can use any proxy provider, but never an isolated ACP
+	// runtime. Only trust the harness and model committed at dispatch.
+	if (provider == contract.ProviderVibe || provider == contract.ProviderAgy) && binding.Harness == contract.HarnessPig && binding.Model.ID != "" &&
+		(binding.Model.Provider == contract.ModelProviderAnthropic || binding.Model.Provider == contract.ModelProviderOpenAI) &&
+		*a.Provider == "" && *a.Account == "" && *a.Generation == 0 {
+		return false, false
+	}
+	return *a.Provider == provider, *a.Provider == "" || *a.Account == "" || *a.Generation <= 0
+}
+
+// ProviderWork counts open turns and started agents that may use provider.
+func (s *Store) ProviderWork(ctx context.Context, provider contract.AccountProvider) (int, error) {
+	rows, err := s.read.QueryContext(ctx, runningBindings)
 	if err != nil {
 		return 0, err
 	}
-	err = s.read.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM turns WHERE ended_at IS NULL AND session IN (SELECT value FROM json_each(?1)))
-	+ (SELECT COUNT(*) FROM agents a WHERE state=?2 AND `+agentMayHaveStarted+`)`, string(data), AgentRunning).Scan(&n)
-	return n, err
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return 0, err
+		}
+		if bound, unknown := matchWorkProvider(raw, provider); bound || unknown {
+			n++
+		}
+	}
+	return n, rows.Err()
 }
 
 // UnclosedSessions are the sessions not closed yet, with their room, name, profile and whether each is root: the sessions a

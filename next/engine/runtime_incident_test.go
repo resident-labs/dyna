@@ -138,7 +138,7 @@ func TestRuntimeLossWakesOwnerDM(t *testing.T) {
 						t.Fatal(held)
 					}
 					h.failStart = true
-					if _, problem := s.providerGate.runSwitch(ctx, before, attempt, nil, switchRecover); problem == nil {
+					if _, problem := s.providerGate.runSwitch(ctx, before, attempt, switchRecover); problem == nil {
 						t.Fatal("did not fail first replacement")
 					}
 					h.failStart = false

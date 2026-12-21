@@ -114,8 +114,7 @@ func checkRefreshWork(ctx context.Context, q sqlQuery, provider contract.Account
 	// prevent the destination from claiming its summary.
 	rows, err := q.QueryContext(ctx, `WITH handoffs AS (
  SELECT session,generation,target,summary IS NOT NULL AS answered FROM session_handoffs WHERE carrier='' AND (summary<>'' OR (summary IS NULL AND expires>?)))
- SELECT c.binding,0 AS answered FROM turns t LEFT JOIN session_conversations c ON c.session=t.session AND c.turn=t.id WHERE t.ended_at IS NULL
- UNION ALL SELECT c.binding,0 FROM agents a LEFT JOIN agent_conversations c ON c.session=a.session AND c.agent=a.id WHERE a.state='running' AND `+agentMayHaveStarted+`
+ SELECT binding,0 AS answered FROM (`+runningBindings+`)
  UNION ALL SELECT c.binding,h.answered FROM handoffs h LEFT JOIN session_conversations c ON c.session=h.session AND c.generation=h.generation
  UNION ALL SELECT target,answered FROM handoffs ORDER BY answered DESC`, now.UnixMilli())
 	if err != nil {
@@ -128,34 +127,11 @@ func checkRefreshWork(ctx context.Context, q sqlQuery, provider contract.Account
 		if err := rows.Scan(&raw, &answered); err != nil {
 			return err
 		}
-		// The wire fields distinguish a deliberately empty local activation
-		// from a missing, null or incomplete binding.
-		var binding struct {
-			ConversationBinding
-			Activation struct {
-				Provider   *contract.AccountProvider
-				Account    *contract.AccountID
-				Generation *int64
-			}
-		}
-		if json.Unmarshal(raw, &binding) != nil {
-			return ErrRefreshBusy
-		}
-		a := binding.Activation
-		if a.Provider == nil || a.Account == nil || a.Generation == nil {
-			return ErrRefreshBusy
-		}
-		// Legacy PiG can use any proxy provider, but never an isolated ACP
-		// runtime. Only trust the harness and model committed at dispatch.
-		if (provider == contract.ProviderVibe || provider == contract.ProviderAgy) && binding.Harness == contract.HarnessPig && binding.Model.ID != "" &&
-			(binding.Model.Provider == contract.ModelProviderAnthropic || binding.Model.Provider == contract.ModelProviderOpenAI) &&
-			*a.Provider == "" && *a.Account == "" && *a.Generation == 0 {
-			continue
-		}
-		if answered && *a.Provider == provider {
+		bound, unknown := matchWorkProvider(raw, provider)
+		if answered && bound {
 			return ErrRefreshHandoff
 		}
-		if *a.Provider == "" || *a.Account == "" || *a.Generation <= 0 || *a.Provider == provider {
+		if bound || unknown {
 			return ErrRefreshBusy
 		}
 	}

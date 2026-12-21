@@ -180,7 +180,7 @@ func (a *AccountActions) refreshOnce(ctx context.Context, req contract.AccountsR
 		return out, nil
 	}
 	// Once committed, finish even if the owner disconnects.
-	row, problem := a.runSwitch(context.WithoutCancel(ctx), before, attempt, nil, switchRefresh)
+	row, problem := a.runSwitch(context.WithoutCancel(ctx), before, attempt, switchRefresh)
 	if problem == nil {
 		out.Generation = row.Generation
 	}
