@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 
@@ -35,15 +34,15 @@ func (s *Supervisor) budget(ctx context.Context, p contract.AccountProvider, smo
 	// Leave at least a quarter of physical RAM to the engine and other services.
 	// Also refuse a boot that would take available RAM below ten percent.
 	remaining := total / 4 * 3
-	out, err := exec.CommandContext(ctx, "podman", "ps", "--all", "--filter", "label="+activationLabel, "--quiet", "--no-trunc").Output()
+	out, err := podmanOutput(ctx, "ps", "--all", "--filter", "label="+activationLabel, "--quiet", "--no-trunc")
 	if err != nil {
-		return 0, errBudget
+		return 0, errLookup
 	}
 	if ids := strings.Fields(string(out)); len(ids) != 0 {
 		args := []string{"container", "inspect", "--format", "{{.ID}} {{.HostConfig.Memory}}", "--"}
-		out, err := exec.CommandContext(ctx, "podman", append(args, ids...)...).Output()
+		out, err := podmanOutput(ctx, append(args, ids...)...)
 		if err != nil {
-			return 0, errBudget
+			return 0, errLookup
 		}
 		missing := make(map[string]bool, len(ids))
 		for _, id := range ids {

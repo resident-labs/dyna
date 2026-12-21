@@ -41,6 +41,9 @@ const podmanFixture = `#!/bin/sh
 set -eu
 cd "$FAKE_PODMAN"
 printf '%s\n' "$*" >>log
+if test -f busy; then
+ case "$(cat busy)" in "$1"|"$1 $2") rm busy; exit 125;; esac
+fi
 case "$1" in
  container)
   case "$2" in
@@ -112,7 +115,13 @@ case "$1" in
   sed -i 's/ true / false /' "$file";;
  rm)
   file=$(cat "$4")
-  if test ! -e stuck; then rm "$file" "$4" "$4.limit"; fi;;
+  if test -e replace-at-rm; then
+   sed -i "s/^[^ ]*/$(printf '%064d' 1)/" "$file"
+   exit 125
+  fi
+  if test ! -e stuck; then rm "$file" "$4" "$4.limit"; fi
+  if test -e busy-after-rm; then echo 'container exists' >busy; fi
+  test ! -e lost-rm-reply;;
  exec)
   if test "$2" = '-i'; then
    test -f "$3"
