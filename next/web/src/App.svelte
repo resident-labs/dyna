@@ -36,7 +36,7 @@
   import VirtualList from "./lib/ui/VirtualList.svelte";
   import Icon from "./lib/ui/Icon.svelte";
   import Avatar, { setSessionLabels } from "./lib/ui/Avatar.svelte";
-  import { setVisualSend } from "./lib/ui/InlineVisual.svelte";
+  import { setVisualActions } from "./lib/ui/InlineVisual.svelte";
   import { setMentionLinks, setPathLinks } from "./lib/ui/Markdown.svelte";
   import FilesTree from "./lib/ui/FilesTree.svelte";
   import FileBrowser, { type FileRequest } from "./lib/files/FileBrowser.svelte";
@@ -296,7 +296,10 @@
   }
   let home: Conversation = $derived(session ? { kind: "dm", session } : { kind: "feed" });
   // A visual replies in the conversation being read, regardless of who posted it.
-  setVisualSend(text => call("post", { room: store!.room, text, home: home.kind === "dm" ? home : undefined }));
+  setVisualActions({
+    send: text => call("post", { room: store!.room, text, home: home.kind === "dm" ? home : undefined }),
+    canShare: () => attention.can("admin"),
+  });
   // The sessions panel lists each child under its parent. Closed sessions leave it. As in v1, a session with
   // children folds its subtree, and its row counts the hidden sessions; folds last for this page view.
   // Siblings sort by the most urgent status in their subtree: what needs the owner, then working, then idle. Two or

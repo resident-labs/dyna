@@ -37,8 +37,15 @@
     if (event.source === parent && event.data?.visual === 'theme') apply(event.data.value);
   });
   // Pointer events in an out-of-process frame need not hover its parent.
-  root.addEventListener('pointerenter', () => notify('hover', true));
-  root.addEventListener('pointerleave', () => notify('hover', false));
+  // Chromium can leave a sandboxed frame hovered when the pointer moves to
+  // another process. Re-arm on the parent's leave signal as well as ours.
+  const enter = () => notify('hover', true);
+  const arm = () => addEventListener('pointermove', enter, {once: true});
+  arm();
+  addEventListener('message', event => {
+    if (event.source === parent && event.data?.visual === 'leave') arm();
+  });
+  root.addEventListener('pointerleave', () => { notify('hover', false); arm(); });
   addEventListener('keydown', event => {
     if (event.defaultPrevented || !(event.key === 'Escape' || ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k'))) return;
     event.preventDefault();

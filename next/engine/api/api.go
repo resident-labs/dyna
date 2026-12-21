@@ -494,6 +494,14 @@ func (a *API) handler(c Caller) http.Handler {
 		// A box's channel resumes from the engine's durable state on the box's next connection.
 		_ = streamBoxMessages(w, r, ch, nil, nil)
 	})
+	mux.HandleFunc("/v1/visual-share/{digest}", func(w http.ResponseWriter, r *http.Request) {
+		caller := requestCaller(r.Context(), c)
+		if !owner(caller) || !hasScope(caller, contract.ScopeAdmin) {
+			writeError(w, forbidden())
+			return
+		}
+		visualShare(w, r)
+	})
 	if user(c) && a.files != nil {
 		files := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c := requestCaller(r.Context(), c)

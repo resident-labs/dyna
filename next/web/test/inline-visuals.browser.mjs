@@ -117,5 +117,36 @@ try {
     assert.deepEqual(response.request().postDataJSON().home, home);
     assert.ok(response.ok());
   }
+  // Sharing publishes just the selected source. The same UI manages a link
+  // after reopening the dialog, including inside a fullscreen visual.
+  const links = new Map();
+  const uploads = [];
+  await desktop.route("**/v1/visual-share/**", async route => {
+    const req = route.request(), url = new URL(req.url());
+    if (req.method() === "PUT") {
+      uploads.push([url.searchParams.get("hours"), req.postData()]);
+      links.set(url.pathname, { url: "https://example.test/link", path: "/link", expires: Date.now() + 3600000 });
+    } else if (req.method() === "DELETE" && req.headers()["x-visual-link"] === "/link") links.delete(url.pathname);
+    await route.fulfill({ json: links.get(url.pathname) ?? {} });
+  });
+  for (const title of ["Budget", "budget.htm"]) {
+    const item = desktop.locator(`.visual:has(iframe[title="${title}"])`).first();
+    await item.hover();
+    await item.getByTitle("Expand").click();
+    await item.getByTitle("Share visual").click();
+    await item.getByText("1 hour", { exact: true }).click();
+    await item.getByText("Create link").click();
+    await item.getByText("Copy link").waitFor();
+    await desktop.keyboard.press("Escape");
+    await item.locator(".actions").getByTitle("Close", { exact: true }).click();
+    await desktop.mouse.move(10, 10);
+    await item.hover();
+    await item.getByTitle("Share visual").click();
+    await item.getByText("Revoke link").click();
+    await item.getByText("Link revoked.").waitFor();
+    await desktop.keyboard.press("Escape");
+  }
+  assert.deepEqual(uploads.map(([hours, text]) => [hours, text.trim()]), [["1", html], ["1", html]]);
+  assert.equal(links.size, 0);
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }

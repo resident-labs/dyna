@@ -1,0 +1,9 @@
+{
+  "name": "dyna-visuals",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-05-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "LINKS", "class_name": "Visual" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Visual"] }]
+}
