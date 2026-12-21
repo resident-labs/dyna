@@ -1,6 +1,7 @@
 package helps
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
@@ -8,7 +9,9 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-// NormalizeClaudeToolChoice downgrades forced tool use on Claude 5.5 to auto.
+var claude56Model = regexp.MustCompile(`^claude-(opus|sonnet)-5-6(?:\[[^\[\]]+\])?$`)
+
+// NormalizeClaudeToolChoice downgrades forced tool use on Claude Opus and Sonnet 5.5 and 5.6 to auto.
 // Use the routed upstream model, not the payload model, and run before thinking
 // preparation so forced-mode cleanup cannot discard thinking or signed history.
 // Delegated providers keep their own tool-choice contract. User payload rules
@@ -18,7 +21,7 @@ func NormalizeClaudeToolChoice(provider, model string, payload []byte) []byte {
 		return payload
 	}
 	model = strings.ToLower(thinking.ParseSuffix(strings.TrimSpace(model)).ModelName)
-	if !claude55Model.MatchString(model) {
+	if !claude55Model.MatchString(model) && !claude56Model.MatchString(model) {
 		return payload
 	}
 	switch gjson.GetBytes(payload, "tool_choice.type").String() {

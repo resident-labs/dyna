@@ -86,6 +86,7 @@ func TestApplyThinking_ClaudeDisabledFallsBackOnAdaptiveOnlyModels(t *testing.T)
 		wantThinking string
 		wantEffort   string
 	}{
+		{model: "claude-sonnet-5-6", wantThinking: "adaptive", wantEffort: "low"},
 		{model: "claude-opus-5-5", wantThinking: "adaptive", wantEffort: "low"},
 		{model: "claude-opus-5-5[1m]", wantThinking: "adaptive", wantEffort: "low"},
 		{model: "claude-opus-5-5-20261001", wantThinking: "adaptive", wantEffort: "low"},
