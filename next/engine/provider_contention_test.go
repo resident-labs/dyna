@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -36,7 +37,13 @@ func openAIContentionRig(t *testing.T, quota bool) *gateRig {
 		t.Fatal(p)
 	}
 	if quota {
-		proxy, err := model.NewProxy(t.TempDir(), t.TempDir(), "fixture")
+		// The subtest name and CI's TMPDIR can exceed the Unix socket path limit.
+		sockDir, err := os.MkdirTemp("/tmp", "dyna-proxy-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(sockDir) })
+		proxy, err := model.NewProxy(sockDir, t.TempDir(), "fixture")
 		if err != nil {
 			t.Fatal(err)
 		}
