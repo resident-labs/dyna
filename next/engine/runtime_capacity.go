@@ -11,28 +11,26 @@ import (
 	"github.com/resident-labs/dyna/engine/providerhost"
 )
 
-// runtimeLines admits each provider activation's unopened turns in arrival
-// order. Each manager checks disk space and, for ACP, worker slots. It
-// answers each request at once without queueing it. So the engine
-// keeps the line: every link opening a turn takes a ticket before its first
-// host call, and only the oldest asks for a slot. The others make no host call
-// that could take one, so a slot that frees goes to the oldest link instead of
-// whichever retries first. A live worker never waits: a resume behind the line
-// still reattaches to one, and an admitted turn's reconnect takes no ticket.
+// runtimeLines queues unopened turns by provider activation. The manager
+// answers each request without queueing it, so only the head asks for a slot.
+// Session turns and workflow agents alternate when both are waiting. A live
+// worker never waits: a resume behind the head can still reattach to one,
+// and an admitted turn's reconnect takes no ticket.
 type runtimeLines struct {
 	mu    sync.Mutex
 	lines map[int64]*runtimeLine // by activation generation
 }
 
 type runtimeLine struct {
-	tickets []*runtimeTicket // oldest first
-	// The oldest is a fresh start the provider refused only because a new
+	tickets []*runtimeTicket // chosen head, then all other tickets in arrival order
+	// The head is a fresh start the provider refused only because a new
 	// HOME doesn't fit. A resume needs no new room, so while this lasts the
 	// oldest resume may ask for a slot too. Any other refusal ends it.
 	noRoom bool
 }
 
 type runtimeTicket struct {
+	agent bool
 	fresh bool
 	wake  chan struct{} // its turn came
 }
@@ -44,7 +42,7 @@ func (t *runtimeTicket) notify() {
 	}
 }
 
-// firstResume is the oldest resume behind the oldest ticket.
+// firstResume is the oldest resume behind the head, regardless of class.
 func (l *runtimeLine) firstResume() *runtimeTicket {
 	for _, t := range l.tickets[1:] {
 		if !t.fresh {
@@ -77,7 +75,7 @@ type runtimeAdmission struct {
 // take queues an unopened attempt before its first host call, so a younger
 // link can't take a slot while this one asks for it, even during a long
 // scratch scan. It returns how this attempt may ask.
-func (l *runtimeLines) take(a *runtimeAdmission, activation int64, fresh bool) runtimeStart {
+func (l *runtimeLines) take(a *runtimeAdmission, activation int64, agentKey string, fresh bool) runtimeStart {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if a.ticket == nil {
@@ -87,7 +85,7 @@ func (l *runtimeLines) take(a *runtimeAdmission, activation int64, fresh bool) r
 		if l.lines[activation] == nil {
 			l.lines[activation] = &runtimeLine{}
 		}
-		a.lines, a.activation, a.ticket = l, activation, &runtimeTicket{wake: make(chan struct{}, 1)}
+		a.lines, a.activation, a.ticket = l, activation, &runtimeTicket{agent: agentKey != "", wake: make(chan struct{}, 1)}
 		l.lines[activation].tickets = append(l.lines[activation].tickets, a.ticket)
 	}
 	line := l.lines[a.activation]
@@ -112,7 +110,7 @@ func (l *runtimeLines) take(a *runtimeAdmission, activation int64, fresh bool) r
 }
 
 // answered records the provider's answer to this link's slot request. Only a
-// refused fresh start of the oldest can show that slots aren't what's missing.
+// refused fresh start at the head can show that slots aren't what's missing.
 func (a *runtimeAdmission) answered(err error, took time.Duration) {
 	if a.ticket == nil || !errors.Is(err, providerhost.ErrCapacity) {
 		return
@@ -138,14 +136,24 @@ func (a *runtimeAdmission) leave() {
 	a.lines.mu.Lock()
 	defer a.lines.mu.Unlock()
 	line := a.lines.lines[a.activation]
-	oldest := line.tickets[0] == a.ticket
-	line.tickets = slices.DeleteFunc(line.tickets, func(t *runtimeTicket) bool { return t == a.ticket })
+	ticket := a.ticket
 	a.ticket = nil
+	index := slices.Index(line.tickets, ticket)
+	line.tickets = slices.Delete(line.tickets, index, index+1)
 	switch {
 	case len(line.tickets) == 0:
 		delete(a.lines.lines, a.activation)
-	case oldest:
+	case index == 0:
 		line.noRoom = false
+		// Promote the oldest waiter of the other class, if any. Leave the
+		// rest in arrival order so the disk exception still selects the oldest resume.
+		for i, next := range line.tickets {
+			if next.agent != ticket.agent {
+				copy(line.tickets[1:], line.tickets[:i])
+				line.tickets[0] = next
+				break
+			}
+		}
 		line.tickets[0].notify()
 	case line.noRoom:
 		if next := line.firstResume(); next != nil {
@@ -166,9 +174,9 @@ func (a *runtimeAdmission) wait(ctx context.Context) bool {
 		due = time.After(a.delay - rand.N(a.delay/4))
 	} else {
 		a.lines.mu.Lock()
-		oldest := a.lines.lines[a.activation].tickets[0] == a.ticket
+		head := a.lines.lines[a.activation].tickets[0] == a.ticket
 		a.lines.mu.Unlock()
-		if turn = a.ticket.wake; oldest {
+		if turn = a.ticket.wake; head {
 			due = time.After(max(a.delay, time.Second))
 		}
 	}

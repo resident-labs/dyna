@@ -73,7 +73,7 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		unopened := claim.Fresh || claim.Pending != ""
 		start := startSlot
 		if agentKey == "" && unopened || agentKey != "" && !admission.reconnect {
-			start = s.admissions.take(admission, binding.Activation.Generation, claim.Fresh)
+			start = s.admissions.take(admission, binding.Activation.Generation, agentKey, claim.Fresh)
 		}
 		switch start {
 		case startLive:

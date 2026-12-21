@@ -37,6 +37,63 @@ func TestRuntimeCapacityRetry(t *testing.T) {
 	})
 }
 
+// A full manager leaves one session retrying. More sessions, then a batch
+// of agents arrive during the wait. A storage refusal keeps that session at
+// the head while parked workers of either class get through in arrival order.
+func TestRuntimeAdmissionLateArrivals(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		disk  bool
+		order []int
+	}{
+		{name: "alternate", order: []int{2, 0, 3, 1, 5, 4}},
+		{name: "disk", disk: true, order: []int{0, 1, 2, 3, 4, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var lines runtimeLines
+				var head runtimeAdmission
+				if lines.take(&head, 1, "", true) != startSlot {
+					t.Fatal("first session did not get the head")
+				}
+				head.answered(providerhost.ErrCapacity, 0)
+				keys := [...]string{"", "", "a", "b", "", "c"}
+				var queued [len(keys)]runtimeAdmission
+				join := func(i int) {
+					t.Helper()
+					if lines.take(&queued[i], 1, keys[i], false) != startLive {
+						t.Fatalf("resume %d jumped the queue", i)
+					}
+				}
+				for i := range 4 {
+					join(i)
+				}
+				if !head.wait(t.Context()) || lines.take(&head, 1, "", true) != startSlot {
+					t.Fatal("new arrivals displaced the head")
+				}
+				if tc.disk {
+					head.answered(providerhost.ErrNoRoom, 0)
+				} else {
+					head.leave()
+				}
+				// More arrivals must not displace the chosen waiter, even when
+				// it is a resume bypassing a disk-blocked head.
+				join(4)
+				join(5)
+				ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+				defer cancel()
+				for _, i := range tc.order {
+					if !queued[i].wait(ctx) || lines.take(&queued[i], 1, keys[i], false) != startSlot {
+						t.Fatalf("resume %d did not get the next slot immediately", i)
+					}
+					queued[i].leave()
+				}
+				head.leave()
+			})
+		})
+	}
+}
+
 // Refuse admissions while full, before the first byte can be
 // exchanged. Record every host command, including unsuccessful ones.
 type capacityRuntime struct {
