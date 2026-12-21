@@ -596,7 +596,7 @@ func TestConcurrentProviderBudgetIncludesIdleContainers(t *testing.T) {
 	if denied != 1 || strings.Count(commands, "run --detach") != 5 {
 		t.Fatalf("concurrent provider budget: denied %d", denied)
 	}
-	for _, flag := range []string{"--cpus=2", "--memory=2g", "--memory-swap=2g", "--pids-limit=512", "size=512m"} {
+	for _, flag := range []string{"--cpus=2", "--memory=2g", "--memory-swap=2g", "--pids-limit=1024", "size=512m"} {
 		if strings.Count(commands, flag) != 5 {
 			t.Errorf("missing %s", flag)
 		}

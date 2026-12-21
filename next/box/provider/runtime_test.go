@@ -105,7 +105,8 @@ func testReconnect(t *testing.T, adapter string) {
 	socket := filepath.Join(t.TempDir(), "control")
 	done := make(chan error, 1)
 	storage := testScratch(t)
-	go func() { done <- supervise(ctx, socket, binary, adapter, storage, "") }()
+	cgroup := testCgroup(t)
+	go func() { done <- supervise(ctx, socket, binary, adapter, cgroup, storage, "") }()
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	calls := make(chan string, 10)
@@ -192,7 +193,7 @@ func TestControlRejectsUnrecognizedRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	socket := filepath.Join(t.TempDir(), "control")
-	go supervise(ctx, socket, "/missing", "pig", testScratch(t), "")
+	go supervise(ctx, socket, "/missing", "pig", testCgroup(t), testScratch(t), "")
 	boot := probe(t, ctx, socket)
 	for _, req := range []request{{"attach", "..", boot}, {"unknown", strings.Repeat("a", 64), boot}, {"attach", strings.Repeat("c", 64), boot}} {
 		c, err := net.Dial("unix", socket)
@@ -244,7 +245,8 @@ func TestRetireConfirmsAfterWorkerCrash(t *testing.T) {
 	socket := filepath.Join(dir, "s")
 	done := make(chan error, 1)
 	storage := testScratch(t)
-	go func() { done <- supervise(ctx, socket, launcher, "pig", storage, "") }()
+	cgroup := testCgroup(t)
+	go func() { done <- supervise(ctx, socket, launcher, "pig", cgroup, storage, "") }()
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	key := strings.Repeat("d", 64)
@@ -329,7 +331,7 @@ echo "cli died mid-turn" >&2
 			if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
-			m := manager{ctx: ctx, scratch: testScratch(t), binary: binary, adapter: "agy", slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
+			m := manager{cgroup: testCgroup(t), ctx: ctx, scratch: testScratch(t), binary: binary, adapter: "agy", slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
 			key := strings.Repeat("e", 64)
 			firstLink := m.attach(key, false, false)
 			w1 := m.workers[key]
@@ -391,7 +393,8 @@ func TestWorkerCapacityByAdapter(t *testing.T) {
 			socket := filepath.Join(t.TempDir(), "control")
 			storage := testScratch(t)
 			done := make(chan error, 1)
-			go func() { done <- supervise(ctx, socket, binary, adapter, storage, "") }()
+			cgroup := testCgroup(t)
+			go func() { done <- supervise(ctx, socket, binary, adapter, cgroup, storage, "") }()
 			defer func() { cancel(); <-done }()
 			boot := probe(t, ctx, socket)
 			ask := func(op string, i int) string {

@@ -62,7 +62,7 @@ exit 78
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
-	m := manager{ctx: t.Context(), binary: binary, scratch: storage, workers: workers, slots: make(chan struct{}, len(homes))}
+	m := manager{cgroup: testCgroup(t), ctx: t.Context(), binary: binary, scratch: storage, workers: workers, slots: make(chan struct{}, len(homes))}
 	now := time.Now().Add(48 * time.Hour)
 	m.expire(now)
 	if len(m.slots) != 0 || m.attach(WorkerKey("session", "session-gen"), true, true) != AtCapacity {

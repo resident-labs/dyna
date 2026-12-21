@@ -51,7 +51,8 @@ func Run(ctx context.Context, adapter string, budget Budget, restore string) err
 	if budget != want {
 		return errors.New("invalid provider budget")
 	}
-	if err := checkLimits("/sys/fs/cgroup", budget); err != nil {
+	const cgroup = "/sys/fs/cgroup"
+	if err := checkLimits(cgroup, budget); err != nil {
 		return err
 	}
 	switch adapter {
@@ -78,7 +79,7 @@ func Run(ctx context.Context, adapter string, budget Budget, restore string) err
 	if err := checkScratch(); err != nil {
 		return err
 	}
-	return supervise(ctx, control, binary, adapter, budget.scratch(), restore)
+	return supervise(ctx, control, binary, adapter, cgroup, budget.scratch(), restore)
 }
 
 func checkAgy(binary, token string) error {
@@ -116,6 +117,7 @@ type manager struct {
 	binary   string
 	adapter  string
 	proxy    string
+	cgroup   string
 	scratch  scratch
 	slots    chan struct{}
 	mu       sync.Mutex
@@ -138,7 +140,7 @@ type worker struct {
 // The manager owns conversation lifetimes. Disconnecting a link does not tear
 // down the worker or any operation it has already sent. A dead generation stays
 // retired for the rest of this activation; it must never silently start over.
-func supervise(ctx context.Context, socket, binary, adapter string, storage scratch, restore string) (result error) {
+func supervise(ctx context.Context, socket, binary, adapter, cgroup string, storage scratch, restore string) (result error) {
 	workers, err := storage.restore(restore)
 	if err != nil {
 		return err
@@ -152,7 +154,7 @@ func supervise(ctx context.Context, socket, binary, adapter string, storage scra
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	boot := rand.Text()
-	m := manager{ctx: ctx, binary: binary, adapter: adapter, scratch: storage, workers: workers}
+	m := manager{ctx: ctx, binary: binary, adapter: adapter, cgroup: cgroup, scratch: storage, workers: workers}
 	// Allow 256 MiB per native CLI. PiG runs in-process without a slot cap.
 	switch adapter {
 	case "agy":
@@ -280,7 +282,7 @@ func (m *manager) attach(key string, strict, live bool) string {
 	} else {
 		// Don't hold a worker slot or block resumes and retirements while
 		// walking a full disk tree. They may be what frees the space.
-		if m.scanning || m.slots != nil && len(m.slots) == cap(m.slots) {
+		if m.scanning || m.atCapacity() {
 			return AtCapacity
 		}
 		m.scanning = true
@@ -296,12 +298,12 @@ func (m *manager) attach(key string, strict, live bool) string {
 			return NoRoom
 		}
 	}
-	if m.slots != nil && len(m.slots) == cap(m.slots) {
+	if m.atCapacity() {
 		return AtCapacity
 	}
 	w, err := m.startWorker(key, home)
 	if err != nil {
-		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || errors.Is(err, syscall.EAGAIN) {
 			return AtCapacity
 		}
 		return ""

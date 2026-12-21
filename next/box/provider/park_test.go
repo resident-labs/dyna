@@ -106,7 +106,7 @@ exit 78
 	if err := os.WriteFile(binary, []byte(fixture), 0700); err != nil {
 		t.Fatal(err)
 	}
-	m := manager{ctx: ctx, scratch: testScratch(t), binary: binary, slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
+	m := manager{cgroup: testCgroup(t), ctx: ctx, scratch: testScratch(t), binary: binary, slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
 	if m.attach("late", true, false) != ConversationLost || m.attach("late", false, false) != ConversationLost {
 		t.Fatal("strict reconnect allowed an unproven worker")
 	}
@@ -182,7 +182,11 @@ func TestIgnoredRootlessLimitsPreventReadiness(t *testing.T) {
 	}
 	write("memory.max", "2147483648\n")
 	write("cpu.max", "200000 100000\n")
-	write("pids.max", "512\n")
+	write("pids.max", "1025\n")
+	if err := checkLimits(dir, PiG); err == nil {
+		t.Fatal("excess PiG task limit accepted")
+	}
+	write("pids.max", "1024\n")
 	if err := checkLimits(dir, PiG); err != nil {
 		t.Fatalf("PiG provider capacity: %v", err)
 	}
@@ -222,7 +226,7 @@ exit `
 			if err := os.WriteFile(binary, []byte(fixture+tc.exit+"\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			m := manager{ctx: ctx, scratch: testScratch(t), binary: binary, slots: make(chan struct{}, 1), workers: make(map[string]*worker)}
+			m := manager{cgroup: testCgroup(t), ctx: ctx, scratch: testScratch(t), binary: binary, slots: make(chan struct{}, 1), workers: make(map[string]*worker)}
 			m.attach("key", false, false)
 			w := m.workers["key"]
 			if w == nil {
