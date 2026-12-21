@@ -534,19 +534,22 @@ func (s *Store) wakeWaitingSessions(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-// ProviderWork counts the work a switch lets settle, within a bound, before it ends the old account's requests and stops the
-// old runtime: the open turns of sessions, and running agents. A granted workflow node
-// without a dispatch or binding is still queued, possibly waiting on this very drain.
-// Keep counting old agents with no grant and local bindings with no digest.
+// Registration marks an agent running even while it waits for a slot. Only
+// a granted node with no dispatch, transcript or binding is known not to
+// have started. Count legacy agents and local bindings without a digest.
+const agentMayHaveStarted = `(a.dispatch_digest IS NOT NULL OR a.transcript<>''
+ OR NOT EXISTS (SELECT 1 FROM agent_grants g WHERE g.agent=a.id)
+ OR EXISTS (SELECT 1 FROM agent_conversations b WHERE b.session=a.session AND b.agent=a.id))`
+
+// ProviderWork counts the open turns and agents a switch lets settle before
+// it ends the old account's requests and stops the old runtime.
 func (s *Store) ProviderWork(ctx context.Context, sessions []contract.SessionID) (n int, err error) {
 	data, err := json.Marshal(sessions)
 	if err != nil {
 		return 0, err
 	}
 	err = s.read.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM turns WHERE ended_at IS NULL AND session IN (SELECT value FROM json_each(?1)))
-	+ (SELECT COUNT(*) FROM agents a WHERE state=?2 AND (a.dispatch_digest IS NOT NULL OR a.transcript<>''
-	OR NOT EXISTS (SELECT 1 FROM agent_grants g WHERE g.agent=a.id)
-	OR EXISTS (SELECT 1 FROM agent_conversations c WHERE c.session=a.session AND c.agent=a.id)))`, string(data), AgentRunning).Scan(&n)
+	+ (SELECT COUNT(*) FROM agents a WHERE state=?2 AND `+agentMayHaveStarted+`)`, string(data), AgentRunning).Scan(&n)
 	return n, err
 }
 

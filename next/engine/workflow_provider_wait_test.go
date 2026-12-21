@@ -29,9 +29,22 @@ func TestWorkflowNamedAgentWaitsThroughRefresh(t *testing.T) {
 		if n, err := r.st.ProviderWork(r.ctx, nil); err != nil || n != 1 {
 			t.Fatal(n, err)
 		}
+		target := private.AccountBinding{Account: contract.Account{ID: old.Account, Provider: old.Provider}}
+		if _, _, err := r.st.BeginProviderRefresh(r.ctx, target, 0, &store.RefreshPlan{}, r.now()); err != store.ErrRefreshBusy {
+			t.Fatalf("refresh after dispatch: %v", err)
+		}
 		r.joinAgentCompute(r.ctx, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnCompleted}, "ws")
 		r.nodeEnd(turn.Run, turn.Node, contract.Workflow2NodeDone, `"ok"`)
-		target := private.AccountBinding{Account: contract.Account{ID: old.Account, Provider: old.Provider}}
+		// The next node is registered and has a grant, but it has not dispatched.
+		req.Turn.Node = "again"
+		req.Turn.ID = r.nodeStart(turn.Run, req.Turn.Node, contract.Workflow2Agent, func(n *contract.Workflow2NodeStartRequest) {
+			n.Name, n.Profile = turn.Name, turn.Profile.Name
+			n.Grant = &contract.Workflow2AgentGrant{Cwd: turn.Dir, ReadOnly: true}
+		}).Agent
+		snapshot, err := r.st.ProviderActivations(r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var plan store.RefreshPlan
 		if _, _, err := r.st.BeginProviderRefresh(r.ctx, target, 0, &plan, r.now()); err != nil || len(plan.Workers) != 1 {
 			t.Fatal(plan, err)
@@ -41,11 +54,12 @@ func TestWorkflowNamedAgentWaitsThroughRefresh(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Turn.Node = "again"
-		req.Turn.ID = r.nodeStart(turn.Run, req.Turn.Node, contract.Workflow2Agent, func(n *contract.Workflow2NodeStartRequest) {
-			n.Name, n.Profile = turn.Name, turn.Profile.Name
-			n.Grant = &contract.Workflow2AgentGrant{Cwd: turn.Dir, ReadOnly: true}
-		}).Agent
+		// A dispatch that took the old admission before the refresh cannot
+		// commit it once the replacement is in progress.
+		stale := store.Admission{Activation: old, Revision: snapshot.Revision, Model: first.Model, Profile: turn.Profile.Name}
+		if _, err := r.st.DispatchAgent(r.ctx, r.child, req, "stale", stale, first.Harness, first.CompactTokens, r.now()); err != store.ErrAdmissionStale {
+			t.Fatalf("dispatch raced past the refresh: %v", err)
+		}
 		done := make(chan struct{})
 		var resumed store.Conversation
 		go func() {
@@ -180,4 +194,21 @@ func TestWorkflowRunWaitsForDrainingProvider(t *testing.T) {
 			t.Fatal(got)
 		}
 	})
+}
+
+func TestRefreshBlocksUnboundAgentsWithEvidenceOfDispatch(t *testing.T) {
+	for name, mutation := range map[string]string{
+		"legacy":     "DELETE FROM agent_grants WHERE agent=?",
+		"digest":     "UPDATE agents SET dispatch_digest=zeroblob(32) WHERE id=?",
+		"transcript": "UPDATE agents SET transcript='worker.jsonl' WHERE id=?",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, old, turn := agyAgentRig(t)
+			r.exec(mutation, turn.ID)
+			target := private.AccountBinding{Account: contract.Account{ID: old.Account, Provider: old.Provider}}
+			if _, _, err := r.st.BeginProviderRefresh(r.ctx, target, 0, &store.RefreshPlan{}, r.now()); err != store.ErrRefreshBusy {
+				t.Fatalf("refresh with unknown binding: %v", err)
+			}
+		})
+	}
 }
