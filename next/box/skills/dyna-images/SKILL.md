@@ -9,7 +9,9 @@ Boxes run as `node` (uid 1000) with no root or `sudo`, so `apt-get install` and 
 
 ## One-off tool for this task
 
-Install under `$HOME` (`/box/home`) via a release tarball or extracted `.deb`s under `~/pkgs`. Files under `/box` survive `dyna session refresh` and image updates, but are lost on `dyna session restart` and stay private to your box. When the room will reuse the tool, update the room image.
+The box can reach the public internet. For Python packages, use a virtual environment because Debian manages the system Python. Run `python3 -m venv /tmp/venv`, then `/tmp/venv/bin/pip install PACKAGE` and use `/tmp/venv/bin/python` to run your code.
+
+Install other tools under `$HOME` (`/box/home`) via a release tarball or extracted `.deb`s under `~/pkgs`. Files under `/box` survive `dyna session refresh` and image updates, but are lost on `dyna session restart` and stay private to your box. When the room will reuse the tool, update the room image.
 
 ## Room box image
 
@@ -24,7 +26,7 @@ Ask your parent first because the whole room gets the change (root decides itsel
    RUN apt-get update && apt-get install -y --no-install-recommends postgresql-client && rm -rf /var/lib/apt/lists/*
    USER node
    ```
-   - Base already includes git, Node, Python 3, `build-essential`, `sccache`, `rg`, `fd`, `jq`, `sqlite3`, `shellcheck`, `rsync`, `wget`, `zip`, `zstd`, `tree`, `lsof`, `dig` and `nc`.
+   - Base already includes git, Node, Python 3 with pip and venv, `build-essential`, `sccache`, `rg`, `fd`, `jq`, `sqlite3`, `shellcheck`, `rsync`, `wget`, `zip`, `zstd`, `tree`, `lsof`, `dig` and `nc`.
    - Install outside `/box` because the box volume mounts over `/box`. For Rust, run `rustup-init -y --no-modify-path` with `CARGO_HOME=/usr/local/cargo`, set `ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH`, and `chown -R node:node` both (boxes bind `CARGO_HOME` to the host cache).
    - Limits: name uses `[a-z0-9_.-]`, symlinks are dropped, folder packs to <=3 MiB, room caps at 16 images / 128 MiB. Optional folder files: `box-needs` (`nested-containers` or `kvm` — placement does not filter for these devices, so restrict room hosts first via `dyna-admin`) and `size` (default box size).
 3. **Save, test and roll out**: `dyna image save NAME ./dir`. Push your branch first, then test on a small child or `dyna session refresh SESSION` (first build per host takes minutes, and a broken image fails box start and requires parent `dyna session restart`, which discards the volume). Root rolls out to the room with `dyna session refresh --room ROOM`. Undo by re-saving the old folder and refreshing.

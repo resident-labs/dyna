@@ -3,7 +3,7 @@ FROM node:22.23.4-bookworm-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e20
 # Bookworm Mesa 22.3.6 maps GPUI windows but never draws their contents with lavapipe;
 # 25.0.7 is verified with the same binary on Xvnc. GLX remains on Mesa from stable.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash build-essential ca-certificates chromium coreutils curl findutils fonts-liberation fonts-noto-color-emoji git grep jwm openssh-client procps python3 sed \
+    bash build-essential ca-certificates chromium coreutils curl findutils fonts-liberation fonts-noto-color-emoji git grep jwm openssh-client procps python3 python3-pip python3-venv sed \
     tigervnc-standalone-server tini unzip xdotool x11-utils \
     bc dnsutils file iproute2 iputils-ping jq less lsof netcat-openbsd psmisc ripgrep rsync shellcheck sqlite3 time tree wget xz-utils zip zstd \
     libvulkan1 vulkan-tools mesa-utils libxkbcommon-x11-0 \
@@ -69,5 +69,7 @@ RUN mkdir -p /box/home /box/pi /box/work && chown node:node /box /box/home /box/
 ENV HOME=/box/home PI_CODING_AGENT_DIR=/box/pi PATH=/opt/dyna/bin/current:${PATH}:/box/cache/cargo/bin \
     RUSTC_WRAPPER=sccache SCCACHE_WEBDAV_ENDPOINT=http://127.0.0.1:7781/build-cache SCCACHE_SKIP_CACHE_CHECK=1
 USER node
+RUN pip --version && dir=$(mktemp -d) && python3 -m venv "$dir" \
+    && "$dir/bin/pip" --version && rm -r "$dir"
 WORKDIR /box/home
 ENTRYPOINT ["/usr/bin/tini", "--"]
