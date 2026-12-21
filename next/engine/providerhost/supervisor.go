@@ -341,13 +341,28 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		}
 		return smoke.loss("launch-stopped")
 	}
+	// Retry only the missing sample. Keep the first proof across the probe
+	// and every later check so a changed process can never become the baseline.
+	capture := func(stage string) (sample podman.ProviderProof, err error) {
+		err = retryPodman(ctx, a, stage, func(check context.Context) error {
+			sample, err = podman.CaptureProvider(check, expected)
+			if errors.Is(err, podman.ErrProviderQuery) {
+				return errLookup
+			}
+			if err != nil {
+				return smoke.loss(stage + ": " + err.Error())
+			}
+			return nil
+		})
+		return sample, err
+	}
 	var proof podman.ProviderProof
 	// Check both CLI runtimes at launch. Reattach by immutable ID and boot.
 	verify := smoke == proofSmoke || fresh && (a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe)
 	if verify {
-		proof, err = podman.CaptureProvider(ctx, expected)
+		proof, err = capture("before-probe")
 		if err != nil {
-			return smoke.loss("before-probe: " + err.Error())
+			return err
 		}
 	}
 	var boot []byte
@@ -379,9 +394,9 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		return nil
 	}
 	if verify {
-		after, err := podman.CaptureProvider(ctx, expected)
+		after, err := capture("after-probe")
 		if err != nil {
-			return smoke.loss("after-probe: " + err.Error())
+			return err
 		}
 		if after != proof {
 			return smoke.loss("observation-changed")

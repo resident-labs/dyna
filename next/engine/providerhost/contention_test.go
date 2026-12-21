@@ -184,3 +184,32 @@ func TestSwitchFencesUnprovedLaunch(t *testing.T) {
 		})
 	}
 }
+
+func TestSwitchProofRetriesOnlyMissingSample(t *testing.T) {
+	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"agy": proofFixture, "vibe": vibeFixture} {
+		for _, fault := range []string{"", "changed-process", "changed-capture"} {
+			t.Run(adapter+"/"+fault, func(t *testing.T) {
+				s, a := setup(t)
+				for _, flag := range []string{"busy-capture", "busy-after-probe", fault} {
+					if flag != "" {
+						if err := os.WriteFile(filepath.Join(s.Layout.Data, flag), nil, 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				err := s.Start(t.Context(), a)
+				if fault == "" && err != nil || fault != "" && !errors.Is(err, ErrRuntimeLost) {
+					t.Fatalf("proof: %v", err)
+				}
+				log := logCalls(t)
+				before, after, ok := strings.Cut(log, "provider-link probe\n")
+				if !ok || strings.Count(log, "run --detach") != 1 || !strings.Contains(before, "capture\ncapture\n") || after != "capture\ncapture\n" {
+					t.Fatal(log)
+				}
+				if id, _, err := s.receipt(a); err != nil || (id != "") != (fault == "") {
+					t.Fatalf("unexpected receipt: %s, %v", id, err)
+				}
+			})
+		}
+	}
+}
