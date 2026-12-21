@@ -458,8 +458,8 @@ func (h *agentSlotHost) Serve(ctx context.Context, a private.Activation, id cont
 	return h.fixtureRuntime.Serve(ctx, a, id, g, handler)
 }
 
-// Workflow agents wait in the same line: a later agent asks nothing while an
-// earlier one waits, and starts after it.
+// A session arriving behind two workflow agents gets the second slot. Only
+// the first agent calls the host while all three wait.
 func TestRuntimeAdmissionOrdersWorkflowAgents(t *testing.T) {
 	r, run := capacityRig(t, "")
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -473,29 +473,58 @@ func TestRuntimeAdmissionOrdersWorkflowAgents(t *testing.T) {
 		defer host.mu.Unlock()
 		return slices.Clone(host.asked)
 	}
-	var ids []contract.AgentID
-	for _, key := range []string{"older", "younger"} {
+	for i, key := range []string{"older", "younger"} {
 		node := r.nodeStart(run, key, contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
 			req.Profile, req.Name = "other", key
 			req.Grant = &contract.Workflow2AgentGrant{Cwd: "/tmp/test", ReadOnly: true}
 		})
 		turn := contract.AgentTurn{ID: node.Agent, Run: run, Node: key, Name: key, Persist: true, Prompt: key, Post: true, Tools: contract.AgentReadOnlyTools, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "other"}}
-		ids = append(ids, turn.ID)
 		go r.s.AgentDispatch(ctx, r.owner, contract.AgentDispatchRequest{Workspace: "compute", Turn: turn})
-		waitFor(t, func() bool { return len(asked()) > 0 })
+		waitFor(t, func() bool {
+			r.s.admissions.mu.Lock()
+			defer r.s.admissions.mu.Unlock()
+			for _, line := range r.s.admissions.lines {
+				if len(line.tickets) == i+1 {
+					return true
+				}
+			}
+			return false
+		})
 	}
-	waitFor(t, func() bool { return len(asked()) >= 3 })
+	sid := startOn(t, r.s, r.room, "interactive", "other", "host")
+	readySession(t, r.s, sid)
+	caller := boxCaller(sid)
+	if _, p := r.s.BoxHello(ctx, caller, contract.BoxHelloRequest{ComputeOnly: true, Workspace: "compute", Conversations: true}); p != nil {
+		t.Fatal(p)
+	}
+	compute, p := testChannel(t, r.s, ctx, caller)
+	if p != nil {
+		t.Fatal(p)
+	}
+	newComputeBox(t, r.s, sid, "compute").serve(ctx, compute)
+	wakeSession(t, r.s, ctx, r.room, sid)
+	waitFor(t, func() bool {
+		activity, _, _ := r.s.live.Activity(sid)
+		return activity.Kind == contract.ActivityModelWait && len(asked()) >= 2
+	})
 	if calls := asked(); slices.ContainsFunc(calls, func(g string) bool { return g != calls[0] }) {
 		t.Fatalf("a later agent asked for a slot out of turn: %v", calls)
 	}
-	for _, id := range ids {
+	for _, want := range []string{"older", "interactive", "younger"} {
 		host.mu.Lock()
 		host.free++
 		host.mu.Unlock()
 		select {
 		case m := <-host.messages:
-			if got := m.Body.(contract.AgentTurn); got.ID != id {
-				t.Fatalf("agent %s started before %s", got.ID, id)
+			var got string
+			switch turn := m.Body.(type) {
+			case contract.AgentTurn:
+				got = turn.Node
+			case contract.TurnStart:
+				got = "interactive"
+			}
+			if got != want {
+				t.Fatalf("%s started before %s", got, want)
 			}
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
