@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
-	"github.com/resident-labs/dyna/contract"
-	"github.com/spf13/cobra"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/spf13/cobra"
 )
 
 func (f *fakeClient) AccountsList(context.Context, contract.AccountsListRequest) (contract.AccountsListResponse, error) {
@@ -142,6 +144,55 @@ func TestAccountRefreshRejectsIncompleteConfirmation(t *testing.T) {
 	for _, args := range [][]string{{"a", "--confirm"}, {"a", "7"}, {"a", "0", "--confirm"}, {"a", "7", "--confirm", "--when-idle"}} {
 		cmd := accountCommand(func() client { t.Fatal("no request expected"); return nil })
 		cmd.SetArgs(append([]string{"refresh"}, args...))
+		if err := cmd.Execute(); err == nil {
+			t.Fatal(args)
+		}
+	}
+}
+
+func TestAccountRefreshBusyPreviewAndWait(t *testing.T) {
+	socket := newClient("unused")
+	if socket.http.Timeout != 0 {
+		t.Fatal("owner client imposes its own deadline")
+	}
+	socket.http.Transport = guidanceTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/v1/accounts.refresh" {
+			t.Fatal(r.URL.Path)
+		}
+		if _, ok := r.Context().Deadline(); ok {
+			t.Fatal("CLI shortened the quiet window")
+		}
+		var req contract.AccountsRefreshRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"account":"a","generation":7,"busy":true}`
+		if req.Confirm {
+			if req.Account != "a" || req.Generation != 7 || req.Wait != "1h" || req.Recreate {
+				t.Fatal(req)
+			}
+			body = `{"account":"a","generation":9,"unavailable":5}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"refresh", "a"}, "availability was not checked.\nExpired conversations start fresh. To wait for idle and refresh: dyna account refresh a 7 --confirm --wait 5m"},
+		{[]string{"refresh", "a", "7", "--confirm", "--wait", "60m"}, "Conversations already unavailable before refresh: 5\na: refreshed runtime, generation 9"},
+	} {
+		cmd := accountCommand(func() client { return socket })
+		var out strings.Builder
+		cmd.SetOut(&out)
+		cmd.SetArgs(tc.args)
+		if err := cmd.Execute(); err != nil || !strings.Contains(out.String(), tc.want) || strings.Contains(out.String(), "unavailable before refresh: 0") {
+			t.Fatal(out.String(), err)
+		}
+	}
+	for _, args := range [][]string{{"refresh", "a", "--wait", "1m"}, {"refresh", "a", "7", "--confirm", "--wait", "0"}, {"recreate", "a", "7", "--confirm", "--wait", "1m"}} {
+		cmd := accountCommand(func() client { t.Fatal("unexpected request"); return nil })
+		cmd.SetArgs(args)
 		if err := cmd.Execute(); err == nil {
 			t.Fatal(args)
 		}

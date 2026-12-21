@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
@@ -23,6 +25,10 @@ func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Pr
 	if req.Account == "" || req.Confirm && req.Generation <= 0 || !req.Confirm && req.Generation != 0 {
 		return out, invalid("preview with the account ID alone; confirmation requires its published generation")
 	}
+	wait, err := req.Wait.Parse()
+	if req.Wait != "" && (err != nil || wait <= 0 || wait > time.Hour || !req.Confirm || req.Recreate) {
+		return out, invalid("--wait requires a confirmed refresh and a positive duration of at most 60m")
+	}
 	engine := a.service.runtime.ctx
 	if engine == nil || engine.Err() != nil || a.runtimes == nil {
 		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "runtime maintenance is unavailable or the engine is stopping"}
@@ -30,7 +36,87 @@ func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Pr
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(engine, cancel)()
+	if wait == 0 {
+		return a.refreshOnce(ctx, req)
+	}
+	ctx, stop := context.WithTimeout(ctx, wait)
+	defer stop()
+	out, problem := a.refreshWhenIdle(ctx, req)
+	// A committed replacement has its own recovery path, independent of
+	// the owner connection and wait deadline. Never report it as cancelled.
+	if out.Generation == 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: "refresh not started: idle wait timed out"}
+	}
+	return out, problem
+}
+
+func (a *AccountActions) refreshWhenIdle(ctx context.Context, req contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, *contract.Error) {
+	var out contract.AccountsRefreshResponse
+	target, problem := a.refreshTarget(ctx, req.Account)
+	if problem != nil {
+		return out, problem
+	}
+	st := a.service.store
+	source, err := st.RefreshSource(ctx, target)
+	if err != nil {
+		return out, refreshProblem(err)
+	}
+	if source.Generation != req.Generation {
+		return out, refreshProblem(store.ErrRefreshStale)
+	}
+	release := st.DeferRefreshDispatch(source)
+	if release == nil {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: "a refresh is already waiting on this runtime or the engine is stopping"}
+	}
+	// A slow host probe must not extend the quiet window. After commit,
+	// the durable switching state independently fences new admissions.
+	reopen := sync.OnceFunc(func() {
+		release()
+		a.wakeAfterIdle(ctx)
+	})
+	defer reopen()
+	defer context.AfterFunc(ctx, reopen)()
+
+	every := a.switchPoll
+	if every == 0 {
+		every = time.Second
+	}
+	// Do not reserve the switch lock, credentials, model grants or writer
+	// between checks. Quota transfers and lost-runtime recovery still run.
+	for {
+		err = st.CheckRefreshWork(ctx, source.Provider, a.service.now())
+		if err != nil && !errors.Is(err, store.ErrRefreshBusy) {
+			return out, refreshProblem(err)
+		}
+		if err == nil && a.flights.count(source.Provider) == 0 {
+			// Repeat all the ordinary checks, including sign-in and host
+			// inspection. A late grant can still race the idle hint.
+			out, problem = a.refreshOnce(ctx, req)
+			if problem != refreshBusy {
+				return out, problem
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return out, failure(ctx.Err())
+		case <-st.Done():
+			return out, failure(context.Canceled)
+		case <-time.After(every):
+		}
+		if current, err := st.RefreshSource(ctx, target); err != nil {
+			return out, refreshProblem(err)
+		} else if current != source {
+			return out, refreshProblem(store.ErrRefreshStale)
+		}
+	}
+}
+
+func (a *AccountActions) refreshOnce(ctx context.Context, req contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, *contract.Error) {
+	var out contract.AccountsRefreshResponse
 	if !a.switchMu.TryLock() {
+		if req.Wait != "" {
+			return out, refreshBusy
+		}
 		return out, &contract.Error{Code: contract.ErrConflict, Message: "another account switch is running"}
 	}
 	defer a.switchMu.Unlock()
@@ -57,6 +143,15 @@ func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Pr
 		// on each worker, in the same transaction that closes the route.
 		plan = new(store.RefreshPlan)
 		before, _, err := a.beginRefresh(ctx, target, 0, plan)
+		if !req.Confirm && (errors.Is(err, store.ErrRefreshBusy) || errors.Is(err, store.ErrRefreshHandoff)) {
+			// Busy conversations cannot be inspected safely. Show only the
+			// published generation, never an apparent count of zero missing.
+			source, err := a.service.store.RefreshSource(ctx, target)
+			if err != nil {
+				return out, refreshProblem(err)
+			}
+			return contract.AccountsRefreshResponse{Account: source.Account, Generation: source.Generation, Busy: true}, nil
+		}
 		if err != nil {
 			return out, refreshProblem(err)
 		}
@@ -92,8 +187,13 @@ func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Pr
 	return out, problem
 }
 
+var refreshBusy = &contract.Error{Code: contract.ErrConflict, Message: store.ErrRefreshBusy.Error()}
+
 func refreshProblem(err error) *contract.Error {
-	if errors.Is(err, store.ErrRefreshBusy) || errors.Is(err, store.ErrRefreshStale) || errors.Is(err, store.ErrRefreshTruncated) {
+	if errors.Is(err, store.ErrRefreshBusy) {
+		return refreshBusy
+	}
+	if errors.Is(err, store.ErrRefreshStale) || errors.Is(err, store.ErrRefreshTruncated) || errors.Is(err, store.ErrRefreshHandoff) {
 		return &contract.Error{Code: contract.ErrConflict, Message: err.Error()}
 	}
 	return failure(err)

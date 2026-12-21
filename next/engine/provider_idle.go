@@ -65,11 +65,7 @@ func (a *AccountActions) activateWhenIdle(ctx context.Context, req contract.Acco
 		if !begun {
 			release()
 		}
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer stop()
-		if err := st.WakeWaitingSessions(cleanup); err != nil {
-			log.Printf("wake sessions after idle wait: %v", err)
-		}
+		a.wakeAfterIdle(ctx)
 	}()
 	for {
 		if err := a.waitForLegacy(ctx, provider, routes, every); err != nil {
@@ -121,5 +117,13 @@ func (a *AccountActions) waitForLegacy(ctx context.Context, provider contract.Ac
 			return errors.New("the engine stopped")
 		case <-time.After(every):
 		}
+	}
+}
+
+func (a *AccountActions) wakeAfterIdle(ctx context.Context) {
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	if err := a.service.store.WakeWaitingSessions(cleanup); err != nil {
+		log.Printf("wake sessions after idle wait: %v", err)
 	}
 }

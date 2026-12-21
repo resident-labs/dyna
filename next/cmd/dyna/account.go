@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/spf13/cobra"
@@ -137,10 +138,17 @@ func accountCommand(get func() client) *cobra.Command {
 		{"recreate", "discard all native conversations and start fresh", "recreated"},
 	} {
 		var confirm bool
+		var wait time.Duration
 		command := &cobra.Command{Use: action.name + " ACCOUNT_ID [GENERATION --confirm]", Short: "On an idle provider account, " + action.effect + " (owner socket only)", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
 			req := contract.AccountsRefreshRequest{Account: contract.AccountID(args[0]), Confirm: confirm, Recreate: action.name == "recreate"}
 			if confirm != (len(args) == 2) {
 				return fmt.Errorf("give GENERATION and --confirm together")
+			}
+			if cmd.Flags().Changed("wait") {
+				if !confirm || wait <= 0 {
+					return fmt.Errorf("--wait needs a positive duration and a confirmed generation")
+				}
+				req.Wait = contract.DurationOf(wait)
 			}
 			if confirm {
 				generation, err := strconv.ParseInt(args[1], 10, 64)
@@ -153,6 +161,10 @@ func accountCommand(get func() client) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if out.Busy {
+				fmt.Fprintf(cmd.OutOrStdout(), "Runtime busy. Conversation availability was not checked.\nExpired conversations start fresh. To wait for idle and refresh: dyna account refresh %s %d --confirm --wait 5m\n", out.Account, out.Generation)
+				return nil
+			}
 			if !req.Recreate {
 				fmt.Fprintf(cmd.OutOrStdout(), "Conversations already unavailable before refresh: %d\n", out.Unavailable)
 			}
@@ -164,6 +176,9 @@ func accountCommand(get func() client) *cobra.Command {
 			return nil
 		}}
 		command.Flags().BoolVar(&confirm, "confirm", false, action.effect+" on this exact generation")
+		if action.name == "refresh" {
+			command.Flags().DurationVar(&wait, "wait", 0, "with --confirm: queue new work on this provider for up to this long (maximum 60m) before refresh. Disconnect to cancel the wait. Expired conversations start fresh")
+		}
 		root.AddCommand(command)
 	}
 	root.AddCommand(&cobra.Command{Use: "resume ACCOUNT", Short: "Clear a paused or limited account's cooldown and try it again", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {

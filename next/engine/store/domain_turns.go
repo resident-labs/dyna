@@ -681,6 +681,15 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 				switching = switching || limited || handoff || prev.Generation != "" && (!prev.Compatible(plan.Binding) || plan.Admission.Hold != "")
 			}
 		}
+		// A profile edit alone can wake an idle stream for a private handoff.
+		// Process it above, then defer new turns and steers. Reconnects can
+		// still replay deliveries already assigned to the running turn.
+		if s.refreshWait[plan.Binding.Activation] != nil {
+			if active == "" {
+				return nil
+			}
+			switching = true
+		}
 		if _, err := tx.ExecContext(ctx, supersededNotices, contract.PrincipalSession, session); err != nil {
 			return err
 		}

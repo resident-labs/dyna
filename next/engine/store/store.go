@@ -19,6 +19,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 
 	_ "modernc.org/sqlite"
 )
@@ -67,6 +68,7 @@ type Store struct {
 	switchDone    chan struct{}
 	dispatchMu    sync.RWMutex
 	idleRoutes    *LegacyRoutes
+	refreshWait   map[private.Activation]chan struct{} // dispatchMu, never persisted
 	draining      bool
 	runtimeFence  RuntimeTicket // store writer only
 	errMu         sync.Mutex
