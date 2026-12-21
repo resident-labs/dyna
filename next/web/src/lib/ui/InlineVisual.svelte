@@ -8,7 +8,9 @@
   import bold from "@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-700-normal.woff2?url";
   import mono from "@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2?url";
 
-  export const [visualSend, setVisualSend] = createContext<(text: string) => Promise<PostResponse>>();
+  export const [visualActions, setVisualActions] = createContext<{
+    send: (text: string) => Promise<PostResponse>; canShare: () => boolean;
+  }>();
   // Moving directly between out-of-process frames may skip pointerleave.
   let hovered = $state<string>();
   const heights = new Map<string, number>();
@@ -28,14 +30,16 @@
 </script>
 
 <script lang="ts">
-  import { untrack, type Snippet } from "svelte";
+  import { untrack } from "svelte";
   import type { Attachment } from "../contract.gen.ts";
   import Icon from "./Icon.svelte";
+  import VisualShare from "./VisualShare.svelte";
   const instance = $props.id();
-  const reply = visualSend();
+  const { send: reply, canShare } = visualActions();
+  let sharing = $state(false);
 
-  let { file, html, title, share }: {
-    file?: Attachment; html?: string; title?: string; share?: Snippet;
+  let { file, html, title }: {
+    file?: Attachment; html?: string; title?: string;
   } = $props();
   let label = $derived(title || file?.name || "Interactive visual");
   let id = $derived(file?.sha256 ?? html!);
@@ -57,7 +61,11 @@
     if (hovered !== instance) return;
     const leave = () => hovered = undefined;
     window.addEventListener("pointermove", leave, { once: true });
-    return () => window.removeEventListener("pointermove", leave);
+    const target = frame?.contentWindow;
+    return () => {
+      window.removeEventListener("pointermove", leave);
+      target?.postMessage({ visual: "leave" }, "*");
+    };
   });
   function receive(event: MessageEvent) {
     if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
@@ -131,7 +139,7 @@
         <div class="source" role="region" aria-label="HTML source" tabindex="0">{raw ?? error}</div>
       {/if}
       <div class="actions" class:shown={source || expanded || hovered === instance}>
-        {@render share?.()}
+        {#if canShare()}<button title="Share visual" onclick={() => sharing = true}><Icon name="link" /></button>{/if}
         {#if source && raw !== undefined}
           <button title={copied ? "Copied" : "Copy HTML"} onclick={() => navigator.clipboard.writeText(raw!).then(() => copied = true, () => error = "Could not copy.")}><Icon name={copied ? "check" : "copy"} /></button>
         {/if}
@@ -139,6 +147,7 @@
         <button title={expanded ? "Close" : "Expand"} onclick={() => { if (expanded) dialog.close(); else { expanded = true; dialog.showModal(); } }}><Icon name={expanded ? "close" : "maximize"} /></button>
       </div>
       {#if source && raw !== undefined && error}<div role="alert">{error}</div>{/if}
+      {#if sharing}<VisualShare {file} {html} onclose={() => sharing = false} />{/if}
       {#if expanded}{@render confirmation()}{/if}
     </dialog>
   </div>
