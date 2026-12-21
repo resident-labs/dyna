@@ -137,7 +137,7 @@ func (a *AccountActions) recoverLostRuntime(ctx context.Context, lost private.Ac
 		return false
 	}
 	log.Printf("provider %s: runtime lost on generation %d, starting generation %d", lost.Provider, lost.Generation, attempt.Generation)
-	if row, problem := a.runSwitch(context.WithoutCancel(ctx), before, attempt, nil, switchRecover); problem != nil {
+	if row, problem := a.runSwitch(context.WithoutCancel(ctx), before, attempt, switchRecover); problem != nil {
 		log.Printf("provider %s: recovery of generation %d failed: %s", lost.Provider, lost.Generation, problem.Message)
 		return row.State != contract.ProviderHeld
 	}

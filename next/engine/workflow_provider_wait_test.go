@@ -26,7 +26,7 @@ func TestWorkflowNamedAgentWaitsThroughRefresh(t *testing.T) {
 		if claim, err := r.st.ClaimWorker(r.ctx, binding, first.Turn); err != nil || !claim.Fresh {
 			t.Fatal(claim, err)
 		}
-		if n, err := r.st.ProviderWork(r.ctx, nil); err != nil || n != 1 {
+		if n, err := r.st.ProviderWork(r.ctx, old.Provider); err != nil || n != 1 {
 			t.Fatal(n, err)
 		}
 		target := private.AccountBinding{Account: contract.Account{ID: old.Account, Provider: old.Provider}}
@@ -160,7 +160,7 @@ func TestWorkflowRunWaitsForDrainingProvider(t *testing.T) {
 		}
 		// Node registration does not start a worker. Counting it would make the
 		// provider drain wait on a node waiting for the provider itself.
-		if n, err := r.st.ProviderWork(r.ctx, nil); err != nil || n != 0 {
+		if n, err := r.st.ProviderWork(r.ctx, old.Provider); err != nil || n != 0 {
 			t.Fatal(n, err)
 		}
 		done := make(chan *contract.Error, 1)

@@ -22,7 +22,7 @@ import (
 // Confirm it changes nothing and lists the sessions the provider serves and what would hold each. With Confirm:
 //
 //  1. The provider admits no new work (Admit holds it); work already running on the old account goes on.
-//  2. That work settles for up to a bound: the provider's model requests and the turns and agents of its sessions.
+//  2. That work settles for up to a bound: the provider's model requests, turns and agents.
 //  3. The provider serves nothing; requests still running on the old account are ended.
 //  4. The old runtime is stopped and verified gone. The row records the one runtime that may run, and only it is ever stopped:
 //     a held provider's is stopped first, while it stays held.
@@ -228,11 +228,7 @@ const (
 )
 
 func (a *AccountActions) finishSwitch(ctx context.Context, out contract.AccountsActivateResponse, before store.ProviderActivation, attempt private.Activation) (contract.AccountsActivateResponse, *contract.Error) {
-	sessions := make([]contract.SessionID, len(out.Sessions))
-	for i, session := range out.Sessions {
-		sessions[i] = session.Session
-	}
-	row, problem := a.runSwitch(ctx, before, attempt, sessions, switchNormal)
+	row, problem := a.runSwitch(ctx, before, attempt, switchNormal)
 	out.Activation = &contract.ProviderActivation{Provider: attempt.Provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail}
 	return out, problem
 }
@@ -435,7 +431,7 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 
 // runSwitch carries a begun switch through steps 2 to 6. It returns the provider's row as the switch left it. Engine shutdown
 // never waits for it: once the store closes it stops where it is, and the next start recovers the switch.
-func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID, mode switchMode) (store.ProviderActivation, *contract.Error) {
+func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, mode switchMode) (store.ProviderActivation, *contract.Error) {
 	provider := attempt.Provider
 	// Even if the new launch fails, an explicit abandonment can now have
 	// a retired source to clean. The store excludes live and pending sources.
@@ -495,7 +491,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		// First PiG activation already proved quiescence at Begin. A new,
 		// unrelated agent is not part of its drain.
 		for before.Provider != "" {
-			running, err := a.service.store.ProviderWork(ctx, sessions)
+			running, err := a.service.store.ProviderWork(ctx, provider)
 			if err != nil {
 				return hold(fmt.Errorf("counting the work running on the old account failed: %w", err))
 			}
