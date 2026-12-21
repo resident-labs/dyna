@@ -11,7 +11,7 @@ import (
 )
 
 func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
-	for _, scenario := range []string{"success", "refresh", "close", "clear", "supersede", "timeout", "disconnect", "account", "activation", "failed turn", "unavailable", "legacy"} {
+	for _, scenario := range []string{"success", "close", "clear", "supersede", "timeout", "disconnect", "account", "activation", "failed turn", "unavailable", "legacy"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newHandoffRig(t)
 			r.now = time.Now()
@@ -52,14 +52,6 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 			}
 			r.end(old.Turn, contract.TurnOutputRequest{Outcome: outcome})
 			r.now = r.now.Add(time.Second)
-			if scenario == "refresh" {
-				target.Activation = r.s.activateForTurn(t, contract.ProviderAnthropic, "other", r.now)
-				release := r.s.DeferRefreshDispatch(a.Activation)
-				if d := dispatch("quiet", false); d.Ask != nil || d.Turn != "" {
-					t.Fatalf("called the outgoing provider during refresh: %+v", d)
-				}
-				release()
-			}
 			first := dispatch("first", false)
 			if scenario == "account" || scenario == "activation" || scenario == "failed turn" || scenario == "legacy" {
 				if first.Ask != nil || !first.WaitUntil.IsZero() {
@@ -113,7 +105,7 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 				finish("too late")
 			case "disconnect":
 				live = ""
-			case "success", "refresh":
+			case "success":
 				finish("private progress")
 				finish("duplicate")
 			case "unavailable":
@@ -128,7 +120,7 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 			}
 			finish("late")
 			want := ""
-			if scenario == "success" || scenario == "refresh" {
+			if scenario == "success" {
 				want = "private progress"
 			}
 			if d.Conversation.Summary != want {

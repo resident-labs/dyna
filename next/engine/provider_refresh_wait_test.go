@@ -15,38 +15,47 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
+func refreshPair(t *testing.T) (*gateRig, *refreshRuntimes, contract.AccountsRefreshRequest) {
+	t.Helper()
+	r, f, req := refreshRig(t)
+	// Make glm-5.3 unambiguous, leaving two active providers.
+	sqlExec(t, r.st, `DELETE FROM accounts WHERE id='o'`)
+	if _, p := r.activate("z"); p != nil {
+		t.Fatal(p)
+	}
+	f.calls = nil
+	for _, id := range []contract.BoxID{"b1", "b2", "b3"} {
+		if err := r.st.NoteBoxHello(r.ctx, id, contract.BoxHelloRequest{ComputeOnly: true, Workspace: "ws", Conversations: true}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r, f, req
+}
+
+func (r *gateRig) dispatchRefresh(id contract.SessionID, turn contract.TurnID, replay bool, live string) store.SessionDispatch {
+	r.t.Helper()
+	s := r.actions.service
+	event, err := s.engineEvent(r.sessions[id].Room, contract.TurnStarted{})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	d, err := s.dispatchConversation(contract.WithComputeCoreReady(r.ctx, true), id, turn, event, replay, false, live)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return d
+}
+
 func TestRefreshWaitQueuesOnlyNewInputsOnItsProvider(t *testing.T) {
 	for _, outcome := range []contract.TurnOutcome{contract.TurnCompleted, contract.TurnStopped} {
 		t.Run(string(outcome), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r, f, req := refreshRig(t)
+				r, f, req := refreshPair(t)
 				a := r.actions
 				s := a.service
-				sqlExec(t, r.st, `DELETE FROM accounts WHERE id='o'`)
-				if _, p := r.activate("z"); p != nil {
-					t.Fatal(p)
-				}
-				f.calls = nil
 				old := f.names[contract.ProviderAnthropic]
-				for _, id := range []contract.BoxID{"b1", "b2", "b3"} {
-					if err := r.st.NoteBoxHello(r.ctx, id, contract.BoxHelloRequest{ComputeOnly: true, Workspace: "ws", Conversations: true}, ""); err != nil {
-						t.Fatal(err)
-					}
-				}
-				dispatch := func(id contract.SessionID, turn contract.TurnID, replay bool) store.SessionDispatch {
-					t.Helper()
-					event, err := s.engineEvent(r.sessions[id].Room, contract.TurnStarted{})
-					if err != nil {
-						t.Fatal(err)
-					}
-					d, err := s.dispatchConversation(contract.WithComputeCoreReady(r.ctx, true), id, turn, event, replay, false, "")
-					if err != nil {
-						t.Fatal(err)
-					}
-					return d
-				}
 				r.postForDispatch("first")
-				first := dispatch("s1", "first", false)
+				first := r.dispatchRefresh("s1", "first", false, "")
 				if first.Turn != "first" || len(first.Inputs) != 1 {
 					t.Fatal(first)
 				}
@@ -67,7 +76,7 @@ func TestRefreshWaitQueuesOnlyNewInputsOnItsProvider(t *testing.T) {
 				// A reconnect may only take the original input and continue using
 				// the original model. Even an owner steer must wait for release.
 				r.postForDispatch("second")
-				if d := dispatch("s1", "rejoin", true); d.Turn != "first" || len(d.Inputs) != 1 || d.Inputs[0].Seq != first.Inputs[0].Seq {
+				if d := r.dispatchRefresh("s1", "rejoin", true, ""); d.Turn != "first" || len(d.Inputs) != 1 || d.Inputs[0].Seq != first.Inputs[0].Seq {
 					t.Fatal(d)
 				}
 				if _, p := r.grant("s1", &old, "claude-opus"); p != nil {
@@ -82,10 +91,10 @@ func TestRefreshWaitQueuesOnlyNewInputsOnItsProvider(t *testing.T) {
 				}
 				wakeSession(t, s, r.ctx, "other", "s2")
 				wakeSession(t, s, r.ctx, "r", "s3")
-				if d := dispatch("s2", "queued", false); d.Turn != "" || len(d.Inputs) != 0 {
+				if d := r.dispatchRefresh("s2", "queued", false, ""); d.Turn != "" || len(d.Inputs) != 0 {
 					t.Fatal(d)
 				}
-				if d := dispatch("s3", "other", false); d.Turn != "other" || d.Conversation.Activation.Provider != contract.ProviderZAI {
+				if d := r.dispatchRefresh("s3", "other", false, ""); d.Turn != "other" || d.Conversation.Activation.Provider != contract.ProviderZAI {
 					t.Fatal(d)
 				}
 				if outcome == contract.TurnStopped {
@@ -107,10 +116,10 @@ func TestRefreshWaitQueuesOnlyNewInputsOnItsProvider(t *testing.T) {
 					t.Fatal(p, f.calls)
 				}
 				next := f.names[old.Provider]
-				if d := dispatch("s1", "next", false); d.Turn != "next" || len(d.Inputs) != 1 || d.Conversation.Generation != binding.Generation || d.Conversation.Activation != next || next == old {
+				if d := r.dispatchRefresh("s1", "next", false, ""); d.Turn != "next" || len(d.Inputs) != 1 || d.Conversation.Generation != binding.Generation || d.Conversation.Activation != next || next == old {
 					t.Fatal(d)
 				}
-				if d := dispatch("s2", "queued", false); d.Turn != "queued" || len(d.Inputs) != 1 || d.Conversation.Activation != next {
+				if d := r.dispatchRefresh("s2", "queued", false, ""); d.Turn != "queued" || len(d.Inputs) != 1 || d.Conversation.Activation != next {
 					t.Fatal(d)
 				}
 			})
@@ -301,5 +310,97 @@ func TestRefreshWaitRequiresConfirmedPreservation(t *testing.T) {
 	}
 	if _, p := r.actions.AccountsRefresh(r.ctx, owner, contract.AccountsRefreshRequest{Account: req.Account, Wait: "5m"}); p == nil || p.Code != contract.ErrInvalid || len(f.calls) != 0 {
 		t.Fatal(p, f.calls)
+	}
+}
+
+func TestRefreshWaitKeepsPrivateHandoff(t *testing.T) {
+	for _, provider := range []contract.AccountProvider{contract.ProviderAnthropic, contract.ProviderZAI} {
+		for _, when := range []string{"answered", "late answer", "cancel", "timeout"} {
+			t.Run(string(provider)+"/"+when, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r, f, _ := refreshPair(t)
+					s := r.actions.service
+					r.postForDispatch("initial")
+					old := r.dispatchRefresh("s1", "old", false, "")
+					endTurn(t, s, r.ctx, "s1", old.Turn)
+					ask := func() {
+						t.Helper()
+						updated := contract.Profile{Name: "opus", Model: "glm-5.3", Provider: contract.ModelProviderOpenAI, AllowedModels: []string{"glm-5.3"}, Thinking: contract.ThinkingLow}
+						if _, p := s.ProfileSet(r.ctx, owner, contract.ProfileSetRequest{Profile: updated}); p != nil {
+							t.Fatal(p)
+						}
+						if rows(t, r.st, `SELECT COUNT(*) FROM deliveries WHERE to_id='s1' AND state='pending'`) != 0 {
+							t.Fatal("expected a profile edit without a delivery")
+						}
+						// A profile edit may be the only wake before the old link
+						// parks. Its very first dispatch must claim the handoff.
+						if d := r.dispatchRefresh("s1", "summary", false, old.Conversation.Generation); d.Ask == nil || d.Ask.Request != "summary" || d.Turn != "" {
+							t.Fatalf("missed profile-only wake: %+v", d)
+						}
+					}
+					answer := func() {
+						t.Helper()
+						if err := r.st.FinishHandoff(r.ctx, "s1", contract.HandoffResultRequest{Generation: old.Conversation.Generation, Request: "summary", Summary: "preserve this progress"}, time.Now()); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if when == "answered" || when == "late answer" {
+						ask()
+						r.postForDispatch("queued")
+					}
+					if when == "answered" {
+						answer()
+					}
+					// Another model call keeps the window open but must not
+					// hide a protected answer until the operator's deadline.
+					_, finish := r.actions.flights.start(r.ctx, provider)
+					defer finish()
+					source := f.names[provider]
+					req := contract.AccountsRefreshRequest{Account: source.Account, Generation: source.Generation, Confirm: true, Wait: "1s"}
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					done := make(chan *contract.Error, 1)
+					go func() { _, p := r.actions.AccountsRefresh(ctx, owner, req); done <- p }()
+					synctest.Wait()
+					switch when {
+					case "late answer":
+						if len(done) != 0 {
+							t.Fatal("did not wait for the request", <-done)
+						}
+						answer()
+						if provider == contract.ProviderZAI {
+							if d := r.dispatchRefresh("s1", "blocked", false, old.Conversation.Generation); d.Turn != "" || len(d.Inputs) != 0 {
+								t.Fatal(d)
+							}
+						}
+					case "timeout", "cancel":
+						ask()
+						finish() // The pending handoff alone must keep refresh from starting.
+						if when == "cancel" {
+							cancel()
+						}
+					}
+					p := <-done
+					if p == nil || len(f.calls) != 0 {
+						t.Fatal(p, f.calls)
+					}
+					switch when {
+					case "answered", "late answer":
+						if p.Code != contract.ErrConflict || !strings.Contains(p.Message, "handoff") {
+							t.Fatal(p)
+						}
+					case "timeout", "cancel":
+						if when == "timeout" && !strings.Contains(p.Message, "timed out") {
+							t.Fatal(p)
+						}
+						answer()
+						r.postForDispatch("queued")
+					}
+					if d := r.dispatchRefresh("s1", "next", false, old.Conversation.Generation); d.Turn != "next" || len(d.Inputs) != 1 || d.Conversation.Summary != "preserve this progress" {
+						t.Fatal(d)
+					}
+				})
+			})
+		}
 	}
 }

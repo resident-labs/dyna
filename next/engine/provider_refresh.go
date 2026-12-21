@@ -84,17 +84,16 @@ func (a *AccountActions) refreshWhenIdle(ctx context.Context, req contract.Accou
 	// Do not reserve the switch lock, credentials, model grants or writer
 	// between checks. Quota transfers and lost-runtime recovery still run.
 	for {
-		if a.flights.count(source.Provider) == 0 {
-			err = st.CheckRefreshWork(ctx, source.Provider, a.service.now())
-			if err == nil {
-				// Repeat all the ordinary checks, including sign-in and host
-				// inspection. A late grant can still race the idle hint.
-				out, problem = a.refreshOnce(ctx, req)
-				if problem != refreshBusy {
-					return out, problem
-				}
-			} else if !errors.Is(err, store.ErrRefreshBusy) {
-				return out, failure(err)
+		err = st.CheckRefreshWork(ctx, source.Provider, a.service.now())
+		if err != nil && !errors.Is(err, store.ErrRefreshBusy) {
+			return out, refreshProblem(err)
+		}
+		if err == nil && a.flights.count(source.Provider) == 0 {
+			// Repeat all the ordinary checks, including sign-in and host
+			// inspection. A late grant can still race the idle hint.
+			out, problem = a.refreshOnce(ctx, req)
+			if problem != refreshBusy {
+				return out, problem
 			}
 		}
 		select {
@@ -144,7 +143,7 @@ func (a *AccountActions) refreshOnce(ctx context.Context, req contract.AccountsR
 		// on each worker, in the same transaction that closes the route.
 		plan = new(store.RefreshPlan)
 		before, _, err := a.beginRefresh(ctx, target, 0, plan)
-		if !req.Confirm && errors.Is(err, store.ErrRefreshBusy) {
+		if !req.Confirm && (errors.Is(err, store.ErrRefreshBusy) || errors.Is(err, store.ErrRefreshHandoff)) {
 			// Busy conversations cannot be inspected safely. Show only the
 			// published generation, never an apparent count of zero missing.
 			source, err := a.service.store.RefreshSource(ctx, target)
@@ -194,7 +193,7 @@ func refreshProblem(err error) *contract.Error {
 	if errors.Is(err, store.ErrRefreshBusy) {
 		return refreshBusy
 	}
-	if errors.Is(err, store.ErrRefreshStale) || errors.Is(err, store.ErrRefreshTruncated) {
+	if errors.Is(err, store.ErrRefreshStale) || errors.Is(err, store.ErrRefreshTruncated) || errors.Is(err, store.ErrRefreshHandoff) {
 		return &contract.Error{Code: contract.ErrConflict, Message: err.Error()}
 	}
 	return failure(err)

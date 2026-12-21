@@ -571,15 +571,12 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 	if stale {
 		terminals = s.openTerminals([]contract.SessionID{session})
 	}
+	decision := conversationDispatch{ConversationPlan: plan}
 	s.dispatchMu.RLock()
 	defer s.dispatchMu.RUnlock()
 	if s.draining {
 		return SessionDispatch{}, nil
 	}
-	// Reconnect and settle a turn on its original binding, without taking
-	// new deliveries (including steers) during a quiet window.
-	plan.ReplayOnly = plan.ReplayOnly || s.refreshWait[plan.Binding.Activation] != nil
-	decision := conversationDispatch{ConversationPlan: plan}
 	var hasDeliveries bool
 	err := s.Read().QueryRowContext(ctx, dispatchHasInputs, contract.PrincipalSession, session, replay).Scan(&hasDeliveries)
 	if err != nil || !hasDeliveries && plan.HandoffGeneration == "" {
@@ -655,9 +652,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 			if routes := s.idleRoutes; routes != nil && !computeOnly && plan.Binding.Harness != contract.HarnessAgy && plan.Binding.Harness != contract.HarnessVibe && routes.Affects(plan.Binding.Model.ID) {
 				return nil
 			}
-			if err := decision.handoff(ctx, s, tx, session, prev, turn, started.Time); errors.Is(err, ErrRefreshBusy) {
-				return nil
-			} else if err != nil || !decision.WaitUntil.IsZero() || !hasDeliveries {
+			if err := decision.handoff(ctx, s, tx, session, prev, turn, started.Time); err != nil || !decision.WaitUntil.IsZero() || !hasDeliveries {
 				return err
 			}
 		} else if active != "" && computeOnly && (prev.Turn != active || prev.Activation.Account == "") {
@@ -685,6 +680,15 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 				decision.Conversation = prev
 				switching = switching || limited || handoff || prev.Generation != "" && (!prev.Compatible(plan.Binding) || plan.Admission.Hold != "")
 			}
+		}
+		// A profile edit alone can wake an idle stream for a private handoff.
+		// Process it above, then defer new turns and steers. Reconnects can
+		// still replay deliveries already assigned to the running turn.
+		if s.refreshWait[plan.Binding.Activation] != nil {
+			if active == "" {
+				return nil
+			}
+			switching = true
 		}
 		if _, err := tx.ExecContext(ctx, supersededNotices, contract.PrincipalSession, session); err != nil {
 			return err

@@ -15,6 +15,7 @@ import (
 
 var (
 	ErrRefreshTruncated = errors.New("a native conversation file is shorter than its acknowledged transcript")
+	ErrRefreshHandoff   = errors.New("a private handoff summary is waiting for its next turn. Retry after that turn starts")
 	ErrRefreshBusy      = errors.New("provider has outstanding work or work whose provider is unknown")
 	ErrRefreshStale     = errors.New("the account and generation must match the active published runtime; preview again")
 )
@@ -109,19 +110,22 @@ func checkRefreshWork(ctx context.Context, q sqlQuery, provider contract.Account
 	// that dispatch against the revision bump in this transaction.
 	// A handoff depends on both the outgoing worker and its exact target
 	// until the answer is delivered or the request expires unanswered.
+	// Check saved answers first: waiting behind another busy turn would
+	// prevent the destination from claiming its summary.
 	rows, err := q.QueryContext(ctx, `WITH handoffs AS (
- SELECT session,generation,target FROM session_handoffs WHERE carrier='' AND (summary<>'' OR (summary IS NULL AND expires>?)))
- SELECT c.binding FROM turns t LEFT JOIN session_conversations c ON c.session=t.session AND c.turn=t.id WHERE t.ended_at IS NULL
- UNION ALL SELECT c.binding FROM agents a LEFT JOIN agent_conversations c ON c.session=a.session AND c.agent=a.id WHERE a.state='running' AND `+agentMayHaveStarted+`
- UNION ALL SELECT c.binding FROM handoffs h LEFT JOIN session_conversations c ON c.session=h.session AND c.generation=h.generation
- UNION ALL SELECT target FROM handoffs`, now.UnixMilli())
+ SELECT session,generation,target,summary IS NOT NULL AS answered FROM session_handoffs WHERE carrier='' AND (summary<>'' OR (summary IS NULL AND expires>?)))
+ SELECT c.binding,0 AS answered FROM turns t LEFT JOIN session_conversations c ON c.session=t.session AND c.turn=t.id WHERE t.ended_at IS NULL
+ UNION ALL SELECT c.binding,0 FROM agents a LEFT JOIN agent_conversations c ON c.session=a.session AND c.agent=a.id WHERE a.state='running' AND `+agentMayHaveStarted+`
+ UNION ALL SELECT c.binding,h.answered FROM handoffs h LEFT JOIN session_conversations c ON c.session=h.session AND c.generation=h.generation
+ UNION ALL SELECT target,answered FROM handoffs ORDER BY answered DESC`, now.UnixMilli())
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+		var answered bool
+		if err := rows.Scan(&raw, &answered); err != nil {
 			return err
 		}
 		// The wire fields distinguish a deliberately empty local activation
@@ -147,6 +151,9 @@ func checkRefreshWork(ctx context.Context, q sqlQuery, provider contract.Account
 			(binding.Model.Provider == contract.ModelProviderAnthropic || binding.Model.Provider == contract.ModelProviderOpenAI) &&
 			*a.Provider == "" && *a.Account == "" && *a.Generation == 0 {
 			continue
+		}
+		if answered && *a.Provider == provider {
+			return ErrRefreshHandoff
 		}
 		if *a.Provider == "" || *a.Account == "" || *a.Generation <= 0 || *a.Provider == provider {
 			return ErrRefreshBusy
