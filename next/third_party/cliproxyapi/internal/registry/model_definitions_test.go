@@ -7,23 +7,29 @@ import (
 	"testing"
 )
 
-func TestClaudeOpus56Listing(t *testing.T) {
-	info := LookupStaticModelInfoByChannel("claude-opus-5-6", "claude")
-	if info == nil || info.Thinking == nil || !slices.Contains(info.Thinking.Levels, "xhigh") {
-		t.Fatal("claude-opus-5-6 must support xhigh")
-	}
-
+func TestClaude56Listing(t *testing.T) {
 	reg := newTestModelRegistry()
 	reg.RegisterClient(t.Name(), "claude", GetClaudeModels())
-	for _, model := range reg.GetAvailableModels("claude") {
-		if model["id"] == "claude-opus-5-6" {
-			if model["display_name"] != "Claude Opus 5.6" || model["max_input_tokens"] != 1_000_000 {
-				t.Fatalf("unexpected Opus 5.6 listing: %v", model)
+	for id, name := range map[string]string{
+		"claude-opus-5-6":   "Claude Opus 5.6",
+		"claude-sonnet-5-6": "Claude Sonnet 5.6",
+	} {
+		t.Run(id, func(t *testing.T) {
+			info := LookupStaticModelInfoByChannel(id, "claude")
+			if info == nil || info.Thinking == nil || info.Thinking.ZeroAllowed || !slices.Equal(info.Thinking.Levels, []string{"low", "medium", "high", "xhigh", "max"}) {
+				t.Fatal("expected always-on thinking with five effort levels")
 			}
-			return
-		}
+			for _, model := range reg.GetAvailableModels("claude") {
+				if model["id"] == id {
+					if model["display_name"] != name || model["max_input_tokens"] != 1_000_000 || model["max_tokens"] != 128_000 {
+						t.Fatalf("unexpected listing: %v", model)
+					}
+					return
+				}
+			}
+			t.Fatal("missing from Claude models")
+		})
 	}
-	t.Fatal("claude-opus-5-6 missing from Claude models")
 }
 
 func TestCodexConfigurationUpdateCapability(t *testing.T) {
