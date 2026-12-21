@@ -5891,6 +5891,27 @@ func TestClaudeExecutor_CloakedOpus55PairsFallbackAndBetas(t *testing.T) {
 	}
 }
 
+func TestClaudeExecutor_Opus56XHigh(t *testing.T) {
+	payload := []byte(`{"model":"claude-opus-5-6","thinking":{"type":"adaptive"},"output_config":{"effort":"xhigh"},"messages":[{"role":"user","content":"test"}]}`)
+	body, headers := runClaudeExecutorCapture(t, nil, "always", true, "claude-opus-5-6", payload)
+	for path, want := range map[string]string{
+		"model":                "claude-opus-5-6",
+		"thinking.type":        "adaptive",
+		"thinking.display":     "updates",
+		"output_config.effort": "xhigh",
+	} {
+		if got := gjson.GetBytes(body, path).String(); got != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+	if gjson.GetBytes(body, "fallbacks").Exists() {
+		t.Error("Opus 5.6 should not inherit the Opus 5.5 fallback")
+	}
+	if !strings.Contains(headers.Get("Anthropic-Beta"), claudePerTurnControlBeta) {
+		t.Errorf("missing %s beta", claudePerTurnControlBeta)
+	}
+}
+
 func TestClaudeOpus55FallbackReconcilesAfterModelOverride(t *testing.T) {
 	before := []byte(`{"model":"claude-opus-5-5","system":[{"type":"text","text":"billing"}]}`)
 	cloaked := []byte(`{"model":"claude-opus-5-5","fallbacks":[{"model":"claude-opus-4-8"}],"system":[{"type":"text","text":"billing"}]}`)
@@ -10501,7 +10522,7 @@ func runClaudeExecutorCapture(t *testing.T, cfg *config.Config, cloakMode string
 }
 
 func TestClaudeExecutor_PreservedThinkingReplayInjectsDropBlock(t *testing.T) {
-	for _, model := range []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2", "claude-fable-5-2[1m]"} {
+	for _, model := range []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-opus-5-6", "claude-opus-5-6[1m]", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2", "claude-fable-5-2[1m]"} {
 		t.Run(model, func(t *testing.T) {
 			seenBody, seenHeaders := runClaudeExecutorCapture(t, nil, "", false, model, preservedThinkingReplayPayload(model))
 			if got := gjson.GetBytes(seenBody, "thinking.block_binding.prefix_mismatch_behavior").String(); got != "drop_block" {
@@ -10558,7 +10579,7 @@ func TestClaudeExecutor_PreservedThinkingRequiresSignedBlock(t *testing.T) {
 }
 
 func TestClaudeExecutor_PreservedThinkingOmittedThinkingSynthesizesAdaptiveBinding(t *testing.T) {
-	for _, model := range []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2"} {
+	for _, model := range []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-opus-5-6", "claude-opus-5-6[1m]", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2"} {
 		for _, tc := range []struct {
 			name  string
 			block string
