@@ -77,7 +77,7 @@ var methodTable = []MethodEntry{
 		act("task", "resume", typ[contract.TaskResumeRequest](), "Resume a suspended standing task only, never a one-shot. Give the lead session ID and exact suspended cycle number from task list.", "task resume"),
 	),
 	method(contract.MethodGoalSet, contract.ScopeOperate, UserAccess,
-		act("goal", "set", typ[contract.GoalSetRequest](), "Set a goal for yourself or a descendant. With goal, edit or hand it to a session without one. text and doneWhen: 300 characters each; details in a file or journal. A requested close ends a goal with no open items; otherwise it passes to the parent or folds into its goal as an item with subtasks. Root holds no goals and resolves unheld ones.", "goal set"),
+		act("goal", "set", typ[contract.GoalSetRequest](), "Set a goal for yourself or a descendant. With goal, edit or hand it to a session without one. text and doneWhen: 300 characters each; details in a file or journal. Add its steps with goal item: idle check-ins cover only a goal with open items. A requested close ends a goal with no open items; otherwise it passes to the parent or folds into its goal as an item with subtasks. Root holds no goals and resolves unheld ones.", "goal set"),
 	),
 	method(contract.MethodGoalList, contract.ScopeRead, UserAccess,
 		act("goal", "list", typ[contract.GoalListRequest](), "List the room's active goals and their items. session narrows it to one holder; all adds ended goals.", "goal list"),
