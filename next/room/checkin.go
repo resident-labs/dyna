@@ -152,7 +152,7 @@ func PlanCheckins(sessions []CheckinSession, now time.Time) []CheckinPlan {
 		if moving {
 			continue
 		}
-		if s.Total == 0 && !s.Silent && !s.Failed && state != contract.CheckinBlocked {
+		if s.Total == 0 && !s.Silent && state != contract.CheckinBlocked {
 			continue // A standing session with no checklist waits cleanly between tasks.
 		}
 		if s.Progress.After(since) {

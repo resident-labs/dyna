@@ -7,6 +7,7 @@ import (
 
 // sessionWaits reads all facts in one query for a room. It propagates actual
 // running turns, not waiting labels, so waiting chains never sustain themselves.
+// It only labels sessions. room.PlanCheckins decides which waits excuse a stall.
 func sessionWaits(ctx context.Context, q sqlQuery, room contract.RoomID) (map[contract.SessionID]*contract.SessionWaiting, error) {
 	rows, err := q.QueryContext(ctx, `SELECT s.id,COALESCE(s.parent,''),s.name,s.shell_jobs,
  EXISTS(SELECT 1 FROM turns t WHERE t.session=s.id AND t.ended_at IS NULL) AND COALESCE(b.state,'') NOT IN ('failed','lost'),

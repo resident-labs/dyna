@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"github.com/resident-labs/dyna/contract"
 	"os"
@@ -83,21 +82,6 @@ func TestWaitingReasonsAndClearing(t *testing.T) {
 		t.Fatalf("approval: %+v", got)
 	}
 	exec(`UPDATE operations SET state='approved'; UPDATE sessions SET shell_jobs=0; UPDATE turns SET ended_at=NULL,outcome='' WHERE id='tc'`)
-	err = s.Write(ctx, func(tx *sql.Tx) error {
-		sessions, _, err := s.readCheckinRoom(ctx, tx, "r")
-		if err != nil {
-			return err
-		}
-		for _, f := range sessions {
-			if f.ID == "a" && !f.Pending {
-				t.Error("child wait would be nagged as idle")
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	exec(`INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('ta','a',30,'','m',0,0,0,0)`)
 	if got := reason("a"); got != nil {
 		t.Fatalf("own turn takes precedence: %+v", got)
