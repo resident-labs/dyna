@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,13 +37,20 @@ func TestConversationsInOneProcessEndAndResumeSeparately(t *testing.T) {
 	}
 	open := func(operation, name, order string) conversation {
 		t.Helper()
-		answer, err := ask(ctx, socket, operation, strings.Repeat(name, 64), boot)
-		if err != nil {
-			t.Fatal(err)
-		}
-		conn, err := Dial(ctx, "/", answer)
-		if err != nil {
-			t.Fatalf("%s %s at %q: %v", operation, name, answer, err)
+		var conn net.Conn
+		for {
+			answer, err := ask(ctx, socket, operation, strings.Repeat(name, 64), boot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if conn, err = Dial(ctx, "/", answer); err == nil {
+				break
+			}
+			// Right after a crash the manager may still name the dead worker's link. The engine reconnects then too.
+			if operation != "resume" || answer == ConversationLost || ctx.Err() != nil {
+				t.Fatalf("%s %s at %q: %v", operation, name, answer, err)
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
 		t.Cleanup(func() { conn.Close() })
 		got := make(chan conversation, 1)

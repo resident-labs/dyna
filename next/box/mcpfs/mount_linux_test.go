@@ -1,6 +1,7 @@
 package mcpfs
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestMount(t *testing.T) {
@@ -137,5 +139,92 @@ func TestMount(t *testing.T) {
 				t.Fatalf("old script: %+v", got)
 			}
 		})
+	}
+}
+
+// On a host whose / is private, Podman's mount namespace keeps its own copy of a
+// box's mount, so the host's unmount does not end the FUSE connection.
+func TestUnregisterEndsMountHeldByAnotherNamespace(t *testing.T) {
+	device, err := os.OpenFile("/dev/fuse", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("FUSE device unavailable: %v", err)
+	}
+	device.Close()
+	for _, bin := range []string{"fusermount3", "unshare"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skip(err)
+		}
+	}
+	d := NewDaemon(DaemonConfig{SocketsDir: t.TempDir()})
+	t.Cleanup(d.closeAllBoxes)
+	if _, err := d.RegisterScope("box_a"); err != nil {
+		t.Fatal(err)
+	}
+	holder := exec.Command("unshare", "--user", "--map-root-user", "--mount", "--propagation", "private", "sh", "-c", "echo held; exec cat")
+	stdin, err := holder.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := holder.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stdin.Close()
+		_ = holder.Wait()
+	})
+	if held, _ := bufio.NewReader(stdout).ReadString('\n'); held != "held\n" {
+		t.Skip("cannot create a user and mount namespace")
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		if err := d.UnregisterScope("box_a"); err != nil {
+			done <- err
+			return
+		}
+		_, err := d.RegisterScope("box_b")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("closing one box blocked the next one")
+	}
+}
+
+// The kernel reuses a removed mount's connection number for the next mount.
+func TestClosingRemovedMountLeavesItsSuccessor(t *testing.T) {
+	device, err := os.OpenFile("/dev/fuse", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("FUSE device unavailable: %v", err)
+	}
+	device.Close()
+	if _, err := exec.LookPath("fusermount3"); err != nil {
+		t.Skip(err)
+	}
+	sockets := t.TempDir()
+	d := NewDaemon(DaemonConfig{SocketsDir: sockets})
+	t.Cleanup(d.closeAllBoxes)
+	if _, err := d.RegisterScope("box_a"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("fusermount3", "-u", filepath.Join(sockets, "box_a", "tree")).CombinedOutput(); err != nil {
+		t.Fatalf("unmount box_a: %v: %s", err, out)
+	}
+	if _, err := d.RegisterScope("box_b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UnregisterScope("box_a"); err != nil {
+		t.Fatal(err)
+	}
+	if !d.boxes["box_b"].healthy(false) {
+		t.Fatal("closing box_a ended box_b's mount")
 	}
 }

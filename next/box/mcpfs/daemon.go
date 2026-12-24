@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -251,6 +252,18 @@ func (d *Daemon) RegisterScope(scope string) (string, error) {
 		}
 	}
 	bridge := newBoxBridge(d.fs, scope, sockPath, treeDir, listener, mounted)
+	if mounted != nil {
+		var tree unix.Stat_t
+		err := unix.Lstat(treeDir, &tree)
+		if err == nil {
+			// Open it now: the number can name another mount once this one is gone, but the open file cannot.
+			connection := strconv.FormatUint(uint64(unix.Minor(tree.Dev)), 10)
+			bridge.abort, err = os.OpenFile(filepath.Join("/sys/fs/fuse/connections", connection, "abort"), os.O_WRONLY, 0)
+		}
+		if err != nil {
+			log.Printf("mcpfs register %s: closing it can hang on a host whose / is private: %v", scope, err)
+		}
+	}
 	d.mu.Lock()
 	d.boxes[scope] = bridge
 	d.mu.Unlock()
@@ -348,6 +361,7 @@ type boxBridge struct {
 	treeDir    string
 	listener   net.Listener
 	mounted    *fuse.Server
+	abort      *os.File // ends the mount's FUSE connection; nil if the host has no control files
 	server     *http.Server
 
 	mu      sync.Mutex
@@ -422,6 +436,15 @@ func (b *boxBridge) close() {
 	}
 	_ = b.server.Close()
 	if b.mounted != nil {
+		// Unmount waits for the kernel to end the connection, which never happens while
+		// another mount namespace (Podman's, on a host whose / is private) keeps a copy.
+		// The box is gone, so end the connection first.
+		if b.abort != nil {
+			if _, err := b.abort.Write([]byte("1")); err != nil {
+				log.Printf("mcpfs close %s: abort connection: %v", b.scope, err)
+			}
+			_ = b.abort.Close()
+		}
 		if err := b.mounted.Unmount(); err != nil && b.treeDir != "" {
 			_ = exec.Command("fusermount3", "-uz", "--", b.treeDir).Run()
 		}
