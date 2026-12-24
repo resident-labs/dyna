@@ -25,6 +25,10 @@ import (
 // stopGrace is how long a conversation gets to stop before the manager goes on without it.
 const stopGrace = 5 * time.Second
 
+// closeLimit is how long the shared process waits for a conversation to close before it gives up its HOME. A conversation that
+// parks on a stalled host still has all its state, so it gets far longer than any real close takes.
+const closeLimit = time.Minute
+
 // sharedOrder starts the conversation of a HOME, with its listener attached, or stops it.
 type sharedOrder struct {
 	Home   string
@@ -271,7 +275,7 @@ func serveShared(ctx context.Context, conn *net.UnixConn, run func(context.Conte
 			defer stop()
 			err := life.serve(conversation, run)
 			// Its end lets the manager reuse or remove the HOME, so nothing may still run there.
-			if !life.joined(stopGrace) {
+			if !life.joined(closeLimit) {
 				err = ErrStateLost
 				log.Printf("conversation in %s did not stop and is given up", filepath.Base(order.Home))
 			}

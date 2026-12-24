@@ -110,3 +110,64 @@ func TestConversationsInOneProcessEndAndResumeSeparately(t *testing.T) {
 		t.Fatalf("a new conversation after the crash: %+v", fresh)
 	}
 }
+
+// A stalled host can make a parking conversation close slowly. Its state is whole, so it must resume and not be given up.
+func TestSlowlyClosingConversationKeepsItsHome(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(t.TempDir(), "control")
+	storage, cgroup := testScratch(t), testCgroup(t)
+	done := make(chan error, 1)
+	go func() { done <- supervise(ctx, socket, binary, "pig", cgroup, storage, "") }()
+	defer func() { cancel(); <-done }()
+	boot, key := probe(t, ctx, socket), strings.Repeat("a", 64)
+
+	type opened struct{ home, resuming string }
+	channel := make(chan opened, 100)
+	serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/call" {
+			io.WriteString(w, "close slowly")
+			return
+		}
+		w.(http.Flusher).Flush()
+		channel <- opened{r.Header.Get("Home"), r.Header.Get("Resuming")}
+		<-r.Context().Done()
+	})
+	answer, err := ask(ctx, socket, "attach", key, boot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := Dial(ctx, "/", answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go ServeLink(ctx, conn, serve)
+	first := <-channel
+	conn.Close()
+	time.Sleep(3 * time.Second) // it notices the lost link and starts to park
+	for {
+		answer, err := ask(ctx, socket, "resume", key, boot)
+		if answer == ConversationLost || ctx.Err() != nil {
+			t.Fatalf("resume after a slow close: %q %v", answer, err)
+		}
+		if conn, err := Dial(ctx, "/", answer); err == nil {
+			defer conn.Close()
+			go ServeLink(ctx, conn, serve)
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	select {
+	case again := <-channel:
+		if again.home != first.home || again.resuming != "true" {
+			t.Fatalf("resumed %+v after %+v", again, first)
+		}
+	case <-ctx.Done():
+		t.Fatal("the resumed conversation did not open its channel")
+	}
+}

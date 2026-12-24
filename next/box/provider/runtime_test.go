@@ -75,6 +75,10 @@ func TestMain(m *testing.M) {
 			// A conversation that ignores its stop, as after a deadlock.
 			ctx = context.WithoutCancel(ctx)
 		}
+		if string(order) == "close slowly" {
+			SetIdleCheck(ctx, 50*time.Millisecond, func() bool { return true })
+			defer time.Sleep(11 * time.Second)
+		}
 		for {
 			req, _ := http.NewRequestWithContext(ctx, "GET", "http://dyna/channel", nil)
 			req.Header.Set("Home", home)
