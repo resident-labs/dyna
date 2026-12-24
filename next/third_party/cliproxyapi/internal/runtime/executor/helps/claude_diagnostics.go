@@ -128,11 +128,13 @@ type claudeSessionDatePin struct {
 
 var claudeDiagnosticsState = struct {
 	sync.Mutex
-	entries      map[string]claudeDiagnosticsEntry
-	datePins     map[string]claudeSessionDatePin
-	lastCleanup  time.Time
-	nextSequence uint64
-	nextAccess   uint64
+	entries  map[string]claudeDiagnosticsEntry
+	datePins map[string]claudeSessionDatePin
+	// datePinsDirty is set when a session got a date that is not saved yet.
+	datePinsDirty bool
+	lastCleanup   time.Time
+	nextSequence  uint64
+	nextAccess    uint64
 }{entries: make(map[string]claudeDiagnosticsEntry), datePins: make(map[string]claudeSessionDatePin)}
 
 // ClaudeSessionDatePinKey returns the credential-independent store key
@@ -273,6 +275,7 @@ func PinClaudeSessionDate(key, sessionID, date string, retention time.Duration) 
 	}
 	if !okPin || now.After(pin.expiresAt) {
 		pin.date = date
+		claudeDiagnosticsState.datePinsDirty = true
 	}
 	pin.expiresAt = now.Add(retention)
 	claudeDiagnosticsState.datePins[pinKey] = pin
@@ -441,6 +444,7 @@ func resetClaudeDiagnosticsForTest() {
 	defer claudeDiagnosticsState.Unlock()
 	claudeDiagnosticsState.entries = make(map[string]claudeDiagnosticsEntry)
 	claudeDiagnosticsState.datePins = make(map[string]claudeSessionDatePin)
+	claudeDiagnosticsState.datePinsDirty = false
 	claudeDiagnosticsState.lastCleanup = time.Time{}
 	claudeDiagnosticsState.nextSequence = 0
 	claudeDiagnosticsState.nextAccess = 0
