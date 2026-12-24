@@ -31,13 +31,14 @@ if systemctl --user -q is-active dyna-share.service; then echo mounted; fi`
 
 // settleShare takes the mount's path $1 back from a router that ended, whose download socket was $3. The path then leads to
 // the master's socket $2, or nowhere when $4 says that the next router is on its way. Without $2 a newer master has taken over,
-// and the path is its own.
+// and the path is its own. Without $3 this end is already settled, and the path may belong to the next router: a slow host can
+// run the script long after the engine stopped waiting for it.
 const settleShare = `set -eu
 exec 9>>"$1.lock"
 flock -w 1 -x 9
 [ -S "$2" ]
-rm -f -- "$1" "$3"
-if [ -z "$4" ]; then ln -T -- "$2" "$1"; fi`
+if [ -S "$3" ]; then rm -f -- "$1" "$3"; fi
+if [ -z "$4" ] && [ ! -S "$1" ]; then ln -T -- "$2" "$1"; fi`
 
 const (
 	// shareRouteStart is how long the mount waits for a router before it gets the master.
@@ -52,6 +53,7 @@ type shareBinding struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	routing sync.Mutex // held while a router runs, until its end is settled
+	bulk    string     // the last router's download socket until its end is settled; routing guards it
 	failing bool       // the log says that no router lasts; routing guards it
 }
 
@@ -81,7 +83,11 @@ func (h *Host) EnsureShareRoute() {
 
 // routeShare runs one router to its end, and reports whether the next one is to follow at once.
 func (h *Host) routeShare(s *shareBinding) bool {
+	if s.bulk != "" && h.shareCommand(s, settleShare, s.forward.HostPath, s.master, s.bulk, "router") != nil {
+		return false
+	}
 	bulk := filepath.Join(filepath.Dir(s.master), rand.Text()[:16])
+	s.bulk = bulk
 	served, err := h.runShareRouter(s, bulk)
 	next := ""
 	if served >= h.routeLasts {
@@ -90,6 +96,7 @@ func (h *Host) routeShare(s *shareBinding) bool {
 	if h.shareCommand(s, settleShare, s.forward.HostPath, s.master, bulk, next) != nil {
 		return false
 	}
+	s.bulk = ""
 	if next == "" && !s.failing {
 		log.Printf("host %s: downloads from the shared folder use the engine's own connection while no router lasts: %v", h.destination, err)
 	}

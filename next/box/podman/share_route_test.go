@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -287,6 +288,63 @@ func TestALateEndLeavesTheNewMastersPathAlone(t *testing.T) {
 	settled(h)
 	if now, err := os.Lstat(f.HostPath); err != nil || !os.SameFile(now, theirs) {
 		t.Fatalf("took the path from the newer master: %v", err)
+	}
+}
+
+// lateSSH keeps the first settle after hold is set for later, as a slow host does once the engine has stopped waiting for it.
+type lateSSH struct {
+	*routeSSH
+	hold atomic.Bool
+	late chan []string
+}
+
+func (r *lateSSH) Run(ctx context.Context, input []byte, args ...string) ([]byte, error) {
+	if slices.Contains(args, "check") || !strings.Contains(args[len(args)-1], "ln -T --") || !r.hold.CompareAndSwap(true, false) {
+		return r.routeSSH.Run(ctx, input, args...)
+	}
+	r.late <- slices.Clone(args)
+	return nil, context.DeadlineExceeded
+}
+
+func TestALateSettleLeavesTheNextRoutersPathAlone(t *testing.T) {
+	h, r, f, _ := routeFixture(t, true)
+	h.routeLasts = 0
+	slow := &lateSSH{routeSSH: r, late: make(chan []string, 1)}
+	h.runner = slow
+	if err := h.AddForward(t.Context(), f); err != nil {
+		t.Fatal(err)
+	}
+	serve := func() routeLaunch {
+		launch := r.launched(t)
+		launch.serve <- true
+		testutil.Eventually(t, 5*time.Second, "the router serves the mount", func() bool {
+			_, err := os.Lstat(f.HostPath)
+			return err == nil && !leadsTo(t, f.HostPath, h.share.Load().master)
+		})
+		return launch
+	}
+	first := serve()
+	slow.hold.Store(true)
+	close(first.lost)
+	late := <-slow.late
+	settled(h)
+	h.EnsureShareRoute()
+	// The first router's path has to go before the second can publish its own.
+	second := r.launched(t)
+	if second.found != nil {
+		t.Fatal("the next router started before the last one's end was settled")
+	}
+	second.serve <- true
+	testutil.Eventually(t, 5*time.Second, "the next router serves the mount", func() bool { _, err := os.Lstat(f.HostPath); return err == nil })
+	theirs, err := os.Lstat(f.HostPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run(t.Context(), nil, late...); err != nil {
+		t.Fatal(err)
+	}
+	if now, err := os.Lstat(f.HostPath); err != nil || !os.SameFile(now, theirs) {
+		t.Fatalf("took the path from the next router: %v", err)
 	}
 }
 
