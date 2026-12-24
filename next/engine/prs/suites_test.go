@@ -253,6 +253,42 @@ func TestMainCILeavesOutDispatchedRuns(t *testing.T) {
 	}
 }
 
+// Model arismoko/hone#401: its three workflows were started by hand and cancelled. GitHub leaves their jobs out of the PR's
+// contexts, so another app's neutral check was the only one and read as a pass.
+func TestCancelledRunStartedByHandIsNoPass(t *testing.T) {
+	c, server, at := client(t)
+	run := func(conclusion, event string, minute int) fakegithub.Suite {
+		return fakegithub.Suite{Status: "COMPLETED", Conclusion: conclusion, App: "github-actions", CreatedAt: at.Now().Add(time.Duration(minute) * time.Minute), Runs: 1, Workflow: "Rust", Event: event}
+	}
+	neutral := []fakegithub.Check{{Name: "CodeRabbit", Conclusion: "NEUTRAL"}}
+	const dispatch = "workflow_dispatch"
+	for _, step := range []struct {
+		name   string
+		checks []fakegithub.Check
+		suites []fakegithub.Suite
+		want   contract.PrCI
+	}{
+		{"beside a neutral check", neutral, []fakegithub.Suite{run("CANCELLED", dispatch, 0)}, contract.PrCICancelled},
+		{"the only CI", nil, []fakegithub.Suite{run("CANCELLED", dispatch, 0)}, contract.PrCICancelled},
+		{"run again and passed", neutral, []fakegithub.Suite{run("CANCELLED", dispatch, 0), run("SUCCESS", dispatch, 1)}, contract.PrCISuccess},
+		{"run again and skipped", neutral, []fakegithub.Suite{run("CANCELLED", dispatch, 0), run("SKIPPED", dispatch, 1)}, contract.PrCICancelled},
+		{"cancelled after a pass", neutral, []fakegithub.Suite{run("SUCCESS", dispatch, 0), run("CANCELLED", dispatch, 1)}, contract.PrCICancelled},
+		{"beside a failure", neutral, []fakegithub.Suite{run("CANCELLED", dispatch, 0), run("FAILURE", dispatch, 1)}, contract.PrCIFailure},
+		{"a replaced pull_request run", []fakegithub.Check{{Name: "build", Conclusion: "SUCCESS"}}, []fakegithub.Suite{run("CANCELLED", "pull_request", 0)}, contract.PrCISuccess},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			server.Add(fakegithub.Pull{Repo: "owner/repo", Number: 1, Head: sha, Rollup: "SUCCESS", Checks: step.checks, Suites: step.suites})
+			pulls, err := c.Read(t.Context(), "owner/repo", []int{1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := pulls[1]; got.CI != step.want || step.want == contract.PrCICancelled && !slices.Equal(got.FailedChecks, []string{"Rust (workflow run cancelled)"}) {
+				t.Fatalf("%s %q, want %s", got.CI, got.FailedChecks, step.want)
+			}
+		})
+	}
+}
+
 // Model horizon sunrise#3932: a conflicting PR runs no pull_request workflows, and its head's only check was a skipped job.
 // Skipped contexts alone are no CI, never a pass; one that ran beside them still decides.
 func TestOnlySkippedChecksAreNoCI(t *testing.T) {
