@@ -290,8 +290,8 @@ func TestCancelledRunStartedByHandIsNoPass(t *testing.T) {
 }
 
 // Model horizon sunrise#3932: a conflicting PR runs no pull_request workflows, and its head's only check was a skipped job.
-// Skipped contexts alone are no CI, never a pass; one that ran beside them still decides.
-func TestOnlySkippedChecksAreNoCI(t *testing.T) {
+// Skipped and neutral contexts alone are no CI, never a pass; one that ran beside them still decides.
+func TestOnlySkippedOrNeutralChecksAreNoCI(t *testing.T) {
 	suites := []fakegithub.Suite{{Status: "COMPLETED", Conclusion: "SKIPPED", App: "github-actions", Workflow: "proof", Runs: 1}}
 	for _, step := range []struct {
 		name   string
@@ -300,7 +300,9 @@ func TestOnlySkippedChecksAreNoCI(t *testing.T) {
 	}{
 		{"only skipped", []fakegithub.Check{{Name: "Proof", Conclusion: "SKIPPED"}}, contract.PrCINone},
 		{"skipped beside a pass", []fakegithub.Check{{Name: "Proof", Conclusion: "SKIPPED"}, {Name: "build", Conclusion: "SUCCESS"}}, contract.PrCISuccess},
-		{"skipped beside a neutral run", []fakegithub.Check{{Name: "Proof", Conclusion: "SKIPPED"}, {Name: "scan", Conclusion: "NEUTRAL"}}, contract.PrCISuccess},
+		{"skipped beside a neutral run", []fakegithub.Check{{Name: "Proof", Conclusion: "SKIPPED"}, {Name: "scan", Conclusion: "NEUTRAL"}}, contract.PrCINone},
+		{"only neutral", []fakegithub.Check{{Name: "CodeRabbit", Conclusion: "NEUTRAL"}}, contract.PrCINone},
+		{"neutral beside a pass", []fakegithub.Check{{Name: "CodeRabbit", Conclusion: "NEUTRAL"}, {Name: "build", Conclusion: "SUCCESS"}}, contract.PrCISuccess},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			c, server, at := client(t)
