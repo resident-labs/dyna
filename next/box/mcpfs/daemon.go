@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -251,6 +252,15 @@ func (d *Daemon) RegisterScope(scope string) (string, error) {
 		}
 	}
 	bridge := newBoxBridge(d.fs, scope, sockPath, treeDir, listener, mounted)
+	if mounted != nil {
+		var tree unix.Stat_t
+		if err := unix.Lstat(treeDir, &tree); err != nil {
+			bridge.close()
+			d.fs.Remove(scope)
+			return "", fmt.Errorf("stat scope %s at %s: %w", scope, treeDir, err)
+		}
+		bridge.connection = strconv.FormatUint(uint64(unix.Minor(tree.Dev)), 10)
+	}
 	d.mu.Lock()
 	d.boxes[scope] = bridge
 	d.mu.Unlock()
@@ -348,6 +358,7 @@ type boxBridge struct {
 	treeDir    string
 	listener   net.Listener
 	mounted    *fuse.Server
+	connection string // the mount's entry in /sys/fs/fuse/connections
 	server     *http.Server
 
 	mu      sync.Mutex
@@ -422,6 +433,14 @@ func (b *boxBridge) close() {
 	}
 	_ = b.server.Close()
 	if b.mounted != nil {
+		// Unmount waits for the kernel to end the connection, which never happens while
+		// another mount namespace (Podman's, on a host whose / is private) keeps a copy.
+		// The box is gone, so end the connection first.
+		if b.connection != "" {
+			if err := os.WriteFile(filepath.Join("/sys/fs/fuse/connections", b.connection, "abort"), []byte("1"), 0); err != nil {
+				log.Printf("mcpfs close %s: abort connection: %v", b.scope, err)
+			}
+		}
 		if err := b.mounted.Unmount(); err != nil && b.treeDir != "" {
 			_ = exec.Command("fusermount3", "-uz", "--", b.treeDir).Run()
 		}

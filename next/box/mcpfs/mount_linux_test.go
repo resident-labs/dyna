@@ -1,6 +1,7 @@
 package mcpfs
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestMount(t *testing.T) {
@@ -138,4 +140,61 @@ func TestMount(t *testing.T) {
 			}
 		})
 	}
+}
+
+// On a host whose / is private, Podman's mount namespace keeps its own copy of a
+// box's mount, so the host's unmount does not end the FUSE connection.
+func TestUnregisterEndsMountHeldByAnotherNamespace(t *testing.T) {
+	device, err := os.OpenFile("/dev/fuse", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("FUSE device unavailable: %v", err)
+	}
+	device.Close()
+	for _, bin := range []string{"fusermount3", "unshare"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skip(err)
+		}
+	}
+	d := NewDaemon(DaemonConfig{SocketsDir: t.TempDir()})
+	if _, err := d.RegisterScope("box_a"); err != nil {
+		t.Fatal(err)
+	}
+	holder := exec.Command("unshare", "--user", "--map-root-user", "--mount", "--propagation", "private", "sh", "-c", "echo held; exec cat")
+	stdin, err := holder.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := holder.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stdin.Close()
+		_ = holder.Wait()
+	})
+	if held, _ := bufio.NewReader(stdout).ReadString('\n'); held != "held\n" {
+		t.Skip("cannot create a user and mount namespace")
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		if err := d.UnregisterScope("box_a"); err != nil {
+			done <- err
+			return
+		}
+		_, err := d.RegisterScope("box_b")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("closing one box blocked the next one")
+	}
+	d.closeAllBoxes()
 }
