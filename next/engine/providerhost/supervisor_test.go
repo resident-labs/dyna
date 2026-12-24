@@ -50,15 +50,6 @@ case "$1" in
    exists) test ! -e unknown || exit 125; test -f "$3";;
    inspect)
     test "$3" = --format
-    if test "$4" = '{{.ID}} {{.HostConfig.Memory}}'; then
-      test "$5" = --
-      shift 5
-      for id do
-        test ! -e skip-budget || continue
-        echo "$id $(cat "$id.limit")"
-      done
-      exit 0
-    fi
     test "$4" = '{{.ID}} {{.State.Running}} {{index .Config.Labels "dyna.provider.activation"}} {{.State.Pid}}'
     test ! -e bad-inspect || exit 125
     pid=${FAKE_INIT_PID-$PPID}
@@ -73,9 +64,7 @@ case "$1" in
     for f in *.limit; do if test -f "$f" && grep -qs " ${4##*=}$" "$(cat "${f%.limit}")"; then echo "${f%.limit}"; fi; done
     exit 0;;
   esac
-  test "$4" = label=dyna.provider.activation
-  test "$2" = --all && test "$5" = --quiet && test "$6" = --no-trunc || exit 125
-  for f in *.limit; do if test -f "$f"; then echo "${f%.limit}"; fi; done;;
+  exit 125;;
  run)
   test "${FIXTURE_SCOPE:-}" = 1
   case "$*" in
@@ -98,7 +87,7 @@ case "$1" in
   done
   case "$*" in
     *" --memory=1g "*" provider-runtime smoke-worker 1"*) echo 1073741824 > "$id.limit";;
-    *" --memory=2g "*" provider-runtime pig 2"*) echo 2147483648 > "$id.limit";;
+    *" --memory=16g "*" provider-runtime pig 16"*) echo 17179869184 > "$id.limit";;
     *" --memory=4g "*" 4"*) echo 4294967296 > "$id.limit";;
     *" --cpus=4 --memory=8g --memory-swap=8g --pids-limit=2048 "*" provider-runtime agy 8"*) echo 8589934592 > "$id.limit";;
     *) exit 125;;
@@ -192,15 +181,11 @@ func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	}
 	t.Cleanup(func() { os.RemoveAll(runtimeDir) })
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
-	meminfo := filepath.Join(root, "meminfo")
-	if err := os.WriteFile(meminfo, []byte("MemTotal: 32006052 kB\nMemAvailable: 23068672 kB\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	return fixtureSupervisor(root, binary)
 }
 
 func fixtureSupervisor(root, binary string) (*Supervisor, private.Activation) {
-	return &Supervisor{Layout: box.Layout{HostData: root, Data: root}, Binary: binary, meminfo: filepath.Join(root, "meminfo")}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
+	return &Supervisor{Layout: box.Layout{HostData: root, Data: root}, Binary: binary}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
 }
 
 func logCalls(t *testing.T) string {
@@ -587,33 +572,46 @@ func TestBootReceiptSurvivesDeployButCannotBindRestartedRuntime(t *testing.T) {
 	}
 }
 
-func TestConcurrentProviderBudgetIncludesIdleContainers(t *testing.T) {
+// The limits add up to more than most hosts have. They only contain a runaway worker, so no provider keeps another from starting.
+func TestConcurrentProvidersLaunchWithTheirOwnLimits(t *testing.T) {
 	s, a := fixture(t)
-	if err := os.WriteFile(s.meminfo, []byte("MemTotal: 14680064 kB\nMemAvailable: 13631488 kB\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	results := make(chan error, 6)
 	for _, p := range []contract.AccountProvider{"a", "b", "c", "d", "e", "f"} {
 		target := a
 		target.Provider = p
 		go func() { results <- s.Start(t.Context(), target) }()
 	}
-	denied := 0
 	for range 6 {
-		err := <-results
-		if errors.Is(err, ErrCapacity) {
-			denied++
-		} else if err != nil {
+		if err := <-results; err != nil {
 			t.Fatal(err)
 		}
 	}
 	commands := logCalls(t)
-	if denied != 1 || strings.Count(commands, "run --detach") != 5 {
-		t.Fatalf("concurrent provider budget: denied %d", denied)
-	}
-	for _, flag := range []string{"--cpus=2", "--memory=2g", "--memory-swap=2g", "--pids-limit=1024", "size=512m"} {
-		if strings.Count(commands, flag) != 5 {
+	for _, flag := range []string{"run --detach", "--cpus=4", "--memory=16g", "--memory-swap=16g", "--pids-limit=5120", "size=512m"} {
+		if strings.Count(commands, flag) != 6 {
 			t.Errorf("missing %s", flag)
+		}
+	}
+}
+
+func TestWorkerSmokeRefreshLaunchesWithOneGiB(t *testing.T) {
+	s, a := fixture(t)
+	ctx := t.Context()
+	if err := s.start(ctx, a, workerSmoke, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StopForRefresh(ctx, a, nil); err != nil {
+		t.Fatal(err)
+	}
+	b := a
+	b.Generation++
+	if err := s.startRefresh(ctx, a, b, nil, workerSmoke); err != nil {
+		t.Fatal(err)
+	}
+	commands := logCalls(t)
+	for _, flag := range []string{"--cpus=1 ", "--memory=1g ", "--memory-swap=1g ", "--pids-limit=256 ", "size=256m,", "provider-runtime smoke-worker 1"} {
+		if strings.Count(commands, flag) != 2 {
+			t.Errorf("expected both worker launches to use %s: %s", flag, commands)
 		}
 	}
 }

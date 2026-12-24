@@ -162,9 +162,6 @@ func TestIgnoredRootlessLimitsPreventReadiness(t *testing.T) {
 	if err := checkLimits(dir, Standard); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkLimits(dir, PiG); err == nil {
-		t.Fatal("unscaled cgroup accepted for a PiG reservation")
-	}
 	for name, value := range limits {
 		write(name, "max\n")
 		if err := checkLimits(dir, Standard); err == nil {
@@ -180,15 +177,17 @@ func TestIgnoredRootlessLimitsPreventReadiness(t *testing.T) {
 	if err := checkLimits(dir, Standard); err == nil {
 		t.Fatal("Antigravity limits accepted for a Vibe reservation")
 	}
-	write("memory.max", "2147483648\n")
-	write("cpu.max", "200000 100000\n")
-	write("pids.max", "1025\n")
+	write("memory.max", "17179869184\n")
+	write("pids.max", "5121\n")
 	if err := checkLimits(dir, PiG); err == nil {
 		t.Fatal("excess PiG task limit accepted")
 	}
-	write("pids.max", "1024\n")
+	write("pids.max", "5120\n")
 	if err := checkLimits(dir, PiG); err != nil {
 		t.Fatalf("PiG provider capacity: %v", err)
+	}
+	if err := checkLimits(dir, Agy); err == nil {
+		t.Fatal("PiG limits accepted for Antigravity")
 	}
 	if err := checkLimits(dir, WorkerSmoke); err == nil {
 		t.Fatal("unscaled cgroup accepted for the synthetic worker")

@@ -78,7 +78,7 @@ func TestSwitchRetriesInspectionWithoutReplayingLaunch(t *testing.T) {
 }
 
 func TestSwitchRetriesReadOnlyChecks(t *testing.T) {
-	for _, command := range []string{"container exists", "ps --all", "exec"} {
+	for _, command := range []string{"container exists", "exec"} {
 		t.Run(command, func(t *testing.T) {
 			s, a := fixture(t)
 			if err := os.WriteFile(filepath.Join(s.Layout.Data, "busy"), []byte(command), 0600); err != nil {

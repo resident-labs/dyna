@@ -65,7 +65,7 @@ func LinkReady(ctx context.Context) {
 	}
 }
 
-// Serialize budget checks and reservations across providers in this engine.
+// Serialize launches across providers in this engine.
 var startLock sync.Mutex
 
 // Supervisor records one immutable boot receipt per activation. The account
@@ -74,7 +74,6 @@ type Supervisor struct {
 	Layout           box.Layout
 	Binary           string
 	ActivationServes func(context.Context, private.Activation) (bool, error)
-	meminfo          string // defaults to /proc/meminfo
 	mu               sync.Mutex
 	exits            map[contract.AccountProvider]*exit
 	revoked          map[contract.AccountProvider]int64
@@ -310,15 +309,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 	}
 	var expected podman.ProviderSpec
 	if fresh {
-		var budget provider.Budget
-		err = retryPodman(ctx, a, "checking provider memory reservations", func(check context.Context) error {
-			budget, err = s.budget(check, a.Provider, smoke)
-			return err
-		})
-		if err != nil {
-			return err
-		}
-		expected, err = s.launch(ctx, a, smoke, budget, lock, restore)
+		expected, err = s.launch(ctx, a, smoke, lock, restore)
 		if err != nil {
 			return err
 		}
@@ -408,11 +399,20 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 
 // launch returns exactly the identity and mounts used for this activation.
 // Never rediscover expected paths from a later binary or from Podman inspect.
-func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smokeMode, budget provider.Budget, lock *os.File, restore *refresh) (podman.ProviderSpec, error) {
+func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smokeMode, lock *os.File, restore *refresh) (podman.ProviderSpec, error) {
 	if !filepath.IsAbs(s.Binary) || strings.Contains(s.Binary, ":") {
 		return podman.ProviderSpec{}, errors.New("invalid runtime binary mount")
 	}
 	spec := podman.ProviderSpec{Name: name(a), ActivationLabel: identity(a), ReadOnlyBinds: map[string]string{runtimeBinary: s.Binary}}
+	// Launching takes no memory worth waiting for. Workers wait for it as they start.
+	budget := provider.PiG
+	if smoke == workerSmoke {
+		budget = provider.WorkerSmoke
+	} else if smoke == proofSmoke || a.Provider == contract.ProviderVibe {
+		budget = provider.Standard
+	} else if a.Provider == contract.ProviderAgy {
+		budget = provider.Agy
+	}
 	gb := strconv.Itoa(int(budget))
 	tmpfs := podman.ProviderTmpfsOptions
 	switch budget {

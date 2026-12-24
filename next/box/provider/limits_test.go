@@ -64,3 +64,28 @@ func TestPressureKeepsLiveLinksAndDefersWorkerStarts(t *testing.T) {
 	<-m.workers["parked"].done
 	<-m.workers["fresh"].done
 }
+
+// A busy PiG runtime grows only into memory that is free on the host. Its share stays open to it however full the host is.
+func TestPiGGrowsOnlyIntoFreeHostMemory(t *testing.T) {
+	m := manager{adapter: "pig", cgroup: testCgroup(t), meminfo: filepath.Join(t.TempDir(), "meminfo")}
+	for _, c := range []struct{ name, anon, host, want string }{
+		{"its share on a full host", "1610612735", "MemTotal: 32000000 kB\nMemAvailable: 0 kB\n", ""},
+		{"past its share with room on the host", "1610612736", "MemTotal: 32000000 kB\nMemAvailable: 8000001 kB\n", ""},
+		{"past its share with a quarter left", "1610612736", "MemTotal: 32000000 kB\nMemAvailable: 8000000 kB\n", MemoryPressure},
+		{"past its share on an unreadable host", "1610612736", "", MemoryPressure},
+		{"its own limit on an empty host", "12884901888", "MemTotal: 32000000 kB\nMemAvailable: 31000000 kB\n", MemoryPressure},
+	} {
+		for path, text := range map[string]string{
+			filepath.Join(m.cgroup, "memory.max"):  "17179869184\n",
+			filepath.Join(m.cgroup, "memory.stat"): "anon " + c.anon + "\nshmem 0\n",
+			m.meminfo:                              c.host,
+		} {
+			if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := m.capacityRefusal(); got != c.want {
+			t.Errorf("%s: refusal %q, want %q", c.name, got, c.want)
+		}
+	}
+}

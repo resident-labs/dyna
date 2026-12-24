@@ -192,7 +192,7 @@ func (b *Boxes) controlPlane(data string) {
 				load.CPUUsed = b.cpuCores(string(stat), goruntime.NumCPU())
 			}
 			if mem, err := os.ReadFile(filepath.Join(root, "meminfo")); err == nil {
-				load.MemBytes, load.MemUsed = podman.LocalMemory(string(mem))
+				load.MemBytes, load.MemUsed = box.LocalMemory(string(mem))
 			}
 			load.DiskBytes, load.DiskUsed = podman.LocalDisk(b.Context, data)
 			b.record(contract.ControlPlane, true, load, now)
