@@ -707,6 +707,64 @@ func TestHungHostDoesNotStallLeaseOrScaling(t *testing.T) {
 	}
 }
 
+// 2026-12-24: 24 listeners took turns looking at a host that answered in 11 seconds, so a job waited minutes for the turn of its
+// own listener. Listeners that wait together share one look, also at a host that hangs, and each sees the runners the ones
+// before it started.
+func TestListenersThatWaitTogetherShareOneLook(t *testing.T) {
+	f := newFixture(0)
+	f.store.hosts[0].MemBytes = 256 * box.GiB
+	f.pool.SurveyLimit = 50 * time.Millisecond
+	hung := f.addHost(readyHost("hung", 64*box.GiB))
+	hung.hangList = true
+	pve := f.drivers["pve"]
+
+	f.pool.mu.Lock()
+	var listeners sync.WaitGroup
+	for _, size := range Sizes {
+		listeners.Go(func() { f.scaleSize(size, 1) })
+	}
+	for f.pool.asks.Load() < int64(len(Sizes)) {
+		runtime.Gosched()
+	}
+	f.pool.mu.Unlock()
+	listeners.Wait()
+	if pve.listCalls != 1 || hung.listCalls != 1 {
+		t.Fatalf("%d listeners looked %d times at pve and %d times at the host that hangs", len(Sizes), pve.listCalls, hung.listCalls)
+	}
+	slots := make(map[int]bool)
+	for _, runner := range pve.runners {
+		slots[runner.Slot] = true
+	}
+	if len(pve.runners) != len(Sizes) || len(slots) != len(Sizes) {
+		t.Fatalf("runners %+v", pve.runners)
+	}
+
+	// A job that ended since is only gone in a new look, which the next poll takes.
+	pve.runners = nil
+	f.scale(1)
+	if pve.listCalls != 2 || len(pve.runners) != 1 {
+		t.Fatalf("a later poll: %d looks, runners %+v", pve.listCalls, pve.runners)
+	}
+}
+
+// A listener that waited behind a tick, or behind a start with an unclear end, must not use the look from before it.
+func TestAWaitingListenerLooksAgainAfterATickOrAFailedStart(t *testing.T) {
+	f := newFixture(0)
+	defer f.stop()
+	pve := f.drivers["pve"]
+	waiting := f.pool.asks.Add(1)
+	f.tick(t)
+	if _, err := f.pool.survey(t.Context(), true, waiting); err != nil || pve.listCalls != 2 {
+		t.Fatalf("after a tick: %d looks, %v", pve.listCalls, err)
+	}
+	waiting = f.pool.asks.Add(1)
+	pve.startErr = errors.New("connection lost")
+	f.scale(1)
+	if _, err := f.pool.survey(t.Context(), true, waiting); err != nil || pve.listCalls != 4 {
+		t.Fatalf("after a failed start: %d looks, %v", pve.listCalls, err)
+	}
+}
+
 func TestTurningOffWhileAHostIsDownKeepsLooking(t *testing.T) {
 	f := newFixture(1)
 	f.scale(1)
