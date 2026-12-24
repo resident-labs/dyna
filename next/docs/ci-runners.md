@@ -328,6 +328,9 @@ it outside any job container.
   the engine. Queued jobs wait. The next listener reads the assigned count and
   starts their runners. A session left by a crash holds the set for a few seconds,
   and the engine retries until it clears. Two engines cannot share a set.
+- **A host answers slowly:** polls take turns placing runners, and the ones that wait
+  together share one look at the hosts. So a job waits for two looks at most, and not
+  for one per repository and size.
 - **Host drops off the network mid-job:** the host leaves the capacity GitHub sees,
   and jobs go to other hosts. GitHub shows the runner offline within about a minute
   and fails its job after about 10. A rerun picks another runner. The hourly reap
