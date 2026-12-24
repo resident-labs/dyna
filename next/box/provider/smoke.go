@@ -14,7 +14,7 @@ import (
 // SmokeWorker is a loopback fixture for the operator's provider-smoke command.
 // Its first native file is a random value that must survive a strict resume.
 func SmokeWorker(ctx context.Context, client *http.Client) error {
-	home := os.Getenv("HOME")
+	home := Home(ctx)
 	sessions := filepath.Join(home, "sessions")
 	file := filepath.Join(sessions, "fixture.jsonl")
 	if !Resuming(ctx) {

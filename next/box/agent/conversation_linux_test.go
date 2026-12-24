@@ -777,12 +777,14 @@ func TestAgyActiveTurnAcrossEngineRestart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Chdir(t.TempDir())
+	if err := os.Mkdir(filepath.Join(home, "cwd"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	log := filepath.Join(home, "wire")
 	t.Setenv("FAKE_AGY_LOG", log)
 	hello := workerHello()
 	worker := fakeAgyWorker(t, &hello)
+	worker.home = home
 	start := contract.TurnStart{Turn: "active", Conversation: &contract.ConversationStart{Generation: hello.Generation}, Model: hello.Model, Inputs: []contract.TurnInput{{Delivery: 1, Text: "hold restart-fixture"}}}
 	active := make(chan struct{}, 1)
 	result := make(chan contract.TurnOutputRequest, 1)

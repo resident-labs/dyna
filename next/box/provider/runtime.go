@@ -126,6 +126,7 @@ type manager struct {
 	scratch  scratch
 	slots    chan struct{}
 	mu       sync.Mutex
+	shared   *sharedWorker      // runs every conversation of an adapter that shares; replaced once it has died
 	scanning bool               // one fresh admission measures the tree at a time
 	workers  map[string]*worker // nil is a tombstone; the key can never start again
 }
@@ -160,7 +161,7 @@ func supervise(ctx context.Context, socket, binary, adapter, cgroup string, stor
 	defer stop()
 	boot := rand.Text()
 	m := manager{ctx: ctx, binary: binary, adapter: adapter, cgroup: cgroup, meminfo: "/proc/meminfo", scratch: storage, workers: workers}
-	// Allow 256 MiB per native CLI. PiG runs in-process without a slot cap.
+	// Allow 256 MiB per native CLI. PiG conversations share one process without a slot cap.
 	switch adapter {
 	case "agy":
 		m.slots = make(chan struct{}, 4*int(Agy))
@@ -203,6 +204,9 @@ func supervise(ctx context.Context, socket, binary, adapter, cgroup string, stor
 			if w != nil {
 				<-w.done
 			}
+		}
+		if m.shared != nil {
+			m.shared.close()
 		}
 	}()
 	for {
@@ -492,57 +496,31 @@ func (m *manager) startWorker(key, home string) (*worker, error) {
 	}
 	defer file.Close()
 	ctx, cancel := context.WithCancel(m.ctx)
-	cmd := exec.CommandContext(ctx, m.binary, "provider-worker")
-	if m.adapter == "smoke" {
-		cmd.Args = append(cmd.Args, "smoke")
-	}
-	cmd.ExtraFiles = []*os.File{file}
-	cmd.Dir = cwd
-	cmd.Env = []string{"DYNA_PROVIDER_ADAPTER=" + m.adapter, "HOME=" + home, "TMPDIR=" + home, "PI_CODING_AGENT_DIR=" + filepath.Join(home, "pi"), "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
-	if m.proxy != "" {
-		cmd.Env = append(cmd.Env, "DYNA_PROVIDER_PROXY="+m.proxy)
-	}
-	if resume {
-		cmd.Env = append(cmd.Env, "DYNA_RESUME=1")
-	}
-	var stderrReader *os.File
-	if r, pw, pipeErr := os.Pipe(); pipeErr == nil {
-		cmd.Stderr = pw
-		stderrReader = r
-		defer pw.Close()
-	}
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 5 * time.Second
-	if err := cmd.Start(); err != nil {
-		if stderrReader != nil {
-			stderrReader.Close()
+	shortKey := key[:min(12, len(key))]
+	start := m.startProcess
+	if m.shares() {
+		start = func(ctx context.Context, home string, resume bool, file *os.File, _ string) (func() workerEnd, error) {
+			return m.startShared(ctx, home, resume, file)
 		}
+	}
+	wait, err := start(ctx, home, resume, file, shortKey)
+	if err != nil {
 		cancel()
 		return nil, err
-	}
-	shortKey := key[:min(12, len(key))]
-	if stderrReader != nil {
-		stopPipe := context.AfterFunc(m.ctx, func() { stderrReader.Close() })
-		go func() {
-			defer stopPipe()
-			defer stderrReader.Close()
-			logWorkerStderr(stderrReader, m.adapter, shortKey)
-		}()
 	}
 	started = true
 	w := &worker{home: home, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(w.done)
 		defer cancel()
-		_ = cmd.Wait()
-		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == ParkedExit && os.Remove(socket) == nil {
+		end := wait()
+		if end.code == ParkedExit && os.Remove(socket) == nil {
 			w.expires = time.Now().Add(parkLifetime)
 			w.parked, w.clean = true, true
 			return
 		}
-		// CommandContext can return ctx.Err even after a graceful exit.
-		// The worker exits zero only after joining its native children.
-		w.clean = cmd.ProcessState != nil && cmd.ProcessState.Success()
+		// The worker ends with zero only after joining its native children.
+		w.clean = end.code == 0
 		if w.clean {
 			w.lost = true
 			w.clean = RemoveScratch(home) == nil
@@ -550,10 +528,61 @@ func (m *manager) startWorker(key, home string) (*worker, error) {
 		}
 		_ = os.Remove(socket)
 		if m.ctx.Err() == nil {
-			log.Printf("provider worker exited uncleanly: adapter=%s key=%s %s", m.adapter, shortKey, formatExit(cmd.ProcessState))
+			log.Printf("provider worker exited uncleanly: adapter=%s key=%s %s", m.adapter, shortKey, end.how)
 		}
 	}()
 	return w, nil
+}
+
+// startProcess runs a conversation in a process of its own.
+func (m *manager) startProcess(ctx context.Context, home string, resume bool, listener *os.File, key string) (func() workerEnd, error) {
+	cmd := m.workerCommand(ctx, home, home)
+	cmd.Dir = filepath.Join(home, "cwd")
+	cmd.ExtraFiles = []*os.File{listener}
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = stopGrace
+	if resume {
+		cmd.Env = append(cmd.Env, "DYNA_RESUME=1")
+	}
+	if err := m.startCommand(cmd, key); err != nil {
+		return nil, err
+	}
+	return func() workerEnd {
+		// It can return ctx.Err even after a graceful exit.
+		_ = cmd.Wait()
+		return workerEnd{cmd.ProcessState.ExitCode(), formatExit(cmd.ProcessState)}
+	}, nil
+}
+
+func (m *manager) workerCommand(ctx context.Context, home, temp string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, m.binary, "provider-worker")
+	if m.adapter == "smoke" {
+		cmd.Args = append(cmd.Args, "smoke")
+	}
+	cmd.Env = []string{"DYNA_PROVIDER_ADAPTER=" + m.adapter, "HOME=" + home, "TMPDIR=" + temp, "PI_CODING_AGENT_DIR=" + filepath.Join(home, "pi"), "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
+	if m.proxy != "" {
+		cmd.Env = append(cmd.Env, "DYNA_PROVIDER_PROXY="+m.proxy)
+	}
+	return cmd
+}
+
+// startCommand starts a worker process and passes its stderr to the log.
+func (m *manager) startCommand(cmd *exec.Cmd, key string) error {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer writer.Close()
+	cmd.Stderr = writer
+	if err := cmd.Start(); err != nil {
+		reader.Close()
+		return err
+	}
+	go func() {
+		defer reader.Close()
+		logWorkerStderr(reader, m.adapter, key)
+	}()
+	return nil
 }
 
 func formatExit(state *os.ProcessState) string {

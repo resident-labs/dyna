@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,14 +20,17 @@ import (
 // A broken engine stream and an answered refusal keep the native session.
 // Losing ACP during a prompt, on the other hand, must retire the worker.
 func TestAgyConversationSurvivesLinkButNotInterruptedProcess(t *testing.T) {
-	home, cwd := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Chdir(cwd)
+	home := t.TempDir()
+	cwd := filepath.Join(home, "cwd")
+	if err := os.Mkdir(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
 	log := filepath.Join(home, "fake.log")
 	t.Setenv("FAKE_AGY_LOG", log)
 	t.Setenv("FAKE_AGY_UNIQUE_SESSIONS", "1")
 	hello := workerHello()
 	worker := fakeAgyWorker(t, &hello)
+	worker.home = home
 	turns := make(chan contract.TurnStart, 1)
 	outputs := make(chan contract.TurnOutputRequest, 4)
 	reading, replayed := make(chan struct{}), make(chan struct{})

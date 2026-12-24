@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -53,7 +54,13 @@ func TestMain(m *testing.M) {
 		if err != nil {
 			return err
 		}
-		home := os.Getenv("HOME")
+		home := Home(ctx)
+		if os.Getenv("DYNA_PROVIDER_SHARED") == "1" {
+			if dir == home || dir != os.Getenv("HOME") {
+				return errors.New("shared process works in a conversation's folder")
+			}
+			dir = filepath.Join(home, "cwd")
+		}
 		files, err := os.ReadDir(dir)
 		if err != nil || len(files) != 0 || filepath.Dir(dir) != home || os.Getenv("TEST_KEY") != "" {
 			return errors.New("private worker paths or environment violated")
@@ -62,12 +69,23 @@ func TestMain(m *testing.M) {
 		if err != nil {
 			return err
 		}
+		order, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		if string(order) == "hang" {
+			// A conversation that ignores its stop, as after a deadlock.
+			ctx = context.WithoutCancel(ctx)
+		}
+		if string(order) == "close slowly" {
+			SetIdleCheck(ctx, 50*time.Millisecond, func() bool { return true })
+			defer time.Sleep(11 * time.Second)
+		}
 		for {
 			req, _ := http.NewRequestWithContext(ctx, "GET", "http://dyna/channel", nil)
 			req.Header.Set("Home", home)
 			req.Header.Set("Proxy", Proxy(ctx))
 			req.Header.Set("Adapter", string(Adapter(ctx)))
+			req.Header.Set("Process", strconv.Itoa(os.Getpid()))
+			req.Header.Set("Resuming", strconv.FormatBool(Resuming(ctx)))
 			resp, err = client.Do(req)
 			if err == nil {
 				io.Copy(io.Discard, resp.Body)
@@ -274,7 +292,7 @@ func TestRetireConfirmsAfterWorkerCrash(t *testing.T) {
 	done := make(chan error, 1)
 	storage := testScratch(t)
 	cgroup := testCgroup(t)
-	go func() { done <- supervise(ctx, socket, launcher, "pig", cgroup, storage, "") }()
+	go func() { done <- supervise(ctx, socket, launcher, "agy", cgroup, storage, "") }()
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	key := strings.Repeat("d", 64)
