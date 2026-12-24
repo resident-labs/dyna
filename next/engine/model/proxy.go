@@ -31,11 +31,15 @@ func NewProxy(dir, authDir, managementKey string) (*Proxy, error) {
 	if managementKey == "" {
 		return nil, fmt.Errorf("model: management key is required")
 	}
-	var secret [32]byte
-	if _, err := rand.Read(secret[:]); err != nil {
-		return nil, err
+	path := filepath.Join(dir, "config.yaml")
+	key := storedClientKey(path)
+	if key == "" {
+		var secret [32]byte
+		if _, err := rand.Read(secret[:]); err != nil {
+			return nil, err
+		}
+		key = hex.EncodeToString(secret[:])
 	}
-	key := hex.EncodeToString(secret[:])
 	managementHash, err := bcrypt.GenerateFromPassword([]byte(managementKey), bcrypt.DefaultCost)
 	if err != nil {
 		return nil, err
@@ -104,7 +108,6 @@ func NewProxy(dir, authDir, managementKey string) (*Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, "config.yaml")
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
 		return nil, err
@@ -121,6 +124,26 @@ func NewProxy(dir, authDir, managementKey string) (*Proxy, error) {
 	}
 	owned = false
 	return &Proxy{Listener: listener, Config: path, Socket: socket, clientKey: key, client: unixClient(socket)}, nil
+}
+
+// storedClientKey returns the key of the configuration that the previous engine wrote, or nothing. The proxy derives the names
+// under which it sends tools to Claude from this key. Tools come first in a request, so a new key at every start would make
+// each conversation miss its whole prompt cache and pay for writing it again.
+func storedClientKey(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var stored struct {
+		APIKeys []string `yaml:"api-keys"`
+	}
+	if yaml.Unmarshal(data, &stored) != nil || len(stored.APIKeys) != 1 {
+		return ""
+	}
+	if key, err := hex.DecodeString(stored.APIKeys[0]); err != nil || len(key) != 32 {
+		return ""
+	}
+	return stored.APIKeys[0]
 }
 
 // Handler binds a route to a session, its permitted models and the engine's credential policy.
