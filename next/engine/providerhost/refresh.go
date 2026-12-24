@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -163,12 +162,9 @@ func refreshHomes(root *os.File, workers []private.RefreshWorker) (map[string]re
 func (s *Supervisor) CheckRefresh(ctx context.Context, source private.Activation, workers []private.RefreshWorker) (present []private.RefreshWorker, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := s.ProbePublished(ctx, source); err != nil {
+	container, err := s.probePublished(ctx, source)
+	if err != nil {
 		return nil, err
-	}
-	id, _, err := s.receipt(source)
-	if err != nil || id == "" {
-		return nil, ErrRuntimeLost
 	}
 	dir, err := s.scratch(source, false)
 	if err != nil {
@@ -179,12 +175,11 @@ func (s *Supervisor) CheckRefresh(ctx context.Context, source private.Activation
 		return nil, ErrRefreshUnsafe
 	}
 	defer root.Close()
-	mounted, err := exec.CommandContext(ctx, "podman", "exec", id, "stat", "-c", "%d:%i", provider.ScratchDir).Output()
-	var stat unix.Stat_t
+	mounted, err := os.Stat(filepath.Join(container, provider.ScratchDir))
 	if err != nil {
 		return nil, ErrDisconnected
 	}
-	if unix.Fstat(int(root.Fd()), &stat) != nil || string(mounted) != fmt.Sprintf("%d:%d\n", stat.Dev, stat.Ino) {
+	if own, err := root.Stat(); err != nil || !os.SameFile(mounted, own) {
 		return nil, ErrRefreshUnsafe
 	}
 	homes, err := refreshHomes(root, workers)

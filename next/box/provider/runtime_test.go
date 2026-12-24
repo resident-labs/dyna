@@ -115,14 +115,8 @@ func testReconnect(t *testing.T, adapter string) {
 		proxy string
 		close func()
 	}
-	attach := func(key string) connection {
+	attach := func(key string, server net.Conn) connection {
 		t.Helper()
-		server, client := net.Pipe()
-		go func() { defer client.Close(); _ = link(ctx, socket, request{"attach", key, boot}, client, client) }()
-		var reply [1]byte
-		if _, err := io.ReadFull(server, reply[:]); err != nil || string(reply[:]) != LinkReady {
-			t.Fatalf("attach preamble %q: %v", reply, err)
-		}
 		got := make(chan connection, 1)
 		go ServeLink(ctx, server, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -146,9 +140,21 @@ func testReconnect(t *testing.T, adapter string) {
 			return connection{}
 		}
 	}
+	open := func(key string) net.Conn {
+		t.Helper()
+		answer, err := ask(ctx, socket, "attach", key, boot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := Dial(ctx, "/", answer)
+		if err != nil {
+			t.Fatalf("worker at %q: %v", answer, err)
+		}
+		return conn
+	}
 	first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	a := attach(first)
-	b := attach(second)
+	a := attach(first, open(first))
+	b := attach(second, open(second))
 	defer b.close()
 	if a.proxy != b.proxy || adapter == "pig" && a.proxy != "" || adapter != "pig" && !strings.HasPrefix(a.proxy, "127.0.0.1:") {
 		t.Fatalf("unexpected %s exit: %q %q", adapter, a.proxy, b.proxy)
@@ -165,39 +171,48 @@ func testReconnect(t *testing.T, adapter string) {
 	if err := os.WriteFile(filepath.Join(cgroup, file), []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var refusal strings.Builder
-	if err := link(ctx, socket, request{"attach", strings.Repeat("c", 64), boot}, nil, &refusal); err != nil || refusal.String() != pressure {
-		t.Fatalf("pressure response %q: %v", refusal.String(), err)
+	if answer, err := ask(ctx, socket, "attach", strings.Repeat("c", 64), boot); err != nil || answer != pressure {
+		t.Fatalf("pressure response %q: %v", answer, err)
 	}
 	a.close()
-	again := attach(first)
+	// An older engine, as after a rollback, reaches the same worker through its command in the container.
+	server, client := net.Pipe()
+	go func() { defer client.Close(); _ = link(ctx, socket, request{"attach", first, boot}, client, client) }()
+	var preamble [1]byte
+	if _, err := io.ReadFull(server, preamble[:]); err != nil || string(preamble[:]) != LinkReady {
+		t.Fatalf("attach preamble %q: %v", preamble, err)
+	}
+	again := attach(first, server)
 	defer again.close()
 	if again.home != a.home || len(calls) != 0 {
 		t.Fatal("reconnect replaced worker or repeated a call")
 	}
 	// After a restart the background reaper and the next bind can ask
 	// concurrently. Both must join the same exit; a later retry is final too.
-	retire := func() error { return link(ctx, socket, request{"retire", first, boot}, nil, nil) }
+	retire := func(key string) error {
+		if answer, err := ask(ctx, socket, "retire", key, boot); err != nil || answer != Retired {
+			return fmt.Errorf("retirement answer %q: %w", answer, err)
+		}
+		return nil
+	}
 	reaped := make(chan error, 1)
-	go func() { reaped <- retire() }()
-	if err := errors.Join(retire(), <-reaped, retire()); err != nil {
+	go func() { reaped <- retire(first) }()
+	if err := errors.Join(retire(first), <-reaped, retire(first)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(a.home); !os.IsNotExist(err) {
 		t.Errorf("retired native state remains: %v", err)
 	}
-	var reply strings.Builder
-	if err := link(ctx, socket, request{"attach", first, boot}, nil, &reply); err != nil || reply.String() != ConversationLost {
-		t.Fatalf("retired generation reopened: %v", err)
+	if answer, err := ask(ctx, socket, "attach", first, boot); err != nil || answer != ConversationLost {
+		t.Fatalf("retired generation reopened: %q %v", answer, err)
 	}
-	reply.Reset()
-	if err := link(ctx, socket, request{"attach", second, "other-boot"}, nil, &reply); err != nil || reply.String() != RuntimeLost {
-		t.Fatalf("new boot accepted a stale worker: %v", err)
+	if answer, err := ask(ctx, socket, "attach", second, "other-boot"); err != nil || answer != RuntimeLost {
+		t.Fatalf("new boot accepted a stale worker: %q %v", answer, err)
 	}
 	if _, err := os.Stat(b.home); err != nil {
 		t.Fatal("retiring A removed B")
 	}
-	if err := link(ctx, socket, request{"retire", second, boot}, nil, nil); err != nil {
+	if err := retire(second); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -263,7 +278,9 @@ func TestRetireConfirmsAfterWorkerCrash(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	key := strings.Repeat("d", 64)
-	_ = link(ctx, socket, request{"attach", key, boot}, strings.NewReader(""), io.Discard)
+	if _, err := ask(ctx, socket, "attach", key, boot); err != nil {
+		t.Fatal(err)
+	}
 	child, err := listener.Accept()
 	if err != nil {
 		t.Fatal(err)
@@ -278,15 +295,24 @@ func TestRetireConfirmsAfterWorkerCrash(t *testing.T) {
 	if _, err := io.ReadFull(child, response[:]); err != nil || response[0] != 'x' {
 		t.Fatalf("native process did not start: %v", err)
 	}
-	if err := link(ctx, socket, request{"retire", key, boot}, nil, nil); err != nil {
-		t.Fatalf("retirement refused after worker crash: %v", err)
+	if answer, err := ask(ctx, socket, "retire", key, boot); err != nil || answer != Retired {
+		t.Fatalf("retirement refused after worker crash: %q %v", answer, err)
 	}
-	var status strings.Builder
-	if err := link(ctx, socket, request{"resume", key, boot}, nil, &status); err != nil || status.String() != ConversationLost {
-		t.Fatalf("strict resume after retirement: %q %v", status.String(), err)
+	if answer, err := ask(ctx, socket, "resume", key, boot); err != nil || answer != ConversationLost {
+		t.Fatalf("strict resume after retirement: %q %v", answer, err)
 	}
 }
 
+// ask is the engine's side of one request, to a manager outside any container.
+func ask(ctx context.Context, socket, operation, key, boot string) (string, error) {
+	manager, err := Dial(ctx, "/", socket)
+	if err != nil {
+		return "", err
+	}
+	return Ask(ctx, manager, operation, key, boot)
+}
+
+// The command an older engine runs in the container waits for the manager to start.
 func probe(t *testing.T, ctx context.Context, socket string) string {
 	t.Helper()
 	var boot strings.Builder
@@ -412,19 +438,11 @@ func TestWorkerCapacityByAdapter(t *testing.T) {
 			boot := probe(t, ctx, socket)
 			ask := func(op string, i int) string {
 				t.Helper()
-				c, err := net.Dial("unix", socket)
+				answer, err := ask(ctx, socket, op, fmt.Sprintf("%064x", i), boot)
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer c.Close()
-				if err := json.NewEncoder(c).Encode(request{op, fmt.Sprintf("%064x", i), boot}); err != nil {
-					t.Fatal(err)
-				}
-				var response string
-				if err := json.NewDecoder(c).Decode(&response); err != nil {
-					t.Fatal(err)
-				}
-				return response
+				return answer
 			}
 			for i := range workers {
 				if got := ask("attach", i); !filepath.IsAbs(got) {

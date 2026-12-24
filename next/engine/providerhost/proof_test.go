@@ -11,7 +11,7 @@ import (
 )
 
 func TestAgyLaunchRequiresIsolationAndReadiness(t *testing.T) {
-	for _, broken := range []string{"unready", "changed-id", "missing-capture", "changed-process", "receipt-failure", "bad-run"} {
+	for _, broken := range []string{"failed-probe", "changed-id", "missing-capture", "changed-process", "receipt-failure", "bad-run"} {
 		t.Run(broken, func(t *testing.T) {
 			s, a := proofFixture(t)
 			t.Setenv("FAKE_RECEIPT_BLOCK", filepath.Dir(s.Layout.ProviderBoot(identity(a))))
@@ -45,7 +45,7 @@ func TestStopPublishedAfterLostBoot(t *testing.T) {
 		}
 	}
 	calls := strings.TrimPrefix(logCalls(t), initial)
-	if strings.Count(calls, "rm --force --time=5 "+id+"\n") != 1 || strings.Contains(calls, "exec ") || strings.Contains(calls, "run ") {
+	if strings.Count(calls, "rm --force --time=5 "+id+"\n") != 1 || strings.Contains(calls, "manager ") || strings.Contains(calls, "run ") {
 		t.Fatal(calls)
 	}
 	if got, err := os.ReadFile(s.Layout.HostAgyToken(string(a.Account))); err != nil || string(got) != "synthetic-only" {
@@ -153,7 +153,7 @@ func TestAgyAdoptsExistingReceiptAfterDeploy(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || strings.Count(calls, "provider-link probe") != 1 {
+			if err != nil || strings.Count(calls, "manager probe") != 1 {
 				t.Fatal(err, calls)
 			}
 			if current, nonce, err := restart.receipt(a); err != nil || current != id || nonce != boot {

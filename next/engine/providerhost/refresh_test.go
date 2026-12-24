@@ -134,7 +134,7 @@ func TestRefreshFirstUpgradeAndRepeatedRefresh(t *testing.T) {
 		b.Generation++
 	}
 	log := logCalls(t)
-	if strings.Count(log, "kill --signal=KILL ") != 2 || strings.Contains(log, "private native tail") || strings.Contains(log, "provider-link attach") {
+	if strings.Count(log, "kill --signal=KILL ") != 2 || strings.Contains(log, "private native tail") || strings.Contains(log, "manager attach") {
 		t.Fatalf("unexpected refresh commands: %s", log)
 	}
 }
@@ -167,7 +167,15 @@ func TestRefreshRefusesUnverifiedAndDisappearingHomes(t *testing.T) {
 				if err := os.Rename(dir, dir+"-old"); err != nil {
 					t.Fatal(err)
 				}
-				err = os.Mkdir(dir, 0700)
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				// A bind mount stays with its directory, wherever that moves.
+				bind := filepath.Join(containerRoot(os.Getpid()), provider.ScratchDir)
+				if err := os.Remove(bind); err != nil {
+					t.Fatal(err)
+				}
+				err = os.Symlink(dir+"-old", bind)
 			case "reboot":
 				err = os.WriteFile(filepath.Join(s.Layout.Data, "rebooted"), nil, 0600)
 			case "truncated after preview":

@@ -336,8 +336,7 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 			place.leave()
 		}
 		// A failed lookup or launch is retryable for a while. Lost runtime
-		// identity is terminal even if discovered before starting the link
-		// process.
+		// identity is terminal even if discovered before the link starts.
 		unopened := errors.Is(err, providerhost.ErrLinkNotStarted) && !errors.Is(err, providerhost.ErrRuntimeLost)
 		if reconnecting || (!unopened && !errors.Is(err, providerhost.ErrCapacity)) {
 			if !retry.wait(relay.retries, err) {

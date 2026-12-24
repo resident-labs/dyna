@@ -32,7 +32,7 @@ import (
 const (
 	TokenPath = "/run/dyna/account/antigravity-acp/antigravity-oauth-token"
 	agySHA256 = "e3750a6a1ff2fe9270e1ba85fecb3299e425aea6c372b8cc3ae4781803c83d82" // 1.5.26
-	control   = "/tmp/dyna-provider.sock"
+	Control   = "/tmp/dyna-provider.sock"                                          // the manager's socket in its container
 )
 
 // Run checks the actual mounts, not the host paths they came from, before
@@ -79,7 +79,7 @@ func Run(ctx context.Context, adapter string, budget Budget, restore string) err
 	if err := checkScratch(); err != nil {
 		return err
 	}
-	return supervise(ctx, control, binary, adapter, cgroup, budget.scratch(), restore)
+	return supervise(ctx, Control, binary, adapter, cgroup, budget.scratch(), restore)
 }
 
 func checkAgy(binary, token string) error {
@@ -101,18 +101,19 @@ func checkAgy(binary, token string) error {
 
 type request struct{ Operation, Key, Boot string }
 
-// The first byte on an attach stream distinguishes a definitive loss from an
-// interrupted transport. No response means unknown, never permission to replay.
+// The manager's answers to an attachment, other than the path of the worker's
+// socket. No answer means unknown, never permission to replay.
 const (
-	LinkReady        = "+"
 	ConversationLost = "-"
 	RuntimeLost      = "!"
 	AtCapacity       = "~"
-	// A reason byte is optional. Older engines still see a clean refusal.
+	// The reason is optional. Older engines still see a clean refusal.
 	TaskPressure   = AtCapacity + "p"
 	MemoryPressure = AtCapacity + "m"
 	NoRoom         = "#" // only a new HOME is refused: a resume may still start
 	Unconfirmed    = "?"
+	Retired        = "retired" // the answer to a retirement
+	LinkReady      = "+"       // only from the command that older engines run
 )
 
 type manager struct {
@@ -237,7 +238,7 @@ func supervise(ctx context.Context, socket, binary, adapter, cgroup string, stor
 				}
 			case "retire":
 				if m.retire(req.Key) {
-					json.NewEncoder(c).Encode("retired")
+					json.NewEncoder(c).Encode(Retired)
 				}
 			}
 		})
@@ -588,8 +589,9 @@ func logWorkerStderr(r io.Reader, adapter, key string) {
 	}
 }
 
-// Link runs as a podman exec process. Its standard streams are the host-opened
-// HTTP/2 connection. Neither a workspace nor an engine socket is mounted.
+// Link is how an older engine connects, through a podman exec process for each
+// conversation. Its standard streams are the host-opened HTTP/2 connection. A
+// runtime keeps the command so that it still works after an engine rollback.
 func Link(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	var req request
 	switch {
@@ -600,7 +602,7 @@ func Link(ctx context.Context, args []string, in io.Reader, out io.Writer) error
 	default:
 		return errors.New("invalid provider link request")
 	}
-	return link(ctx, control, req, in, out)
+	return link(ctx, Control, req, in, out)
 }
 
 func link(ctx context.Context, socket string, req request, in io.Reader, out io.Writer) error {
@@ -636,7 +638,7 @@ func link(ctx context.Context, socket string, req request, in io.Reader, out io.
 		_, err := io.WriteString(out, response)
 		return err
 	case "retire":
-		if response != "retired" {
+		if response != Retired {
 			return fmt.Errorf("provider %s refused", req.Operation)
 		}
 		return nil
