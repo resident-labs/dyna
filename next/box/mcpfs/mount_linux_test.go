@@ -198,3 +198,33 @@ func TestUnregisterEndsMountHeldByAnotherNamespace(t *testing.T) {
 	}
 	d.closeAllBoxes()
 }
+
+// The kernel reuses a removed mount's connection number for the next mount.
+func TestClosingRemovedMountLeavesItsSuccessor(t *testing.T) {
+	device, err := os.OpenFile("/dev/fuse", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("FUSE device unavailable: %v", err)
+	}
+	device.Close()
+	if _, err := exec.LookPath("fusermount3"); err != nil {
+		t.Skip(err)
+	}
+	sockets := t.TempDir()
+	d := NewDaemon(DaemonConfig{SocketsDir: sockets})
+	t.Cleanup(d.closeAllBoxes)
+	if _, err := d.RegisterScope("box_a"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("fusermount3", "-u", filepath.Join(sockets, "box_a", "tree")).CombinedOutput(); err != nil {
+		t.Fatalf("unmount box_a: %v: %s", err, out)
+	}
+	if _, err := d.RegisterScope("box_b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UnregisterScope("box_a"); err != nil {
+		t.Fatal(err)
+	}
+	if !d.boxes["box_b"].healthy(false) {
+		t.Fatal("closing box_a ended box_b's mount")
+	}
+}
