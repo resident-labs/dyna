@@ -14,9 +14,9 @@ import (
 	"time"
 )
 
-// Route temporarily fronts an existing share forward. metadata is a private
-// hard link to the master's socket, bulk a second SSH forward to the same DAV
-// server. The host owns metadata for the life of the master and bulk for this launch.
+// Route serves the mount at listen until ctx ends. Downloads go over bulk, a forward on an SSH connection of its own, and
+// everything else over metadata, the forward on the engine's connection. A router that ends leaves listen empty, so that a
+// download it cut waits for the next one instead of starting over on the engine's connection.
 func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) error {
 	listen, metadata, bulk = filepath.Clean(listen), filepath.Clean(metadata), filepath.Clean(bulk)
 	if !filepath.IsAbs(listen) || !filepath.IsAbs(metadata) || !filepath.IsAbs(bulk) || listen == metadata || listen == bulk {
@@ -42,34 +42,18 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 	}
 	listener.SetUnlinkOnClose(false)
 	defer listener.Close()
+	defer os.Remove(staged)
 	ours, err := os.Lstat(staged)
 	if err != nil {
 		return err
 	}
-	removeOurs := func(path string) {
-		if sameSocket(path, ours) {
-			os.Remove(path)
-		}
-	}
-	defer removeOurs(staged)
 	if err := os.Chmod(staged, 0600); err != nil {
 		return err
 	}
 
-	// The host can still prove ownership and restore the master after SIGKILL.
-	witness := bulk + ".route"
-	if err := os.Link(staged, witness); err != nil {
-		return err
-	}
-	defer func() {
-		if !sameSocket(listen, ours) {
-			removeOurs(witness)
-		}
-	}()
-
-	// The host takes this same lock before removing a previous forward. An old
-	// SSH command arriving or exiting late must never displace its successor.
-	swap := func(install bool) error {
+	// Under this lock the host removes bulk once it has given up on this router, and metadata once a new master takes over. An
+	// SSH command that arrives late then finds them gone, and cannot displace its successor.
+	locked := func(change func() error) error {
 		lock, err := os.OpenFile(listen+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 		if err != nil {
 			return err
@@ -78,31 +62,25 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 			return err
 		}
-		if !install && !sameSocket(listen, ours) {
-			return nil
+		return change()
+	}
+	publish := func() error {
+		if !sameSocket(metadata, master) || !sameSocket(bulk, data) {
+			return errors.New("share forward changed")
 		}
-		if !sameSocket(metadata, master) {
-			return errors.New("share master changed")
+		if _, err := os.Lstat(listen); !errors.Is(err, os.ErrNotExist) && !sameSocket(listen, master) {
+			return errors.New("another listener serves the mount")
 		}
-		if install {
-			if !sameSocket(listen, master) || !sameSocket(staged, ours) || !sameSocket(bulk, data) || !sameSocket(witness, ours) {
-				return errors.New("share forward changed")
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-		} else {
-			// Leave the private master link available to in-flight writes and a successor.
-			if err := os.Link(metadata, staged); err != nil {
-				return err
-			}
-			defer func() {
-				if sameSocket(staged, master) {
-					os.Remove(staged)
-				}
-			}()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		return os.Rename(staged, listen)
+	}
+	withdraw := func() error {
+		if !sameSocket(listen, ours) {
+			return nil
+		}
+		return os.Remove(listen)
 	}
 
 	// A single mount connection can alternate GET, PROPFIND and writes. Select
@@ -111,8 +89,8 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 	defer retire()
 	retired := make(chan struct{})
 	get := shareProxy(func(ctx context.Context) (net.Conn, error) { return dialPinned(ctx, bulk, data) }, false)
-	// A failed dial sent no bytes. Restore the ordinary forward and give
-	// this request the same reconnect window as a mount dialing it directly.
+	// A failed dial sent no bytes. Make way for the next master's router and
+	// give this request the same reconnect window as a mount dialing it.
 	// Never replay a request after sending it, even if no response arrived.
 	dialMaster := func(dialCtx context.Context) (net.Conn, error) {
 		conn, err := dialPinned(dialCtx, metadata, master)
@@ -150,7 +128,7 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 			meta.ServeHTTP(w, r)
 		}
 	})}
-	if err := swap(true); err != nil {
+	if err := locked(publish); err != nil {
 		return err
 	}
 	defer server.Close()
@@ -167,12 +145,12 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 		case <-ctx.Done():
 		}
 	}
-	// Restore the public path before closing our listener. A PUT already
-	// accepted on it can still finish over the independent master.
-	rollback := swap(false)
+	// Leave the path before closing our listener. A PUT already accepted on
+	// it can still finish over the independent master.
+	left := locked(withdraw)
 	// The mount's rclone dialer already times out inactivity. A fixed drain
 	// deadline would truncate large PUTs that are still making progress.
-	return errors.Join(err, rollback, server.Shutdown(context.Background()))
+	return errors.Join(err, left, server.Shutdown(context.Background()))
 }
 
 func privateSocket(path string) (os.FileInfo, error) {

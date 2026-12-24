@@ -242,11 +242,6 @@ func (b *Boxes) restoreHost(ctx context.Context, name contract.HostName) error {
 		return err
 	}
 	var failed []error
-	// A relocated engine host can still have boxes bound to its preexisting FUSE mount.
-	// Restore its socket too; new boxes on that host still bind the central folder directly.
-	if err := host.AddForward(ctx, b.shareForward()); err != nil {
-		failed = append(failed, fmt.Errorf("shared folder: %w", err))
-	}
 	for _, record := range records {
 		if record.Host != name || record.State == contract.BoxDeleted || record.State == contract.BoxFailed {
 			continue
@@ -272,6 +267,12 @@ func (b *Boxes) restoreHost(ctx context.Context, name contract.HostName) error {
 				break
 			}
 		}
+	}
+	// The mount resumes its transfers as soon as it has its socket, so no box or service waits for them. A relocated engine host
+	// can still have boxes bound to its preexisting FUSE mount. Restore its socket too; new boxes on that host still bind the
+	// central folder directly.
+	if err := host.AddForward(ctx, b.shareForward()); err != nil {
+		failed = append(failed, fmt.Errorf("shared folder: %w", err))
 	}
 	if len(failed) > 0 {
 		return errors.Join(failed...)

@@ -69,6 +69,7 @@ type slowHost struct {
 	sockets   map[string]bool // forwarded sockets on the host
 	alive     bool            // a master is running
 	master    map[string]bool // forwards the live master holds
+	order     []string        // every forward ever made, by the socket's path on the host
 	refused   int             // this many master starts fail first, as a host that does not answer yet
 	commands  []string
 }
@@ -122,6 +123,7 @@ func (r *slowHost) Run(ctx context.Context, _ []byte, args ...string) ([]byte, e
 				return nil, errors.New("exit status 255: remote port forwarding failed: socket exists")
 			}
 			r.master[spec], r.sockets[path] = true, true
+			r.order = append(r.order, path)
 		}
 		return nil, nil
 	}
@@ -261,6 +263,21 @@ func TestSlowBinaryDoesNotHoldBackForwards(t *testing.T) {
 }
 
 // Restore returns at once, whatever the host is doing. The engine serves local boxes meanwhile.
+// The mount resumes its downloads as soon as it has a socket. One download over a slow link once held back the sockets of 28
+// running boxes for more than three minutes.
+func TestTheSharedFolderComesBackAfterTheBoxes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	r := newSlowHost(0)
+	b := startEngine(t, ctx, r, restoreFixture("box_a", "box_b"))
+	defer func() { cancel(); b.WaitRecovered() }()
+	eventually(t, "every socket", func() bool { return r.restored("box_a", "box_b", "share.sock") })
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if last := r.order[len(r.order)-1]; len(r.order) != 3 || !strings.HasSuffix(last, "/share.sock") {
+		t.Fatalf("order of the sockets: %v", r.order)
+	}
+}
+
 func TestRestoreDoesNotWaitForAHost(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := startEngine(t, ctx, blockedHost{}, restoreFixture("box_a"))

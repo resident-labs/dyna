@@ -98,6 +98,7 @@ type Host struct {
 	masterReset         bool
 	generation          atomic.Uint64
 	share               atomic.Pointer[shareBinding]
+	routeLasts          time.Duration
 	hostKeys            []string                    // ssh options for a machine whose key nobody has yet
 	services            func() []contract.ServiceID // the services whose state each heartbeat reads
 }
@@ -130,7 +131,7 @@ func New(destination, runtime, hostKey string, runner Runner, hostData string) (
 	if !ok || !info.IsDir() || info.Mode().Perm() != 0700 || stat.Uid != uint32(os.Getuid()) {
 		return nil, errors.New("insecure SSH control socket directory")
 	}
-	return &Host{dataDir: hostData, pendingCancels: make(map[string]struct{}), gate: make(chan struct{}, 1), buildGate: make(chan struct{}, 1), shortGate: make(chan struct{}, 5), stopGate: make(chan struct{}, 1), dialGate: make(chan struct{}, hostexecDialing), dialSetup: hostexecSetup, destination: destination, socket: socket, runner: runner, forwards: make(map[box.Forward]struct{}), bound: make(map[box.Forward]struct{})}, nil
+	return &Host{dataDir: hostData, pendingCancels: make(map[string]struct{}), gate: make(chan struct{}, 1), buildGate: make(chan struct{}, 1), shortGate: make(chan struct{}, 5), stopGate: make(chan struct{}, 1), dialGate: make(chan struct{}, hostexecDialing), dialSetup: hostexecSetup, routeLasts: shareRouteLasts, destination: destination, socket: socket, runner: runner, forwards: make(map[box.Forward]struct{}), bound: make(map[box.Forward]struct{})}, nil
 }
 
 // Generation changes each time the SSH master and its forwards are restored.
@@ -295,21 +296,24 @@ func (h *Host) bind(ctx context.Context, f box.Forward) error {
 			return err
 		}
 	}
-	share := f.HostPath == (box.Layout{HostData: h.dataDir}).HostShareSocket()
-	if share {
-		h.stopShareRoute()
-	}
 	path := listenPath(f)
+	var share *shareBinding
+	if f.HostPath == (box.Layout{HostData: h.dataDir}).HostShareSocket() {
+		h.stopShareRoute()
+		share = newShareBinding(f)
+		path = share.master
+	}
 	spec := path + ":" + f.EnginePath
 	// An absent forward is normal.
 	_ = h.control(ctx, "cancel", "-R", spec)
+	var out []byte
 	var err error
 	if f.Box != "" {
 		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$1" && chmod 0700 -- "$1" && rm -f -- "$2"`, "dyna", filepath.Dir(f.HostPath), path)
 	} else if f.Service != "" {
 		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$2" && chmod 0700 -- "$1" && chmod 0755 -- "$2" && rm -f -- "$3"`, "dyna", filepath.Dir(filepath.Dir(f.HostPath)), filepath.Dir(f.HostPath), f.HostPath)
-	} else if share {
-		_, err = h.execute(ctx, "bash", "-c", resetShare, "dyna", filepath.Dir(f.HostPath), f.HostPath)
+	} else if share != nil {
+		out, err = h.execute(ctx, "bash", "-c", resetShare, "dyna", filepath.Dir(f.HostPath), f.HostPath)
 	} else {
 		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$1" && rm -f -- "$2"`, "dyna", filepath.Dir(f.HostPath), f.HostPath)
 	}
@@ -331,8 +335,13 @@ func (h *Host) bind(ctx context.Context, f box.Forward) error {
 	if err != nil {
 		return err
 	}
-	if share {
-		h.pinShareRoute(f)
+	if share != nil {
+		h.share.Store(share)
+		if strings.TrimSpace(string(out)) == "mounted" {
+			h.EnsureShareRoute()
+		} else if _, err := h.execute(ctx, "bash", "-c", settleShare, "dyna", f.HostPath, path, "", ""); err != nil {
+			return err // a mount that starts now has to find the server
+		}
 	}
 	if f.Service != "" {
 		// Service containers run with UserNS=nomap (subordinate UIDs), so the forwarded socket created by sshd
@@ -448,9 +457,6 @@ func (h *Host) RemoveForward(ctx context.Context, f box.Forward) error {
 	if _, ok := h.forwards[f]; ok {
 		if err := h.control(ctx, "cancel", "-R", f.HostPath+":"+f.EnginePath); err != nil {
 			return err
-		}
-		if s := h.share.Load(); s != nil && s.forward == f {
-			h.stopShareRoute()
 		}
 		delete(h.forwards, f)
 		delete(h.bound, f)

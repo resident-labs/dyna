@@ -19,7 +19,8 @@ import (
 	"github.com/resident-labs/dyna/harness/testutil"
 )
 
-// Keep paths short even with long subtest names in TMPDIR.
+// shareSockets stands in for the two SSH forwards, and leaves the mount's path empty. Keep paths short even with long subtest
+// names in TMPDIR.
 func shareSockets(t *testing.T, handler http.Handler) (listen, metadata, bulk string) {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "dav-")
@@ -28,7 +29,7 @@ func shareSockets(t *testing.T, handler http.Handler) (listen, metadata, bulk st
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	listen, metadata, bulk = filepath.Join(dir, "share.sock"), filepath.Join(dir, "meta"), filepath.Join(dir, "bulk")
-	for _, path := range []string{listen, bulk} {
+	for _, path := range []string{metadata, bulk} {
 		l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 		if err != nil {
 			t.Fatal(err)
@@ -44,17 +45,18 @@ func shareSockets(t *testing.T, handler http.Handler) (listen, metadata, bulk st
 		})}
 		go server.Serve(l)
 		t.Cleanup(func() { server.Close() })
-	}
-	if err := os.Chmod(listen, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(bulk, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(listen, metadata); err != nil {
-		t.Fatal(err)
+		if err := os.Chmod(path, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return
+}
+
+func requireFree(t *testing.T, listen string) {
+	t.Helper()
+	if _, err := os.Lstat(listen); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("something is left at the mount's path: %v", err)
+	}
 }
 
 func startRoute(t *testing.T, listen, metadata, bulk string) func() error {
@@ -83,9 +85,8 @@ func TestShareRouteKeepAlive(t *testing.T) {
 		w.WriteHeader(http.StatusPreconditionFailed)
 		fmt.Fprint(w, r.Method)
 	}))
-	old, _ := os.Lstat(listen)
 	stop := startRoute(t, listen, meta, bulk)
-	if info, err := os.Lstat(listen); err != nil || info.Mode().Perm() != 0600 || !sameSocket(bulk+".route", info) {
+	if info, err := os.Lstat(listen); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("listener %v %v", info, err)
 	}
 	c, err := net.Dial("unix", listen)
@@ -114,7 +115,7 @@ func TestShareRouteKeepAlive(t *testing.T) {
 		}
 		body, err := io.ReadAll(res.Body)
 		res.Body.Close()
-		want := "share.sock"
+		want := "meta"
 		if method == "GET" {
 			want = "bulk"
 		}
@@ -127,12 +128,10 @@ func TestShareRouteKeepAlive(t *testing.T) {
 			t.Fatalf("%s: %s %+v %q %v", method, res.Status, res.Header, body, err)
 		}
 	}
-	if err := stop(); err != nil || !sameSocket(listen, old) {
-		t.Fatalf("rollback: %v", err)
+	if err := stop(); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Lstat(bulk + ".route"); !os.IsNotExist(err) {
-		t.Fatal("left witness")
-	}
+	requireFree(t, listen)
 	if _, err := reader.ReadByte(); err != io.EOF {
 		t.Fatalf("keepalive survived shutdown: %v", err)
 	}
@@ -191,25 +190,39 @@ func TestShareRouteFailure(t *testing.T) {
 }
 
 func TestShareRoutePublication(t *testing.T) {
-	for _, mode := range []string{"before", "after", "alias", "ready failure"} {
-		t.Run(mode, func(t *testing.T) {
+	t.Run("from the master", func(t *testing.T) {
+		listen, meta, bulk := shareSockets(t, http.NotFoundHandler())
+		if err := os.Link(meta, listen); err != nil {
+			t.Fatal(err)
+		}
+		master, _ := os.Lstat(meta)
+		stop := startRoute(t, listen, meta, bulk)
+		if sameSocket(listen, master) || !sameSocket(meta, master) {
+			t.Fatal("the mount still reaches the master directly")
+		}
+		if err := stop(); err != nil {
+			t.Fatal(err)
+		}
+		requireFree(t, listen)
+	})
+	t.Run("nobody waits for it", func(t *testing.T) {
+		listen, meta, bulk := shareSockets(t, http.NotFoundHandler())
+		r, w := io.Pipe()
+		r.Close()
+		if err := Route(t.Context(), listen, meta, bulk, w); !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatal(err)
+		}
+		requireFree(t, listen)
+	})
+	for _, mode := range []string{"before", "after", "alias"} {
+		t.Run(mode+" another listener", func(t *testing.T) {
 			listen, meta, bulk := shareSockets(t, http.NotFoundHandler())
-			original, _ := os.Lstat(listen)
-			if mode == "ready failure" {
-				r, w := io.Pipe()
-				r.Close()
-				defer w.Close()
-				if err := Route(t.Context(), listen, meta, bulk, w); !errors.Is(err, io.ErrClosedPipe) || !sameSocket(listen, original) {
-					t.Fatalf("lost master on failure: %v", err)
-				}
-				return
-			}
 			var stop func() error
 			if mode == "after" {
 				stop = startRoute(t, listen, meta, bulk)
-			}
-			if err := os.Remove(listen); err != nil {
-				t.Fatal(err)
+				if err := os.Remove(listen); err != nil {
+					t.Fatal(err)
+				}
 			}
 			other := serveEcho(t, listen)
 			defer other.Close()
@@ -218,12 +231,51 @@ func TestShareRoutePublication(t *testing.T) {
 				bulk = listen
 			}
 			if stop != nil {
-				stop()
+				if err := stop(); err != nil {
+					t.Fatal(err)
+				}
 			} else if err := Route(t.Context(), listen, meta, bulk, io.Discard); err == nil {
-				t.Fatal("published over successor")
+				t.Fatal("published over another listener")
 			}
 			if !sameSocket(listen, replacement) {
-				t.Fatal("displaced another registration")
+				t.Fatal("displaced another listener")
+			}
+		})
+	}
+}
+
+// The host removes a router's socket once it has given up on it, and the master's once a new one takes over. A router that was
+// only slow to start must not turn up after that.
+func TestShareRouteStaysAwayAfterItsTime(t *testing.T) {
+	for _, gone := range []string{"bulk", "meta"} {
+		t.Run(gone, func(t *testing.T) {
+			listen, meta, bulk := shareSockets(t, http.NotFoundHandler())
+			lock, err := os.OpenFile(listen+".lock", os.O_CREATE|os.O_RDWR, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- Route(t.Context(), listen, meta, bulk, io.Discard) }()
+			testutil.Eventually(t, 3*time.Second, "a router at the lock", func() bool {
+				staged, _ := filepath.Glob(filepath.Join(filepath.Dir(listen), ".r*"))
+				return len(staged) == 1
+			})
+			if err := os.Remove(filepath.Join(filepath.Dir(listen), gone)); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err == nil {
+				t.Fatal("served after its time")
+			}
+			requireFree(t, listen)
+			if staged, _ := filepath.Glob(filepath.Join(filepath.Dir(listen), ".r*")); len(staged) != 0 {
+				t.Fatalf("left %v", staged)
 			}
 		})
 	}
@@ -258,7 +310,7 @@ func TestShareRouteStreamsAndCancels(t *testing.T) {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	if res.StatusCode != 207 || res.Header.Get("Forward") != "share.sock" {
+	if res.StatusCode != 207 || res.Header.Get("Forward") != "meta" {
 		t.Fatal(res)
 	}
 	if err := stop(); err != nil {
@@ -273,7 +325,6 @@ func TestShareRouteStreamsAndCancels(t *testing.T) {
 
 func TestShareRouteRejectsUnsafePrivateSocket(t *testing.T) {
 	listen, meta, bulk := shareSockets(t, http.NotFoundHandler())
-	original, _ := os.Lstat(listen)
 	if err := os.Chmod(bulk, 0640); err != nil {
 		t.Fatal(err)
 	}
@@ -283,21 +334,19 @@ func TestShareRouteRejectsUnsafePrivateSocket(t *testing.T) {
 	if err := os.Chmod(bulk, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(meta); err != nil {
+	if err := os.Rename(meta, meta+".real"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(listen, meta); err != nil {
+	if err := os.Symlink(meta+".real", meta); err != nil {
 		t.Fatal(err)
 	}
 	if err := Route(t.Context(), listen, meta, bulk, io.Discard); err == nil {
 		t.Fatal("accepted link")
 	}
-	if !sameSocket(listen, original) {
-		t.Fatal("lost original listener")
-	}
+	requireFree(t, listen)
 }
 
-func TestShareRouteDrainsPutAfterRollback(t *testing.T) {
+func TestShareRouteDrainsPutAfterLeaving(t *testing.T) {
 	started := make(chan struct{})
 	listen, meta, bulk := shareSockets(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b := make([]byte, 5)
@@ -313,7 +362,7 @@ func TestShareRouteDrainsPutAfterRollback(t *testing.T) {
 		}
 		w.WriteHeader(201)
 	}))
-	original, _ := os.Lstat(listen)
+	master, _ := os.Lstat(meta)
 	stop := startRoute(t, listen, meta, bulk)
 	c, err := net.Dial("unix", listen)
 	if err != nil {
@@ -329,9 +378,12 @@ func TestShareRouteDrainsPutAfterRollback(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- stop() }()
-	testutil.Eventually(t, 3*time.Second, "public path restored during PUT", func() bool { return sameSocket(listen, original) })
-	if !sameSocket(meta, original) {
-		t.Fatal("lost metadata anchor")
+	testutil.Eventually(t, 3*time.Second, "the mount's path free during the PUT", func() bool {
+		_, err := os.Lstat(listen)
+		return errors.Is(err, os.ErrNotExist)
+	})
+	if !sameSocket(meta, master) {
+		t.Fatal("lost the master")
 	}
 	fmt.Fprint(c, "second")
 	res, err := http.ReadResponse(bufio.NewReader(c), nil)
@@ -351,22 +403,17 @@ func TestShareRouteWaitsForMasterBeforeSendingPut(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("missing=%t", missing), func(t *testing.T) {
 			listen, meta, bulk := shareSockets(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("sent to old or bulk forward") }))
-			// Stand in for a master lost after its metadata link was published.
-			for _, name := range []string{listen, meta} {
-				if err := os.Remove(name); err != nil {
-					t.Fatal(err)
-				}
+			// Stand in for a master lost after its router published itself.
+			if err := os.Remove(meta); err != nil {
+				t.Fatal(err)
 			}
-			master, err := net.ListenUnix("unix", &net.UnixAddr{Name: listen, Net: "unix"})
+			master, err := net.ListenUnix("unix", &net.UnixAddr{Name: meta, Net: "unix"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			master.SetUnlinkOnClose(false)
 			defer master.Close()
-			if err := os.Chmod(listen, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Link(listen, meta); err != nil {
+			if err := os.Chmod(meta, 0600); err != nil {
 				t.Fatal(err)
 			}
 			stop := startRoute(t, listen, meta, bulk)
@@ -384,19 +431,12 @@ func TestShareRouteWaitsForMasterBeforeSendingPut(t *testing.T) {
 			}
 			fmt.Fprint(c, "PUT /room/shared/a HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\nupload")
 			testutil.Eventually(t, 2*time.Second, "retired router", func() bool {
-				probe, err := net.Dial("unix", listen)
-				if err != nil {
-					return errors.Is(err, syscall.ECONNREFUSED)
-				}
-				probe.Close()
-				return false
+				_, err := os.Lstat(listen)
+				return errors.Is(err, os.ErrNotExist)
 			})
 			// Even EOF on the secondary may not cancel this accepted upload.
 			done := make(chan error, 1)
 			go func() { done <- stop() }()
-			if err := os.Remove(listen); err != nil {
-				t.Fatal(err)
-			}
 			var writes atomic.Int32
 			replacement, err := net.Listen("unix", listen)
 			if err != nil {
@@ -421,7 +461,7 @@ func TestShareRouteWaitsForMasterBeforeSendingPut(t *testing.T) {
 			if res.StatusCode != 201 || writes.Load() != 1 {
 				t.Fatalf("response %d, writes %d", res.StatusCode, writes.Load())
 			}
-			if err := <-done; err != nil && !missing {
+			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -446,9 +486,10 @@ func TestShareRouteRefusesReplacedMetadata(t *testing.T) {
 	if res.StatusCode != 502 {
 		t.Fatalf("status %d", res.StatusCode)
 	}
-	if err := stop(); err == nil {
-		t.Fatal("restored a different metadata inode")
+	if err := stop(); err != nil {
+		t.Fatal(err)
 	}
+	requireFree(t, listen)
 }
 
 func TestReachNeverCallsOwnListener(t *testing.T) {
