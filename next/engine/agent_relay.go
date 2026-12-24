@@ -282,18 +282,23 @@ func (s *Service) wakeAgentReady(session contract.SessionID) {
 	}
 }
 
+// agentStartRetries is how long an agent's start may keep failing before the agent does.
+const agentStartRetries = 5 * time.Minute
+
 // serveAgentLink keeps one FIFO for the whole attempt. Only uninterrupted
 // pre-launch failures or refusals prove no worker accepted this start. After any
 // other outcome, only the normal strict reconnect rules apply.
 func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target runtimeTarget, timeout time.Duration) *contract.AgentEndedRequest {
-	// A settled session keeps its link for two minutes before the worker
-	// can park. Bound this queue even for an agent with no turn deadline.
-	budget := 5 * time.Minute
+	admission, cancel := context.WithCancelCause(relay.retries)
+	defer cancel(nil)
+	giveUp := func() { cancel(context.DeadlineExceeded) }
 	if timeout > 0 {
-		budget = min(budget, timeout)
+		defer time.AfterFunc(timeout, giveUp).Stop()
 	}
-	admission, cancel := context.WithTimeout(relay.retries, budget)
-	defer cancel()
+	// Bound the retries of a start that fails. Waiting in line for a full
+	// provider is no failure, and only the agent's own timeout ends it.
+	failing := time.AfterFunc(agentStartRetries, giveUp)
+	defer failing.Stop()
 	var place runtimeAdmission
 	defer place.leave()
 	var retry runtimeLinkRetry
@@ -314,7 +319,7 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 			s.relays.mu.Unlock()
 			// Even a refusal now cannot prove what the previous engine ran.
 			end := &contract.AgentEndedRequest{ID: relay.id, Outcome: contract.TurnStopped, Abandoned: relay.claimed}
-			if errors.Is(admission.Err(), context.DeadlineExceeded) {
+			if errors.Is(context.Cause(admission), context.DeadlineExceeded) {
 				end.Outcome, end.Error = contract.TurnFailed, "provider admission timed out; this agent did not start"
 				if relay.claimed {
 					end.Error = "provider admission timed out; this agent's result is unknown"
@@ -330,9 +335,8 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 		if !errors.Is(err, providerhost.ErrCapacity) {
 			place.leave()
 		}
-		// A failed lookup or launch is retryable only on the original
-		// admission budget. Lost runtime identity is terminal even if
-		// discovered before the link starts.
+		// A failed lookup or launch is retryable for a while. Lost runtime
+		// identity is terminal even if discovered before the link starts.
 		unopened := errors.Is(err, providerhost.ErrLinkNotStarted) && !errors.Is(err, providerhost.ErrRuntimeLost)
 		if reconnecting || (!unopened && !errors.Is(err, providerhost.ErrCapacity)) {
 			if !retry.wait(relay.retries, err) {
@@ -343,13 +347,15 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 		s.relays.mu.Lock()
 		relay.launched = false
 		if !relay.ready {
-			cancel() // stop raced the refusal
+			cancel(nil) // stop raced the refusal
 		}
 		s.relays.mu.Unlock()
 		if unopened {
 			retry.wait(admission, err)
 		} else {
+			failing.Stop()
 			place.wait(admission)
+			failing.Reset(agentStartRetries)
 		}
 	}
 }

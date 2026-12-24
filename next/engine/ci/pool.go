@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
@@ -121,9 +122,12 @@ type Pool struct {
 	// SurveyLimit is how long surveying one host may take, surveyLimit when zero.
 	SurveyLimit time.Duration
 
+	asks atomic.Int64 // passes that asked to look at the hosts, counted before they wait for mu
+
 	mu        sync.Mutex
-	clean     map[contract.HostName]bool // hosts cleaned after the last repository turned CI off; nil while CI is on
-	ciClean   map[contract.HostName]bool // hosts last seen with no runners and no egress
+	clean     map[contract.HostName]bool      // hosts cleaned after the last repository turned CI off; nil while CI is on
+	looks     map[contract.HostName]*surveyed // the last look at each host
+	ciClean   map[contract.HostName]bool      // hosts last seen with no runners and no egress
 	listeners map[scaleSet]*listening
 	images    map[imageKey]string          // each host's current runner images, once built or found there
 	fellBack  map[imageKey]time.Time       // room layers whose build failed on a host, when, so its jobs run on the shared image
@@ -217,7 +221,8 @@ func (p *Pool) Tick(ctx context.Context, group *sync.WaitGroup) error {
 	buildCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, scaleLimit)
 	defer cancel()
-	view, err := p.survey(ctx, false)
+	view, err := p.survey(ctx, false, p.asks.Add(1))
+	p.looks = nil // the sweep below removes runners, so the next pass looks again
 	if err != nil {
 		return err
 	}
@@ -351,6 +356,7 @@ func (p *Pool) steer(ctx context.Context, wanted map[scaleSet]bool, group *sync.
 // scale runs on every long poll, so it also retries whatever the last pass could not do. It never fails: a host problem must
 // not end the listener.
 func (p *Pool) scale(ctx context.Context, key scaleSet, assigned int) int {
+	ask := p.asks.Add(1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if ctx.Err() != nil {
@@ -359,7 +365,7 @@ func (p *Pool) scale(ctx context.Context, key scaleSet, assigned int) int {
 	// The lock is held across SSH, so a host that hangs cannot stall the others for long.
 	ctx, cancel := context.WithTimeout(ctx, scaleLimit)
 	defer cancel()
-	view, err := p.survey(ctx, true)
+	view, err := p.survey(ctx, true, ask)
 	if err != nil {
 		log.Printf("ci pool: %v", err)
 		return 0
@@ -391,14 +397,19 @@ type survey struct {
 	failures []error
 }
 
+// surveyed is one look at a host over SSH, with the runners started there since.
 type surveyed struct {
 	host    box.Host
 	driver  Driver
 	runners []box.Runner
 	egress  EgressState
+	err     error
+	asks    int64 // Pool.asks when the look began
 }
 
-func (p *Pool) survey(ctx context.Context, skipDegraded bool) (survey, error) {
+// survey reads the settings and boxes afresh, and each host's runners over SSH. That takes many seconds on a busy host, and
+// passes take turns, so a pass uses a look that began after it asked: the listeners that wait together share one.
+func (p *Pool) survey(ctx context.Context, skipDegraded bool, ask int64) (survey, error) {
 	s := survey{repos: make(map[contract.RepoName]store.CIRepo), hosts: make(map[contract.HostName]*surveyed), nodes: make(map[string]int)}
 	repos, err := p.Store.CIRepos(ctx)
 	if err != nil {
@@ -499,39 +510,36 @@ func (p *Pool) survey(ctx context.Context, skipDegraded bool) (survey, error) {
 	if limit == 0 {
 		limit = surveyLimit
 	}
-	type probeResult struct {
-		driver  Driver
-		runners []box.Runner
-		egress  EgressState
-		err     error
+	if p.looks == nil {
+		p.looks = make(map[contract.HostName]*surveyed)
 	}
-	results := make([]probeResult, len(toProbe))
+	asks := p.asks.Load()
 	var wg sync.WaitGroup
-	for i, host := range toProbe {
-		wg.Add(1)
-		go func(i int, host box.Host) {
-			defer wg.Done()
+	for _, host := range toProbe {
+		if last := p.looks[host.Name]; last != nil && last.asks >= ask {
+			last.host = host
+			continue
+		}
+		look := &surveyed{host: host, asks: asks}
+		p.looks[host.Name] = look
+		wg.Go(func() {
 			hostCtx, cancel := context.WithTimeout(ctx, limit)
 			defer cancel()
-			driver, err := p.Hosts(hostCtx, host.Name)
-			var runners []box.Runner
-			var egress EgressState
-			if err == nil {
-				runners, egress, err = driver.ListRunners(hostCtx, reclaim, configured)
+			if look.driver, look.err = p.Hosts(hostCtx, host.Name); look.err == nil {
+				look.runners, look.egress, look.err = look.driver.ListRunners(hostCtx, reclaim, configured)
 			}
-			results[i] = probeResult{driver: driver, runners: runners, egress: egress, err: err}
-		}(i, host)
+		})
 	}
 	wg.Wait()
 
-	for i, host := range toProbe {
-		r := results[i]
-		if r.err != nil {
-			s.failures = append(s.failures, fmt.Errorf("host %s: %w", host.Name, r.err))
+	for _, host := range toProbe {
+		look := p.looks[host.Name]
+		if look.err != nil {
+			s.failures = append(s.failures, fmt.Errorf("host %s: %w", host.Name, look.err))
 			unanswered = append(unanswered, host.Name)
 			continue
 		}
-		if len(r.runners) == 0 && r.egress == EgressAbsent {
+		if len(look.runners) == 0 && look.egress == EgressAbsent {
 			if p.ciClean == nil {
 				p.ciClean = make(map[contract.HostName]bool)
 			}
@@ -539,7 +547,7 @@ func (p *Pool) survey(ctx context.Context, skipDegraded bool) (survey, error) {
 		} else {
 			delete(p.ciClean, host.Name)
 		}
-		s.hosts[host.Name] = &surveyed{host: host, driver: r.driver, runners: r.runners, egress: r.egress}
+		s.hosts[host.Name] = look
 	}
 	// A host that did not answer still holds what it held, as far as the node pools know. Publishing a new runner snapshot is
 	// serialized with service and box admission, just as claiming a runner is.
@@ -755,8 +763,9 @@ func (p *Pool) start(ctx context.Context, key scaleSet, host *surveyed, size con
 		return "", jitError{err}
 	}
 	if err := host.driver.StartRunner(ctx, box.RunnerSpec{Name: name, Image: image, Config: config, Repo: key.repo, ID: id, Slot: slot, Size: size}); err != nil {
-		// The next attempt checks the image again, in case a host lost it.
+		// The next attempt checks the image again, in case a host lost it, and the next pass looks for a runner that did start.
 		delete(p.images, imageKey{host.host.Name, layerID(layer)})
+		delete(p.looks, host.host.Name)
 		// A runner that did start after an uncertain reply loses its registration and exits.
 		return "", errors.Join(err, p.GitHub.DeleteRunner(ctx, key.repo, id))
 	}
