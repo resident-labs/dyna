@@ -230,7 +230,7 @@ func serveWorker(ctx context.Context, listener *net.UnixListener, run func(conte
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			active := t.active.Load()
 			if active == nil {
-				// The link process disappeared before the first connection.
+				// The engine disappeared before the first connection.
 				// No adapter ran; an existing park is still intact.
 				if life.resume {
 					return ErrParked

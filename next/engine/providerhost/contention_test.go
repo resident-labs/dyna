@@ -67,7 +67,7 @@ func TestSwitchRetriesInspectionWithoutReplayingLaunch(t *testing.T) {
 			id, boot, err := s.receipt(a)
 			log := logCalls(t)
 			if err != nil || id == "" || boot != "fixture-runtime-boot" ||
-				strings.Count(log, "run --detach") != 1 || strings.Count(log, "container inspect ") != 2 || strings.Count(log, "provider-link probe") != 1 {
+				strings.Count(log, "run --detach") != 1 || strings.Count(log, "container inspect ") != 2 || strings.Count(log, "manager probe") != 1 {
 				t.Fatalf("unverified or repeated launch: %v\n%s", err, log)
 			}
 			if adapter != "pig" && strings.Count(log, "capture\n") != 2 {
@@ -77,20 +77,16 @@ func TestSwitchRetriesInspectionWithoutReplayingLaunch(t *testing.T) {
 	}
 }
 
-func TestSwitchRetriesReadOnlyChecks(t *testing.T) {
-	for _, command := range []string{"container exists", "exec"} {
-		t.Run(command, func(t *testing.T) {
-			s, a := fixture(t)
-			if err := os.WriteFile(filepath.Join(s.Layout.Data, "busy"), []byte(command), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Start(t.Context(), a); err != nil {
-				t.Fatal(err)
-			}
-			if log := logCalls(t); strings.Count(log, "run --detach") != 1 || strings.Count(log, command+" ") < 2 {
-				t.Fatal(log)
-			}
-		})
+func TestSwitchRetriesLookup(t *testing.T) {
+	s, a := fixture(t)
+	if err := os.WriteFile(filepath.Join(s.Layout.Data, "busy"), []byte("container exists"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if log := logCalls(t); strings.Count(log, "run --detach") != 1 || strings.Count(log, "container exists ") < 2 {
+		t.Fatal(log)
 	}
 }
 
@@ -202,7 +198,7 @@ func TestSwitchProofRetriesOnlyMissingSample(t *testing.T) {
 					t.Fatalf("proof: %v", err)
 				}
 				log := logCalls(t)
-				before, after, ok := strings.Cut(log, "provider-link probe\n")
+				before, after, ok := strings.Cut(log, "manager probe\n")
 				if !ok || strings.Count(log, "run --detach") != 1 || !strings.Contains(before, "capture\ncapture\n") || after != "capture\ncapture\n" {
 					t.Fatal(log)
 				}

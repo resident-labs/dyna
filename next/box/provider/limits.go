@@ -27,8 +27,8 @@ const pigShare = uint64(3 * box.GiB / 2)
 
 func (b Budget) CPUs() int { return int(min(b, Standard)) }
 func (b Budget) PIDs() int {
-	// A PiG conversation runs both a Go worker and a Go link. Linux
-	// counts every OS thread, about 16 for a busy pair.
+	// Linux counts every OS thread. A busy PiG worker has about 8, and
+	// an older engine adds as many for its link process.
 	if b == PiG {
 		return 5120
 	}

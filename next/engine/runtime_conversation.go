@@ -113,8 +113,8 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 			}
 		}
 		// Restore only this attempt's proof of non-admission, even when
-		// shutdown canceled lookup or launch. Once exec starts, a disconnect
-		// is ambiguous and must retain the claim for strict resume.
+		// shutdown canceled the lookup. Once the manager has the request, a
+		// disconnect is ambiguous and must retain the claim for strict resume.
 		capacity := errors.Is(err, providerhost.ErrCapacity)
 		lost := errors.Is(err, providerhost.ErrRuntimeLost)
 		if unopened {

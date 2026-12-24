@@ -36,7 +36,7 @@ exec "$@"
 `
 
 // The fixture deliberately has no real container runtime. Names can be reused;
-// an exec or rm by name, rather than a verified ID, always fails.
+// an rm by name, rather than a verified ID, always fails, and so does any exec.
 const podmanFixture = `#!/bin/sh
 set -eu
 cd "$FAKE_PODMAN"
@@ -82,7 +82,7 @@ case "$1" in
   echo "$5" > "$id"
   for arg do
     case "$arg" in
-      *:/scratch:rw,*) scratch=${arg%:/scratch:*}; stat -c '%d:%i' "$scratch" > "$id.bind";;
+      *:/scratch:rw,*) scratch=${arg%:/scratch:*}; ln -sfn "$scratch" "$FAKE_ROOT/scratch";;
     esac
   done
   case "$*" in
@@ -111,29 +111,6 @@ case "$1" in
   if test ! -e stuck; then rm "$file" "$4" "$4.limit"; fi
   if test -e busy-after-rm; then echo 'container exists' >busy; fi
   test ! -e lost-rm-reply;;
- exec)
-  if test "$2" = '-i'; then
-   test -f "$3"
-   test "$8" = "fixture-runtime-boot"
-   if test -e failed-exec; then echo 'cannot exec in a stopped container' >&2; exit 255; fi
-   if test "$6" = retire && test -e failed-retire; then exit 125; fi
-   if test -e status; then cat status; exit; fi
-   if test "$6" = retire; then touch "$3-$7.retired"; exit; fi
-   if test -e "$3-$7.retired"; then printf '%s' '-'; exit; fi
-   exec "$TEST_BINARY" fixture-link "$7"
-  else
-   if test "$3" = stat; then
-     test "$4 $5 $6" = '-c %d:%i /scratch'
-     cat "$2.bind"; exit
-   fi
-   test -f "$2"; test "$5" = probe; test ! -e unready
-   if test -e changed-process; then echo new >process-incarnation; fi
-   if test -e changed-capture; then touch missing-capture; fi
-   if test -e busy-after-probe; then touch busy-capture; fi
-   if test -e malformed-boot; then echo 'PRIVATE SENTINEL'; exit; fi
-   if test -e receipt-failure; then touch "$FAKE_RECEIPT_BLOCK"; fi
-   if test -e rebooted; then printf replacement-boot-id; else printf fixture-runtime-boot; fi
-  fi;;
  *) exit 125;;
 esac
 `
@@ -181,6 +158,8 @@ func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	}
 	t.Cleanup(func() { os.RemoveAll(runtimeDir) })
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	startFakeManager(t, root)
+	t.Setenv("FAKE_ROOT", containerRoot(os.Getpid()))
 	return fixtureSupervisor(root, binary)
 }
 
@@ -238,7 +217,7 @@ func TestOneRuntimePerProviderAcrossRestarts(t *testing.T) {
 	if _, _, err := lookup(ctx, a); err == nil {
 		t.Fatal("previous A generation accepted")
 	}
-	if _, running, err := lookup(ctx, other); err != nil || !running {
+	if _, pid, err := lookup(ctx, other); err != nil || pid == 0 {
 		t.Fatalf("other provider stopped: %v", err)
 	}
 	commands := logCalls(t)
@@ -277,10 +256,10 @@ func TestScopeRequiredOnlyForFreshLaunch(t *testing.T) {
 }
 
 func TestUnknownShutdownOrFailedStartNeverCountsAsReady(t *testing.T) {
-	for _, fault := range []string{"unknown", "bad-inspect", "stuck", "unready", "bad-run"} {
+	for _, fault := range []string{"unknown", "bad-inspect", "stuck", "failed-probe", "bad-run"} {
 		t.Run(fault, func(t *testing.T) {
 			s, a := fixture(t)
-			startup := fault == "unready" || fault == "bad-run"
+			startup := fault == "failed-probe" || fault == "bad-run"
 			if !startup {
 				if err := s.Start(t.Context(), a); err != nil {
 					t.Fatal(err)
@@ -370,8 +349,6 @@ func TestAgyMountsOneOpaqueTokenAndProgramReadOnly(t *testing.T) {
 	}
 }
 
-// The exec fixture gets the real host socketpair. It can only issue requests
-// on the one HTTP/2 connection passed by the supervisor.
 func TestMain(m *testing.M) {
 	if len(os.Args) == 3 && os.Args[1] == "provider-egress" {
 		if ServeEgress(context.Background(), os.Args[2]) != nil {
@@ -379,31 +356,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	if len(os.Args) != 3 || os.Args[1] != "fixture-link" {
-		os.Exit(m.Run())
-	}
-	conn, err := net.FileConn(os.Stdin)
-	if err != nil {
-		os.Exit(1)
-	}
-	io.WriteString(conn, provider.LinkReady)
-	link, err := provider.ClientLink(context.Background(), conn)
-	if err != nil {
-		os.Exit(2)
-	}
-	path := "http://dyna/operation"
-	if os.Getenv("FAKE_SMOKE") != "" {
-		path = "http://dyna/fixture"
-	}
-	req, _ := http.NewRequest("POST", path, strings.NewReader(os.Args[2]))
-	resp, err := link.RoundTrip(req)
-	if err != nil {
-		os.Exit(3)
-	}
-	io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
-	link.Close()
-	os.Exit(0)
+	os.Exit(m.Run())
 }
 
 func TestServeScopesConversationAndCancelsInflightCall(t *testing.T) {
@@ -465,7 +418,7 @@ func TestServeScopesConversationAndCancelsInflightCall(t *testing.T) {
 	if err := s.Serve(ctx, a, "one", "c", http.NotFoundHandler()); err == nil {
 		t.Fatal("stale generation connected")
 	}
-	if got := strings.Count(logCalls(t), "provider-link attach"); got != 3 {
+	if got := strings.Count(logCalls(t), "manager attach"); got != 3 {
 		t.Fatalf("unexpected attach count: %d", got)
 	}
 }
@@ -624,7 +577,7 @@ func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	commands := logCalls(t)
-	if !strings.Contains(commands, "provider-runtime smoke-worker 1") || strings.Contains(commands, "agy") || strings.Count(commands, "--volume") != 2 || !strings.Contains(report.String(), "Same worker reconnected") || strings.Count(commands, "provider-link resume") != 2 || !strings.Contains(commands, "rm --force") {
+	if !strings.Contains(commands, "provider-runtime smoke-worker 1") || strings.Contains(commands, "agy") || strings.Count(commands, "--volume") != 2 || !strings.Contains(report.String(), "Same worker reconnected") || strings.Count(commands, "manager resume") != 2 || !strings.Contains(commands, "rm --force") {
 		t.Fatalf("unexpected probe: %s", commands)
 	}
 	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_PODMAN"), "stuck"), nil, 0600); err != nil {
@@ -676,10 +629,6 @@ func TestFailedLookupDoesNotStartLink(t *testing.T) {
 			if err := s.Start(ctx, a); err != nil {
 				t.Fatal(err)
 			}
-			id, _, err := s.receipt(a)
-			if err != nil {
-				t.Fatal(err)
-			}
 			check := func(t *testing.T, ctx context.Context) {
 				t.Helper()
 				if err := s.Retire(ctx, a, "session", "generation"); !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrRuntimeLost) {
@@ -713,7 +662,7 @@ func TestFailedLookupDoesNotStartLink(t *testing.T) {
 			expired, cancel := context.WithTimeout(ctx, 0)
 			defer cancel()
 			check(t, expired)
-			if strings.Contains(logCalls(t), "exec -i") {
+			if strings.Count(logCalls(t), "manager ") != 1 { // the probe at launch
 				t.Fatal("opened a link on an unverified runtime")
 			}
 			if err := os.WriteFile(filepath.Join(s.Layout.Data, "status"), []byte(provider.AtCapacity), 0600); err != nil {
@@ -722,7 +671,7 @@ func TestFailedLookupDoesNotStartLink(t *testing.T) {
 			if err := s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, ErrCapacity) {
 				t.Fatalf("retry: %v", err)
 			}
-			if log := logCalls(t); strings.Count(log, "run --detach") != 1 || !strings.Contains(log, "exec -i "+id+" "+runtimeBinary+" provider-link resume ") {
+			if log := logCalls(t); strings.Count(log, "run --detach") != 1 || strings.Count(log, "manager resume") != 1 || strings.Count(log, "manager ") != 2 {
 				t.Fatal("did not strictly resume the original runtime")
 			}
 		})
@@ -741,13 +690,13 @@ func TestRunningContainerWithoutInit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Even the exact exit code and stderr from conmon aren't proof.
-			if err := os.WriteFile(filepath.Join(s.Layout.Data, "failed-exec"), nil, 0600); err != nil {
+			// A manager that hangs up without an answer proves nothing.
+			if err := os.WriteFile(filepath.Join(s.Layout.Data, "failed-resume"), nil, 0600); err != nil {
 				t.Fatal(err)
 			}
 			resume := func() error { return s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()) }
 			if err := resume(); !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrLinkNotStarted) {
-				t.Fatalf("transient exec: %v", err)
+				t.Fatalf("no answer: %v", err)
 			}
 			// Now Podman still says running, but the recorded init is dead.
 			if err := os.WriteFile(filepath.Join(s.Layout.Data, "dead-init"), nil, 0600); err != nil {
@@ -764,8 +713,8 @@ func TestRunningContainerWithoutInit(t *testing.T) {
 			}
 			log := logCalls(t)
 			removed := "rm --force --time=0 " + id + "\ncontainer exists " + name(a) + "\ncontainer exists " + id + "\n"
-			if strings.Count(log, "exec -i ") != 1 || !strings.HasSuffix(log, removed) {
-				t.Fatalf("expected no ghost exec and verified removal by ID: %s", log)
+			if strings.Count(log, "manager resume") != 1 || strings.Contains(log, "manager retire") || !strings.HasSuffix(log, removed) {
+				t.Fatalf("expected no ghost link and verified removal by ID: %s", log)
 			}
 		})
 	}
@@ -823,7 +772,7 @@ func TestInvalidRuntimeEvidenceDeniesLink(t *testing.T) {
 				if err := s.Resume(t.Context(), a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, ErrRuntimeLost) || errors.Is(err, ErrDisconnected) {
 					t.Fatalf("identity loss: %v", err)
 				}
-				if strings.Contains(logCalls(t), "exec -i") {
+				if strings.Contains(logCalls(t), "manager resume") {
 					t.Fatal("opened a link on a lost runtime")
 				}
 			})
@@ -838,7 +787,7 @@ func TestProofSmokeUsesInertBindsAndRequiresBothObservations(t *testing.T) {
 		"missing-capture": "before-probe: tmpfs-options",
 		"changed-capture": "after-probe: tmpfs-options",
 		"changed-process": "observation-changed",
-		"unready":         "probe-exec",
+		"failed-probe":    "probe",
 		"malformed-boot":  "probe-receipt",
 	} {
 		t.Run(fault, func(t *testing.T) {
@@ -869,8 +818,8 @@ func TestProofSmokeUsesInertBindsAndRequiresBothObservations(t *testing.T) {
 			}
 			if fault != "" {
 				want := "provider proof: " + stage
-				lost := !strings.HasPrefix(stage, "probe-")
-				if err == nil || err.Error() != want || errors.Is(err, ErrRuntimeLost) != lost || strings.Contains(commands, "exec -i") || report.Len() != 0 {
+				lost := !strings.HasPrefix(stage, "probe")
+				if err == nil || err.Error() != want || errors.Is(err, ErrRuntimeLost) != lost || strings.Contains(commands, "manager attach") || report.Len() != 0 {
 					t.Fatalf("got %v, want %s without attaching", err, want)
 				}
 				return
@@ -940,7 +889,7 @@ func TestVibeBootMountsOnlyItsReleaseAndSignIn(t *testing.T) {
 	if strings.Count(commands, "--volume") != 6 || strings.Contains(commands, "PRIVATE SENTINEL") || strings.Contains(commands, "--env") {
 		t.Fatal("unexpected Vibe credentials or mounts")
 	}
-	before, after, ok := strings.Cut(commands, "provider-link probe")
+	before, after, ok := strings.Cut(commands, "manager probe")
 	if !ok || strings.Count(before, "capture\n") != 1 || strings.Count(after, "capture\n") != 1 {
 		t.Fatal("probe not bracketed by isolation checks")
 	}

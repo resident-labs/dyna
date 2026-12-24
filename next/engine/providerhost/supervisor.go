@@ -3,6 +3,7 @@
 package providerhost
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -36,7 +37,7 @@ var (
 	errLookup                = errors.New("could not inspect provider container")
 	errInvalidLookup         = fmt.Errorf("%w: malformed container state", errLookup)
 	errRemove                = errors.New("could not remove provider container")
-	ErrLinkNotStarted        = errors.New("provider link process did not start")
+	ErrLinkNotStarted        = errors.New("provider link did not start")
 	ErrDisconnected          = errors.New("provider link disconnected")
 	ErrRuntimeLost           = errors.New("provider runtime identity lost")
 	ErrConversationLost      = errors.New("provider conversation lost: reconcile before a fresh generation")
@@ -144,43 +145,56 @@ func exists(ctx context.Context, ref string) (bool, error) {
 	return true, nil
 }
 
-// lookup returns an immutable container ID. A name is never enough authority to
-// attach to (or remove) a container; it can be reused while the engine is down.
-func lookup(ctx context.Context, a private.Activation) (id string, running bool, err error) {
+// lookup returns an immutable container ID and the host PID of the container's
+// init, 0 once that is gone. A name is never enough authority to attach to
+// (or remove) a container; it can be reused while the engine is down.
+func lookup(ctx context.Context, a private.Activation) (id string, pid int, err error) {
 	if a.Provider == "" || a.Account == "" || a.Generation <= 0 {
-		return "", false, errors.New("missing provider activation")
+		return "", 0, errors.New("missing provider activation")
 	}
 	if present, err := exists(ctx, name(a)); err != nil || !present {
-		return "", false, err
+		return "", 0, err
 	}
 	out, err := podmanOutput(ctx, "container", "inspect", "--format", `{{.ID}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}} {{.State.Pid}}`, name(a))
 	if err != nil {
-		return "", false, errLookup
+		return "", 0, errLookup
 	}
 	fields := strings.Fields(string(out))
 	if len(fields) < 3 {
-		return "", false, errInvalidLookup
+		return "", 0, errInvalidLookup
 	}
 	if fields[2] != identity(a) {
-		return "", false, ErrRuntimeLost
+		return "", 0, ErrRuntimeLost
 	}
 	if b, err := hex.DecodeString(fields[0]); err != nil || len(b) != 32 {
-		return "", false, ErrRuntimeLost
+		return "", 0, ErrRuntimeLost
 	}
 	if len(fields) != 4 {
-		return "", false, errInvalidLookup
+		return "", 0, errInvalidLookup
 	}
 	if fields[1] == "false" {
-		return fields[0], false, nil
+		return fields[0], 0, nil
 	}
-	pid, err := strconv.ParseInt(fields[3], 10, 32)
-	if fields[1] != "true" || err != nil || pid <= 0 {
-		return "", false, errInvalidLookup
+	n, err := strconv.ParseInt(fields[3], 10, 32)
+	if fields[1] != "true" || err != nil || n <= 0 {
+		return "", 0, errInvalidLookup
 	}
 	// If conmon died first, even Podman sync can report running forever.
 	// Check the host PID of the container's init, never the monitor. Only
 	// ESRCH proves it gone. A live PID still needs the usual boot handshake.
-	return fields[0], syscall.Kill(int(pid), 0) != syscall.ESRCH, nil
+	if syscall.Kill(int(n), 0) == syscall.ESRCH {
+		return fields[0], 0, nil
+	}
+	return fields[0], int(n), nil
+}
+
+var procDir = "/proc" // tests have their own
+
+// containerRoot is a container's file system as the host sees it. The engine
+// and the runtimes run as the same host user, so the engine may use the
+// sockets in there without a Podman process for each conversation.
+func containerRoot(pid int) string {
+	return filepath.Join(procDir, strconv.Itoa(pid), "root")
 }
 
 // A boot receipt proves the launcher finished. Without one, exclude any
@@ -216,30 +230,36 @@ func (s *Supervisor) fenceLaunch(a private.Activation) (id, boot string, lock *o
 // ProbePublished is the read-only side of Start. A missing receipt must
 // never turn a deployment check into permission to launch a runtime.
 func (s *Supervisor) ProbePublished(ctx context.Context, a private.Activation) error {
+	_, err := s.probePublished(ctx, a)
+	return err
+}
+
+func (s *Supervisor) probePublished(ctx context.Context, a private.Activation) (root string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	original, boot, err := s.receipt(a)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if original == "" {
-		return ErrRuntimeLost
+		return "", ErrRuntimeLost
 	}
-	id, running, err := lookup(ctx, a)
+	id, pid, err := lookup(ctx, a)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if id != original || !running {
-		return ErrRuntimeLost
+	if id != original || pid == 0 {
+		return "", ErrRuntimeLost
 	}
-	observed, err := exec.CommandContext(ctx, "podman", "exec", id, runtimeBinary, "provider-link", "probe").Output()
+	root = containerRoot(pid)
+	observed, err := provider.Probe(ctx, root)
 	if err != nil {
-		return ErrDisconnected
+		return "", ErrDisconnected
 	}
-	if string(observed) != boot {
-		return ErrRuntimeLost
+	if observed != boot {
+		return "", ErrRuntimeLost
 	}
-	return nil
+	return root, nil
 }
 
 // A local image operation can occupy Podman for longer than one inspection.
@@ -269,12 +289,12 @@ func retryPodman(ctx context.Context, a private.Activation, stage string, run fu
 	}
 }
 
-func switchLookup(ctx context.Context, a private.Activation, stage string) (id string, running bool, err error) {
+func switchLookup(ctx context.Context, a private.Activation, stage string) (id string, pid int, err error) {
 	err = retryPodman(ctx, a, stage, func(check context.Context) error {
-		id, running, err = lookup(check, a)
+		id, pid, err = lookup(check, a)
 		return err
 	})
-	return id, running, err
+	return id, pid, err
 }
 
 // Start never adopts another activation or restarts a stopped runtime. A failed
@@ -300,7 +320,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		defer lock.Close()
 	}
 	fresh := original == ""
-	id, running, err := switchLookup(ctx, a, "inspecting the provider before launch")
+	id, pid, err := switchLookup(ctx, a, "inspecting the provider before launch")
 	if err != nil {
 		return err
 	}
@@ -313,7 +333,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		if err != nil {
 			return err
 		}
-		id, running, err = switchLookup(ctx, a, "inspecting the newly launched provider")
+		id, pid, err = switchLookup(ctx, a, "inspecting the newly launched provider")
 		if err != nil {
 			if err == ErrRuntimeLost {
 				return smoke.loss("launch-ownership")
@@ -324,7 +344,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 			return smoke.loss("launch-id")
 		}
 	}
-	if !running {
+	if pid == 0 {
 		if restore != nil && id != "" {
 			// The freshly launched ID and label matched. A startup failure
 			// before readiness can roll back and retry the same transfer.
@@ -356,30 +376,18 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 			return err
 		}
 	}
-	var boot []byte
-	err = retryPodman(ctx, a, "probing provider readiness", func(check context.Context) error {
-		boot, err = podmanOutput(check, "exec", id, runtimeBinary, "provider-link", "probe")
-		// Only retry failures of Podman itself, never a refusal by the runtime.
-		var exit *exec.ExitError
-		if err != nil && (check.Err() != nil || errors.As(err, &exit) && exit.ExitCode() == 125) {
-			return errLookup
-		}
-		return err
-	})
-	if err != nil || !validBoot(string(boot)) {
+	boot, err := provider.Probe(ctx, containerRoot(pid))
+	if err != nil || !validBoot(boot) {
 		if smoke == proofSmoke {
 			if err != nil {
-				return errors.New("provider proof: probe-exec")
+				return errors.New("provider proof: probe")
 			}
 			return errors.New("provider proof: probe-receipt")
-		}
-		if errors.Is(err, errLookup) {
-			return err
 		}
 		return errors.New("provider runtime not ready")
 	}
 	if !fresh {
-		if previous != string(boot) {
+		if previous != boot {
 			return ErrRuntimeLost
 		}
 		return nil
@@ -393,7 +401,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 			return smoke.loss("observation-changed")
 		}
 	}
-	record := id + " " + string(boot)
+	record := id + " " + boot
 	return s.recordBoot(a, record)
 }
 
@@ -582,7 +590,7 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, opts stopOp
 	// If rm lost its reply, a fresh lookup can prove the effect or authorize
 	// another rm of that same container. Never chase a reused name.
 	err = retryPodman(ctx, a, "stopping the provider", func(ctx context.Context) error {
-		id, running, err := lookup(ctx, a)
+		id, pid, err := lookup(ctx, a)
 		if err != nil || id == "" {
 			return err
 		}
@@ -590,7 +598,7 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, opts stopOp
 			return ErrRuntimeLost
 		}
 		original = id
-		if opts.published && opts.preserve && running {
+		if opts.published && opts.preserve && pid != 0 {
 			present, err := s.CheckRefresh(ctx, a, opts.workers)
 			if err != nil {
 				return err
@@ -601,10 +609,10 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, opts stopOp
 			if err := exec.CommandContext(ctx, "podman", "kill", "--signal=KILL", id).Run(); err != nil {
 				return errors.New("could not stop idle provider runtime for refresh")
 			}
-			running = false
+			pid = 0
 		}
 		grace := "--time=5"
-		if !running {
+		if pid == 0 {
 			grace = "--time=0" // no init left to shut down gracefully
 		}
 		if exec.CommandContext(ctx, "podman", "rm", "--force", grace, id).Run() != nil {
@@ -664,44 +672,59 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, opts stopOp
 	return nil
 }
 
-func (s *Supervisor) link(ctx context.Context, a private.Activation, session contract.SessionID, generation, op string) (*exec.Cmd, error) {
+// ask sends the runtime's manager one request about a conversation. An error
+// with ErrLinkNotStarted proves the manager never had it. After any other
+// error it may have acted on it.
+func (s *Supervisor) ask(ctx context.Context, a private.Activation, session contract.SessionID, generation, operation string) (root, answer string, err error) {
+	unsent := func(err error) (string, string, error) {
+		return "", "", fmt.Errorf("%w: %w", ErrLinkNotStarted, err)
+	}
 	if session == "" || generation == "" {
-		return nil, errors.New("missing runtime conversation binding")
+		return unsent(errors.New("missing runtime conversation binding"))
 	}
 	check, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	id, running, err := lookup(check, a)
+	id, pid, err := lookup(check, a)
 	if err != nil {
 		// Failed observation denies this link, not the activation.
 		if errors.Is(err, errLookup) {
-			return nil, ErrDisconnected
+			return unsent(ErrDisconnected)
 		}
 		if err == ErrRuntimeLost {
 			s.Revoke(a)
 		}
-		return nil, err
+		return unsent(err)
 	}
 	original, boot, err := s.receipt(a)
-	if !running || err != nil || original != id {
+	if pid == 0 || err != nil || original != id {
 		s.Revoke(a)
-		return nil, ErrRuntimeLost
+		return unsent(ErrRuntimeLost)
 	}
-	key := provider.WorkerKey(session, generation)
-	return exec.CommandContext(ctx, "podman", "exec", "-i", id, runtimeBinary, "provider-link", op, key, boot), nil
+	root = containerRoot(pid)
+	manager, err := provider.Dial(check, root, provider.Control)
+	if err != nil {
+		slog.Warn("provider runtime unreachable", "provider", a.Provider, "activation", a.Generation, "session", session, "operation", operation, "error", err)
+		return unsent(ErrDisconnected)
+	}
+	answer, err = provider.Ask(ctx, manager, operation, provider.WorkerKey(session, generation), boot)
+	if err != nil {
+		return "", "", cmp.Or(ctx.Err(), ErrDisconnected)
+	}
+	return root, answer, nil
 }
 
 // Retire permanently ends one native conversation, never its compute or the
-// other workers in this provider. ErrDisconnected means the lookup failed
-// before any retire command. Once attempted, only confirmation is success.
+// other workers in this provider. ErrLinkNotStarted means the manager never
+// had the request. Once it did, only its confirmation is success.
 func (s *Supervisor) Retire(ctx context.Context, a private.Activation, session contract.SessionID, generation string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd, err := s.link(ctx, a, session, generation, "retire")
-	if err != nil {
+	_, answer, err := s.ask(ctx, a, session, generation, "retire")
+	if errors.Is(err, ErrLinkNotStarted) {
 		return err
 	}
-	if cmd.Run() != nil {
-		slog.Error("provider worker retirement not acknowledged", "provider", a.Provider, "activation", a.Generation, "session", session, "exit", cmd.ProcessState.ExitCode(), "context", ctx.Err())
+	if answer != provider.Retired {
+		slog.Error("provider worker retirement not acknowledged", "provider", a.Provider, "activation", a.Generation, "session", session, "answer", answer, "error", err)
 		return ErrRetirementUnconfirmed
 	}
 	return nil
@@ -749,71 +772,36 @@ func (s *Supervisor) serve(ctx context.Context, a private.Activation, session co
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// Only failures before cmd.Start succeeds prove the worker could not
-	// have seen this attempt. Even an immediate exec EOF is ambiguous.
-	cmd, err := s.link(ctx, a, session, generation, op)
+	root, answer, err := s.ask(ctx, a, session, generation, op)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrLinkNotStarted, err)
+		return err
 	}
-	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrLinkNotStarted, err)
-	}
-	local, remote := os.NewFile(uintptr(pair[0]), "runtime-server"), os.NewFile(uintptr(pair[1]), "runtime-link")
-	conn, err := net.FileConn(local)
-	local.Close()
-	if err != nil {
-		remote.Close()
-		return fmt.Errorf("%w: %w", ErrLinkNotStarted, err)
-	}
-	defer conn.Close()
-	cmd.Stdin, cmd.Stdout = remote, remote
-	err = cmd.Start()
-	remote.Close()
-	if err != nil {
-		return ErrLinkNotStarted
-	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
-	defer func() { cancel(); _ = cmd.Wait() }()
-	conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-	var status [1]byte
-	if _, err := io.ReadFull(conn, status[:]); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return ErrDisconnected
-	}
-	switch string(status[:]) {
-	case provider.LinkReady:
-		LinkReady(ctx)
+	switch answer {
 	case provider.ConversationLost:
 		return ErrConversationLost
 	case provider.RuntimeLost:
 		s.Revoke(a)
 		return ErrRuntimeLost
 	case provider.AtCapacity:
-		// A legacy link closes immediately after the refusal. Even a lost
-		// reason byte cannot make admission ambiguous again. Don't let
-		// a slow Podman exit hold up the queue for a diagnostic.
-		conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-		if _, err := io.ReadFull(conn, status[:]); err == nil {
-			switch provider.AtCapacity + string(status[:]) {
-			case provider.MemoryPressure:
-				return ErrMemoryPressure
-			case provider.TaskPressure:
-				return ErrTaskPressure
-			}
-		}
 		return ErrCapacity
+	case provider.MemoryPressure:
+		return ErrMemoryPressure
+	case provider.TaskPressure:
+		return ErrTaskPressure
 	case provider.NoRoom:
 		return ErrNoRoom
 	case provider.Unconfirmed:
 		slog.Error("provider worker shutdown unconfirmed on link", "provider", a.Provider, "activation", a.Generation, "session", session, "operation", op)
 		return ErrRetirementUnconfirmed
-	default:
-		return errors.New("unsupported provider link")
 	}
+	conn, err := provider.Dial(ctx, root, answer)
+	if err != nil {
+		return cmp.Or(ctx.Err(), ErrDisconnected)
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	LinkReady(ctx)
 	if a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe {
 		release, err := s.acquireEgress(ctx, a, egress.PublicDial())
 		if err != nil {
@@ -821,7 +809,6 @@ func (s *Supervisor) serve(ctx context.Context, a private.Activation, session co
 		}
 		defer release()
 	}
-	conn.SetReadDeadline(time.Time{})
 	s.linksMu.Lock()
 	if s.shutdown {
 		s.linksMu.Unlock()
