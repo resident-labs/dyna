@@ -108,8 +108,12 @@ func TestGHAccountsAndFeedQuota(t *testing.T) {
 	}
 }
 
-// pushStore gives every session the branch work.
+// pushStore gives every session the repository o/r and the branch work.
 type pushStore struct{ toolAccounts }
+
+func (pushStore) Session(context.Context, contract.SessionID) (store.Session, error) {
+	return store.Session{Repo: "o/r"}, nil
+}
 
 func (pushStore) SessionBranches(context.Context, contract.RepoName, contract.SessionID) ([]string, error) {
 	return []string{"work"}, nil
@@ -119,19 +123,26 @@ func (pushStore) BranchHolder(context.Context, contract.RepoName, string) (contr
 	return "", nil
 }
 
-// Actions writes follow the push rule, so a room that keeps sessions to their own branches lets none dispatch a deploy on prod.
+// A room that keeps sessions to their own branches lets none run a deploy on prod, nor on a branch that only shares its own
+// branch's name in another repository.
 func TestActionsFollowThePushRule(t *testing.T) {
 	endpoint, _ := url.Parse("https://api.github.com")
 	clients := &prs.Accounts{Endpoint: endpoint, Transport: http.DefaultTransport, Now: time.Now}
 	guard := accountGuard(pushStore{}, func(context.Context, contract.RepoName) (string, error) { return "dev", nil }, clients.Client("token", ""))
-	for branch, want := range map[string]struct{ own, open bool }{
-		"work": {true, true}, "work-fix": {true, true}, "prod": {false, true}, "shared": {false, true}, "dev": {false, false}, "main": {false, false},
+	for _, c := range []struct {
+		repo      contract.RepoName
+		branch    string
+		own, open bool
+	}{
+		{"o/r", "work", true, true}, {"O/R", "work-fix", true, true}, {"o/r", "prod", false, true}, {"o/r", "shared", false, true},
+		{"o/r", "dev", false, false}, {"o/r", "main", false, false},
+		{"o/other", "work", false, true}, {"o/other", "dev", false, false},
 	} {
-		for groups, want := range map[contract.GitHubWriteGroup]bool{contract.GitHubWriteActions: want.own, contract.GitHubWriteBranches: want.open} {
-			grant := contract.GitHubWrites{Repos: []contract.RepoName{"o/r"}, Groups: []contract.GitHubWriteGroup{groups}}
+		for group, want := range map[contract.GitHubWriteGroup]bool{contract.GitHubWriteActions: c.own, contract.GitHubWriteBranches: c.open} {
+			grant := contract.GitHubWrites{Repos: []contract.RepoName{"o/r", "o/other"}, Groups: []contract.GitHubWriteGroup{group}}
 			ctx := githubwrites.WithSession(githubwrites.WithAllowed(t.Context(), grant), "ses_1")
-			if got, err := guard.CanPush(ctx, "o/r", branch); err != nil || got != want {
-				t.Errorf("%s with %s: %v, %v; want %v", branch, groups, got, err, want)
+			if got, err := guard.CanPush(ctx, c.repo, c.branch); err != nil || got != want {
+				t.Errorf("%s of %s with %s: %v, %v; want %v", c.branch, c.repo, group, got, err, want)
 			}
 		}
 	}

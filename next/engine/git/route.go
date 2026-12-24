@@ -391,8 +391,23 @@ func opensBranches(grant contract.GitHubWrites, repo contract.RepoName) bool {
 	return grant.Has(contract.GitHubWriteBranches) && grant.Allows(string(repo))
 }
 
-// CanPush reports whether a session may push to a branch, and so run Actions on it. No session may on main, master, HEAD or
-// the default branch, base. Every other branch is open where the room's setting opens them, and elsewhere only its own are.
+// CanRunActions reports whether a session may start, rerun or cancel runs on a branch. Where the room's setting opens no
+// branches, it keeps to its selected repository, because a branch of the same name in another one may deploy.
+func CanRunActions(ctx context.Context, rooms RoomRepositories, grant contract.GitHubWrites, base string, repo contract.RepoName, session contract.SessionID, branch string) (bool, error) {
+	if !opensBranches(grant, repo) {
+		selected, err := rooms.Session(ctx, session)
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil || !strings.EqualFold(string(selected.Repo), string(repo)) {
+			return false, err
+		}
+	}
+	return CanPush(ctx, rooms, grant, base, repo, session, branch)
+}
+
+// CanPush reports whether a session may push to a branch. No session may push to main, master, HEAD or the default branch,
+// base. Every other branch is open where the room's setting opens them, and elsewhere only its own are.
 func CanPush(ctx context.Context, rooms RoomRepositories, grant contract.GitHubWrites, base string, repo contract.RepoName, session contract.SessionID, branch string) (bool, error) {
 	if branch == base || ProtectedBranchName(branch) {
 		return false, nil

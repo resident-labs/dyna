@@ -42,7 +42,7 @@ func accountGuard(st accountToolStore, defaultBranch defaultBranch, client *prs.
 			if err != nil {
 				return false, err
 			}
-			return enginegit.CanPush(ctx, st, githubwrites.AllowedFrom(ctx), base, repo, githubwrites.SessionFrom(ctx), branch)
+			return enginegit.CanRunActions(ctx, st, githubwrites.AllowedFrom(ctx), base, repo, githubwrites.SessionFrom(ctx), branch)
 		}}
 }
 

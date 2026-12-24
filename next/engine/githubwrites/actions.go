@@ -47,6 +47,19 @@ func (g *Guard) checkActions(request *http.Request, found matched, segments []st
 		if !strings.EqualFold(run.HeadRepository.FullName, string(repo)) {
 			return refuse(contract.GitHubWriteRepoNotAllowed, "Actions runs from forks or unknown repositories are refused")
 		}
+		// GitHub names a tag's run after the tag. It can publish a release, so it goes through root as the tag did.
+		target.Path = prefix + "/repos/" + string(repo) + "/git/matching-refs/tags/" + run.HeadBranch
+		var tags []struct {
+			Ref string `json:"ref"`
+		}
+		if err := g.ask(request, http.MethodGet, target.String(), nil, &tags); err != nil {
+			return refuse(contract.GitHubWriteIDUnresolved, "Actions tag lookup failed: %v", err)
+		}
+		for _, tag := range tags {
+			if tag.Ref == "refs/tags/"+run.HeadBranch {
+				return refuse(contract.GitHubWriteBranchNotAllowed, "Actions run %s belongs to the tag %s; runs of tags go through root", found.number, run.HeadBranch)
+			}
+		}
 		branch = run.HeadBranch
 	}
 	if branch == "" || strings.HasPrefix(branch, "refs/") || commitRef.MatchString(branch) {
@@ -54,7 +67,7 @@ func (g *Guard) checkActions(request *http.Request, found matched, segments []st
 	}
 	allowed, err := g.CanPush(request.Context(), repo, branch)
 	if err != nil || !allowed {
-		return refuse(contract.GitHubWriteBranchNotAllowed, "Actions branch %q is not pushable by this session (lookup error: %v)", branch, err)
+		return refuse(contract.GitHubWriteBranchNotAllowed, "this session cannot run Actions on branch %q (lookup error: %v)", branch, err)
 	}
 	if segments[4] == "workflows" {
 		// Pin the forwarded ref to heads: a bare name can also name a tag on GitHub.

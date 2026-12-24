@@ -118,6 +118,8 @@ func newGuard() (*Guard, *upstream) {
 		"/orgs/acme/projectsV2/4/items/16":  `{"content_type":"PullRequest","content":{}}`,
 		"/orgs/acme/projectsV2/4/items/17":  `{"content_type":"Issue","content":{"url":"https://api.github.com/repos/acme/app/pulls/5"}}`,
 		"/users/acme/projectsV2/4/items/9":  `{"content_type":"Issue","content":{"repository_url":"https://api.github.com/repos/acme/app"}}`,
+
+		"/repos/acme/app/git/matching-refs/tags/work": `[]`,
 	}}
 	return &Guard{Base: up, API: &url.URL{Scheme: "https", Host: "api.github.com"}}, up
 }

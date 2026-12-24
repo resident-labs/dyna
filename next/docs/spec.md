@@ -1039,7 +1039,7 @@ The owner sets `githubWrites` with `dyna room set ROOM --github-writes issues,pu
 - `issues` covers issue edits and creation, comments and labels. `pulls` covers PR edits, comments and non-approving reviews. Only the owning session or an ancestor can close, reopen or retarget its PR.
 - Use `dyna pr open` for tracked PRs. Opening one within the same repository requires `pulls`, independent of permission to push the head branch.
 - `branches` opens every branch except the default, `main` and `master` to `git push` (5.7). Without it a session pushes only its own.
-- `projects` covers adding eligible issues and PRs and updating project item fields. `actions` covers dispatch, rerun and cancellation for non-fork work on branches the session may push.
+- `projects` covers adding eligible issues and PRs and updating project item fields. `actions` covers dispatch, rerun and cancellation for non-fork work on branches the session may push. Without `branches` it covers only the session's selected repository. Runs of a tag are refused, because they can publish a release.
 
 The box GitHub API does not grant merges, approving reviews, deletes or direct branch or file writes. Git pushes use the separate git route (5.7).
 

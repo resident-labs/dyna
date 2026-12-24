@@ -21,6 +21,10 @@ func TestActionsToolCalls(t *testing.T) {
 			var writes atomic.Int32
 			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/repos/o/r/git/matching-refs/tags/work" {
+					fmt.Fprint(w, `[]`)
+					return
+				}
 				if r.Method == "GET" {
 					fmt.Fprint(w, `{"head_branch":"work","head_repository":{"full_name":"o/r"}}`)
 					return
