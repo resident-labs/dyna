@@ -251,9 +251,6 @@ func TestDraftOpenCloseParentPush(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			if allowed, err := enginegit.CanPushBranch(ctx, s.store, record.Repo, parent, "pr-worker"); err != nil || !allowed {
-				t.Fatalf("parent push: %v %v", allowed, err)
-			}
 			// setup creates the root before the repository is attached; give it the same selected repository as the worker.
 			if err := s.store.Write(ctx, func(tx *sql.Tx) error {
 				_, err := tx.ExecContext(ctx, "UPDATE sessions SET repo=? WHERE id=?", record.Repo, parent)
@@ -270,7 +267,7 @@ func TestDraftOpenCloseParentPush(t *testing.T) {
 			line := strings.Repeat("0", 40) + " " + strings.Repeat("1", 40) + " refs/heads/pr-worker\x00report-status\n"
 			body := fmt.Sprintf("%04x%s0000PACK", len(line)+4, line)
 			w := httptest.NewRecorder()
-			enginegit.Handler(target, transport, "secret", parent, record.Room, s.store, defaultMain).ServeHTTP(w, httptest.NewRequest("POST", "/git/owner/repo.git/git-receive-pack", strings.NewReader(body)))
+			enginegit.Handler(target, transport, "secret", parent, record.Room, s.store, s.GitHubWritesOf, defaultMain).ServeHTTP(w, httptest.NewRequest("POST", "/git/owner/repo.git/git-receive-pack", strings.NewReader(body)))
 			if !forwarded {
 				t.Fatalf("receive-pack rejected parent: %d %s", w.Code, w.Body.String())
 			}

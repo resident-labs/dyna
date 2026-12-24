@@ -284,7 +284,7 @@ func (c *realCrew) addRepo(server *api.API, root string, files map[string]string
 		c.t.Fatal(err)
 	}
 	server.SetGitRoute(func(caller api.Caller) http.Handler {
-		return enginegit.Handler(upstream, http.DefaultTransport, "test-token", caller.Principal.Session, caller.Room, c.s.store, defaultMain)
+		return enginegit.Handler(upstream, http.DefaultTransport, "test-token", caller.Principal.Session, caller.Room, c.s.store, c.s.GitHubWritesOf, defaultMain)
 	})
 	if err := c.s.store.AddRoomRepo(c.ctx, c.room, "owner/repo", true); err != nil {
 		c.t.Fatal(err)

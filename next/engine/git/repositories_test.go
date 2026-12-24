@@ -50,24 +50,6 @@ func TestACloneThatHasABranchRecordedIsNotClaimedAgain(t *testing.T) {
 	}
 }
 
-func TestCanPushBranchRules(t *testing.T) {
-	ctx := context.Background()
-	access := routeAccess()
-	for branch, want := range map[string]bool{"work": true, "work-topic": true, "work-a.b_c": true, "work-taken": false, "other": false, "main": false, "work/x": false, "work-a..b": false, "work-x.": false} {
-		if got, err := CanPushBranch(ctx, access, "owner/repo", "ses_1", branch); err != nil || got != want {
-			t.Errorf("%s: %v, %v, want %v", branch, got, err, want)
-		}
-	}
-	if got, _ := CanPushBranch(ctx, access, "owner/repo", "ses_9", "work"); got {
-		t.Error("a session with no record pushed another session's branch")
-	}
-	// A live session's recorded branch is only its own, even when another session's name followed by a topic spells it.
-	access.recorded["ses_2"] = []string{"work-taken"}
-	if got, _ := CanPushBranch(ctx, access, "owner/repo", "ses_2", "work-taken"); !got {
-		t.Error("a session's own recorded branch was refused")
-	}
-}
-
 func TestUnavailableIsTheProtectedNamesTheDefaultAndTheMirrorsBranches(t *testing.T) {
 	access := fakeAccess{allowed: true, name: "main", claimed: &claim{}}
 	runner := &fakeRunner{head: "develop", branches: "refs/heads/release\n"}

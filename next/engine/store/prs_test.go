@@ -151,8 +151,9 @@ func TestTrackPRKeepsAnOpenOwnerAndRetakesAFinishedRow(t *testing.T) {
 	if err != nil || got.Session != "b" || got.State != contract.PrOpen || got.CI != "" || got.OwnWakeAt != 0 || !got.Baseline {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if owns, err := s.OwnsPRBranch(ctx, "upstream/repo", "b", "old"); err != nil || owns {
-		t.Fatalf("a new owner inherited the branch: %v %v", owns, err)
+	var branch string
+	if err := s.Read().QueryRowContext(ctx, "SELECT branch FROM pr_owners").Scan(&branch); err != nil || branch != "" {
+		t.Fatalf("the row kept the branch %q of before: %v", branch, err)
 	}
 }
 
@@ -199,40 +200,8 @@ func TestOwnsPRUsesRecordedSessionOnly(t *testing.T) {
 	}
 }
 
-// Open PR push rights cover the parent team and ancestors, not unrelated trees.
-// Closed PRs grant no push rights, even to their owner.
-func TestOwnsPRBranchFollowsAncestors(t *testing.T) {
-	ctx := context.Background()
-	s, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if err := s.CreateRoom(ctx, "room", "room", time.Unix(1, 0)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES ('lead','room','lead',NULL,'p','ready','',0),('w','room','w','lead','p','ready','',0),('ww','room','ww','w','p','ready','',0),('peer','room','peer',NULL,'p','ready','',0),('sibling','room','sibling','lead','p','ready','',0),('cousin','room','cousin','sibling','p','ready','',0)"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.writer.ExecContext(ctx, "INSERT INTO pr_owners(repo,number,session,goal,approved_head,head_repo,url,title,author,draft,state,head,meta,branch) VALUES ('o/r',1,'lead','','','o/r','u','t','x',0,'open','h','{}','feature'),('o/r',2,'lead','','','o/r','u','t','x',0,'merged','h','{}','done'),('o/r',3,'w','','','o/r','u','t','x',0,'open','h','{}','mine'),('o/r',4,'cousin','','','o/r','u','t','x',0,'open','h','{}','cousin-pr'),('o/r',5,'sibling','','','o/r','u','t','x',0,'closed','h','{}','closed-pr')"); err != nil {
-		t.Fatal(err)
-	}
-	for _, tt := range []struct {
-		session contract.SessionID
-		branch  string
-		want    bool
-	}{
-		{"w", "cousin-pr", true}, {"sibling", "mine", true}, {"ww", "cousin-pr", false}, {"lead", "cousin-pr", true}, {"peer", "cousin-pr", false}, {"unknown", "feature", false}, {"w", "closed-pr", false}, {"lead", "closed-pr", false},
-		{"lead", "feature", true}, {"w", "feature", true}, {"ww", "feature", true}, {"peer", "feature", false},
-		{"w", "done", false}, {"lead", "done", false}, {"w", "mine", true}, {"lead", "mine", true}, {"peer", "mine", false}, {"ww", "mine", true}, {"", "feature", false},
-	} {
-		if got, err := s.OwnsPRBranch(ctx, "o/r", tt.session, tt.branch); err != nil || got != tt.want {
-			t.Errorf("%+v: %v %v", tt, got, err)
-		}
-	}
-}
-
-func TestTrackPRRetakePreservesKnownBranchAndRecoversOnlyTrustedRef(t *testing.T) {
+// The expiry of workflow step branches keeps one that an open PR of its own repository uses, and a fork's is no such branch.
+func TestTrackPRRecordsTheHeadBranchOnlyInItsOwnRepository(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(t.TempDir())
 	if err != nil {
@@ -245,9 +214,6 @@ func TestTrackPRRetakePreservesKnownBranchAndRecoversOnlyTrustedRef(t *testing.T
 	if _, err := s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','room','s','p','ready','',0)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AddBranch(ctx, "Owner/Repo", "s", "feature", time.Unix(1, 0)); err != nil {
-		t.Fatal(err)
-	}
 	for i, headRepo := range []contract.RepoName{"", "fork/repo", "OWNER/REPO"} {
 		pr := TrackedPR{HeadRepo: headRepo, HeadBranch: "feature", PrSummary: contract.PrSummary{Repo: "owner/repo", Number: i + 1, Session: "s", State: contract.PrOpen}}
 		if err := s.TrackPR(ctx, pr, false); err != nil {
@@ -257,20 +223,9 @@ func TestTrackPRRetakePreservesKnownBranchAndRecoversOnlyTrustedRef(t *testing.T
 		if err := s.Read().QueryRowContext(ctx, "SELECT branch FROM pr_owners WHERE number=?", i+1).Scan(&branch); err != nil {
 			t.Fatal(err)
 		}
-		if (branch == "feature") != (i == 2) {
+		if (branch == "feature") != (headRepo == "OWNER/REPO") {
 			t.Fatalf("head repo %q gave branch %q", headRepo, branch)
 		}
-	}
-	// Retaking a finished row as the same owner keeps a previously recorded nonempty branch.
-	if _, err := s.writer.ExecContext(ctx, "UPDATE pr_owners SET state='closed' WHERE number=3"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.TrackPR(ctx, TrackedPR{PrSummary: contract.PrSummary{Repo: "OWNER/REPO", Number: 3, Session: "s", State: contract.PrOpen}}, false); err != nil {
-		t.Fatal(err)
-	}
-	var branch string
-	if err := s.Read().QueryRowContext(ctx, "SELECT branch FROM pr_owners WHERE number=3").Scan(&branch); err != nil || branch != "feature" {
-		t.Fatalf("branch %q: %v", branch, err)
 	}
 }
 

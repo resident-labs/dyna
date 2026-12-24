@@ -57,28 +57,6 @@ func (s *Store) ClaimBranch(ctx context.Context, repo contract.RepoName, session
 	return branch, err
 }
 
-// RecordPushedBranches reserves names on a secondary repository before a push is forwarded. It records all
-// the names or none, rechecking live holders on both repositories and leaving existing rows alone.
-func (s *Store) RecordPushedBranches(ctx context.Context, source, repo contract.RepoName, session contract.SessionID, branches []string, at time.Time) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		for _, branch := range branches {
-			for _, target := range []contract.RepoName{source, repo} {
-				var held bool
-				if err := tx.QueryRowContext(ctx, heldByAnother, target, branch, session).Scan(&held); err != nil {
-					return err
-				}
-				if held {
-					return ErrBranchTaken
-				}
-			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO session_branches(repo,branch,session,created_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", repo, branch, session, at.UnixMilli()); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
 // AddBranch records branch as the session's newest, so its branch from now on. Its earlier rows stay its own.
 func (s *Store) AddBranch(ctx context.Context, repo contract.RepoName, session contract.SessionID, branch string, at time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {

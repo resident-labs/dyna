@@ -52,7 +52,7 @@ func roomCommand(getClient func() client) *cobra.Command {
 	for _, kind := range contract.AllRootApprovals {
 		rootApproves[kind] = new(string)
 	}
-	setRoom := &cobra.Command{Use: "set ROOM [--root-approves-KIND on|off] [--github-writes GROUPS@REPOS|off]", Short: "Change a room setting", Long: "Change a room setting; a setting left out stays. --github-writes lets the room's sessions make GitHub writes without a host grant: GROUPS are issues, pulls, projects and actions, comma-separated, and REPOS are repositories of the room or *, comma-separated, as in issues,projects@owner/repo; off turns it off. A new room has every group on *, and merges, deletes and everything else stay refused. With --root-approves-KIND on, the room's root decides that kind of its sessions' requests with op approve and op deny, as the owner can, and the owner still can. KIND is addons (global skills, packages and MCP servers), hosts (room hosts rules) or pools (pool add). Each is on by default, and the request still waits for a decision.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	setRoom := &cobra.Command{Use: "set ROOM [--root-approves-KIND on|off] [--github-writes GROUPS@REPOS|off]", Short: "Change a room setting", Long: "Change a room setting; a setting left out stays. --github-writes lets the room's sessions make GitHub writes without a host grant: GROUPS are issues, pulls, branches (git push to any branch but the default, main and master), projects and actions, comma-separated, and REPOS are repositories of the room or *, comma-separated, as in issues,projects@owner/repo; off turns it off. A new room has every group on *, and merges, deletes and everything else stay refused. With --root-approves-KIND on, the room's root decides that kind of its sessions' requests with op approve and op deny, as the owner can, and the owner still can. KIND is addons (global skills, packages and MCP servers), hosts (room hosts rules) or pools (pool add). Each is on by default, and the request still waits for a decision.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		req := contract.RoomSetRequest{Room: contract.RoomID(args[0]), RootApproves: map[contract.RootApproval]bool{}}
 		for _, kind := range contract.AllRootApprovals {
 			if *rootApproves[kind] == "" {
@@ -80,7 +80,7 @@ func roomCommand(getClient func() client) *cobra.Command {
 	for _, kind := range contract.AllRootApprovals {
 		setRoom.Flags().StringVar(rootApproves[kind], "root-approves-"+string(kind), "", "on or off: whether the room's root may decide its sessions' "+string(kind)+" requests")
 	}
-	setRoom.Flags().StringVar(&githubWrites, "github-writes", "", "GROUPS@REPOS (issues,pulls,projects @ repositories of the room or *), or off: the GitHub writes the room's sessions may make")
+	setRoom.Flags().StringVar(&githubWrites, "github-writes", "", "GROUPS@REPOS (issues,pulls,branches,projects,actions @ repositories of the room or *), or off: the GitHub writes the room's sessions may make")
 	signing := &cobra.Command{Use: "signing ROOM on|off", Short: "Turn the signing of a room's commits and tags on or off", Long: "With signing on, the room's boxes sign their commits and tags as the owner with the engine's key (print its public half with dyna signing key). A box's git follows at its next box start; session refresh restarts a box. Off by default.", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		on := args[1] == "on"
 		if !on && args[1] != "off" {

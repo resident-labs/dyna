@@ -258,7 +258,8 @@ func TestWriteToolsFollowTheRoomsGroups(t *testing.T) {
 		}
 		want := githubwrites.ToolNames(grant)
 		slices.Sort(want)
-		if got := writes(listed); !slices.Equal(got, want) || len(want) == 0 {
+		// Branches opens git push, which has no GitHub tool.
+		if got := writes(listed); !slices.Equal(got, want) || (len(want) == 0) != (group == contract.GitHubWriteBranches) {
 			t.Errorf("%s offers %v, want %v", group, got, want)
 		}
 	}
