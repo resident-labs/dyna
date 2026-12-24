@@ -302,34 +302,66 @@ func TestAgentCapacityStopBetweenBindingAndReady(t *testing.T) {
 	}
 }
 
-func TestAgentCapacityBoundAndAmbiguousDisconnect(t *testing.T) {
+// Only a start that keeps failing gives up after a while. An agent in line for a full provider stays there for as long as its
+// own timeout allows.
+func TestAgentWaitsInLineLongerThanForAFailingStart(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		full, failing time.Duration // the provider has no room, then no answer, and then takes the agent
+		timeout       time.Duration
+		from, to      time.Duration // when it starts, or fails
+		fails         bool
+	}{
+		{name: "full", full: 3 * time.Hour, timeout: 5 * time.Hour, from: 3 * time.Hour, to: 3*time.Hour + 15*time.Second},
+		{name: "full without a timeout", full: 24 * time.Hour, from: 24 * time.Hour, to: 24*time.Hour + 15*time.Second},
+		{name: "full past the timeout", full: 3 * time.Hour, timeout: time.Hour, from: time.Hour, to: time.Hour, fails: true},
+		{name: "failing", failing: 10 * time.Minute, timeout: time.Hour, from: 5 * time.Minute, to: 5 * time.Minute, fails: true},
+		{name: "failing briefly", full: time.Hour, failing: 2 * time.Minute, from: time.Hour + 2*time.Minute, to: time.Hour + 3*time.Minute},
+		{name: "failing after a wait", full: time.Hour, failing: time.Hour, from: time.Hour + 5*time.Minute, to: time.Hour + 5*time.Minute + 15*time.Second, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := new(Service)
+				relay, _, _ := s.relays.join(t.Context(), t.Context(), "owner", "waiting", store.AgentAttempt{})
+				defer relay.cancel()
+				relay.ready = true
+				start := time.Now()
+				result := s.serveAgentLink(t.Context(), relay, runtimeTarget{serve: func(context.Context, <-chan contract.BoxMessage, *runtimeAdmission) error {
+					switch waited := time.Since(start); {
+					case waited < tc.full:
+						return providerhost.ErrCapacity
+					case waited < tc.full+tc.failing:
+						return providerhost.ErrLinkNotStarted
+					}
+					return nil
+				}}, tc.timeout)
+				if took := time.Since(start); took < tc.from || took > tc.to {
+					t.Errorf("ended after %v", took)
+				}
+				if relay.launched == tc.fails || (result != nil) != tc.fails || result != nil && (result.Outcome != contract.TurnFailed || result.Abandoned) {
+					t.Errorf("launched %t: %+v", relay.launched, result)
+				}
+			})
+		})
+	}
+}
+
+func TestAgentCapacityAfterAnAmbiguousDisconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := new(Service)
 		ctx := t.Context()
-		relay, _, _ := s.relays.join(ctx, ctx, "owner", "waiting", store.AgentAttempt{})
-		relay.ready = true
-		calls := 0
-		target := runtimeTarget{serve: func(context.Context, <-chan contract.BoxMessage, *runtimeAdmission) error {
-			calls++
-			return providerhost.ErrCapacity
-		}}
-		start := time.Now()
-		result := s.serveAgentLink(ctx, relay, target, 0)
-		if result == nil || result.Abandoned || result.Outcome != contract.TurnFailed || time.Since(start) != 5*time.Minute || calls < 2 || calls > 35 {
-			t.Fatalf("after %v and %d calls: %+v", time.Since(start), calls, result)
-		}
-		relay, _, _ = s.relays.join(ctx, ctx, "owner", "lost", store.AgentAttempt{})
+		relay, _, _ := s.relays.join(ctx, ctx, "owner", "lost", store.AgentAttempt{})
 		relay.ready = true
 		relay.messages <- contract.BoxMessage{Body: contract.AgentTurn{ID: relay.id}}
-		calls = 0
-		target.serve = func(_ context.Context, messages <-chan contract.BoxMessage, _ *runtimeAdmission) error {
+		calls := 0
+		target := runtimeTarget{serve: func(_ context.Context, messages <-chan contract.BoxMessage, _ *runtimeAdmission) error {
 			calls++
 			if calls == 1 {
 				<-messages
 				return providerhost.ErrDisconnected
 			}
 			return providerhost.ErrCapacity
-		}
+		}}
 		if got := s.serveAgentLink(ctx, relay, target, 0); got != nil || calls != 2 || len(relay.messages) != 0 || !relay.launched {
 			t.Fatalf("claimed an unknown start never ran: %+v after %d calls", got, calls)
 		}
