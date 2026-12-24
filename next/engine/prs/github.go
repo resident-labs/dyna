@@ -432,10 +432,18 @@ type gqlSuites struct {
 // minutes and unrelated to Actions can be ignored. A completed suite that failed fails CI even when its
 // contexts all read success or skipped: a workflow run whose jobs never started
 // (a startup failure or a broken workflow file) leaves only skipped contexts or
-// none, and its suite's conclusion is the only sign of it.
+// none, and its suite's conclusion is the only sign of it. A PR's contexts leave
+// out the jobs of a run started by hand, so a cancelled one shows only here too,
+// until a later run of its workflow finishes.
 func summarizeCI(rollup *gqlRollup, suites gqlSuites, rule ciRule, pr int, now time.Time) (contract.PrCI, []string) {
 	pending := suites.PageInfo.HasNextPage || suites.TotalCount > len(suites.Nodes)
-	var failedSuites []string
+	var failedSuites, cancelledSuites []string
+	finished := map[string]time.Time{}
+	for _, suite := range suites.Nodes {
+		if run := suite.WorkflowRun; run != nil && suite.Status == "COMPLETED" && suite.Conclusion != "CANCELLED" && suite.Conclusion != "SKIPPED" && suite.CreatedAt.After(finished[run.Workflow.Name]) {
+			finished[run.Workflow.Name] = suite.CreatedAt
+		}
+	}
 	for _, suite := range suites.Nodes {
 		if suite.Status != "COMPLETED" {
 			// An Actions rerun reuses the old suite's creation time and can have zero jobs while queued.
@@ -451,6 +459,10 @@ func summarizeCI(rollup *gqlRollup, suites gqlSuites, rule ciRule, pr int, now t
 				name = suite.WorkflowRun.Workflow.Name
 			}
 			failedSuites = append(failedSuites, name+" (workflow run failed)")
+		case "CANCELLED":
+			if run := suite.WorkflowRun; run != nil && dispatched(run.Event) && !finished[run.Workflow.Name].After(suite.CreatedAt) {
+				cancelledSuites = append(cancelledSuites, run.Workflow.Name+" (workflow run cancelled)")
+			}
 		}
 	}
 	ci, failed := summarizeContexts(rollup, rule, pr)
@@ -462,6 +474,9 @@ func summarizeCI(rollup *gqlRollup, suites gqlSuites, rule ciRule, pr int, now t
 	// context. Preserve that fallback only after all suites have finished.
 	if pending && (ci != contract.PrCIFailure || len(failed) == 0) {
 		return contract.PrCIPending, nil
+	}
+	if (ci == contract.PrCISuccess || ci == contract.PrCINone) && len(cancelledSuites) > 0 {
+		return contract.PrCICancelled, cancelledSuites
 	}
 	return ci, failed
 }
