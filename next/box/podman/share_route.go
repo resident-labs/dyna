@@ -8,62 +8,58 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
 )
 
-// The master always binds the original path. Only the directory of private
-// socket aliases belongs to the optional router. Serialize unlink with a
-// retiring helper's compare-and-rename, not with its SSH session or HTTP work.
+// The engine's SSH master holds the rooms' data at a private path only. The path that the mount dials leads to a router, which
+// carries downloads over an SSH connection of its own: on the master, one large file would hold up every command and box
+// socket of the host. A download stays on the connection it started on, so the mount waits for the router, and its path leads
+// to the master only when no router can run.
+
+// resetShare makes way for a new master's forward and says whether a mount is there to use it. A router publishes itself
+// under the same lock, and does not once its own sockets are gone.
 const resetShare = `set -eu
-mkdir -p -- "$1"
-chmod 0700 -- "$1"
+mkdir -p -- "$1/.share"
+chmod 0700 -- "$1" "$1/.share"
 exec 9>>"$2.lock"
 flock -w 1 -x 9
-rm -f -- "$2"
-if [ -d "$1/.share" ] && [ ! -L "$1/.share" ]; then
-  for old in "$1/.share/"*; do
-    if [ -S "$old" ] && [ ! -L "$old" ]; then rm -f -- "$old" || :; fi
-  done
-fi`
+rm -f -- "$2" "$1/.share/"*
+if systemctl --user -q is-active dyna-share.service; then echo mounted; fi`
 
-// Keep the metadata alias for this master's whole lifetime. A retiring
-// router can finish an upload on it while the next one is already serving.
-const pinShare = `set -eu
+// settleShare takes the mount's path $1 back from a router that ended, whose download socket was $3. The path then leads to
+// the master's socket $2, or nowhere when $4 says that the next router is on its way. Without $2 a newer master has taken over,
+// and the path is its own. Without $3 this end is already settled, and the path may belong to the next router: a slow host can
+// run the script long after the engine stopped waiting for it.
+const settleShare = `set -eu
 exec 9>>"$1.lock"
 flock -w 1 -x 9
-[ -S "$1" ] && [ ! -L "$1" ] || exit 1
-dir=${2%/*}
-mkdir -p -m 0700 -- "$dir"
-[ ! -L "$dir" ] && [ -O "$dir" ] || exit 1
-chmod 0700 -- "$dir"
-ln -T -- "$1" "$2"
-stat -c %d:%i -- "$2"`
+[ -S "$2" ]
+if [ -S "$3" ]; then rm -f -- "$1" "$3"; fi
+if [ -z "$4" ] && [ ! -S "$1" ]; then ln -T -- "$2" "$1"; fi`
 
-// SSH can die without the helper getting to run its defers. Recover even
-// after SIGKILL, but only over the exact listener this attempt published.
-const releaseShare = `set -eu
-exec 9>>"$1.lock"
-flock -w 1 -x 9
-if [ -S "$2" ] && [ ! -L "$2" ] && [ ! -L "$1" ] && [ ! -L "$3.route" ] && [ "$1" -ef "$3.route" ]; then
-  [ "$(stat -c %d:%i -- "$2")" = "$4" ] || exit 1
-  ln -fT -- "$2" "$3.restore"
-  mv -fT -- "$3.restore" "$1"
-fi
-rm -f -- "$3" "$3.route" "$3.restore"`
+const (
+	// shareRouteStart is how long the mount waits for a router before it gets the master.
+	shareRouteStart = 30 * time.Second
+	// shareRouteLasts is how long a router has to serve for the next one to follow it at once, and not at a heartbeat.
+	shareRouteLasts = 10 * time.Second
+)
 
 type shareBinding struct {
-	forward  box.Forward
-	metadata string
-	ctx      context.Context
-	cancel   context.CancelFunc
-	mu       sync.Mutex // one activation, including its cleanup, per master
-	masterID string
-	bulk     string // retained until cleanup succeeds
+	forward box.Forward
+	master  string // the master's private socket
+	ctx     context.Context
+	cancel  context.CancelFunc
+	routing sync.Mutex // held while a router runs, until its end is settled
+	bulk    string     // the last router's download socket until its end is settled; routing guards it
+	failing bool       // the log says that no router lasts; routing guards it
+}
+
+func newShareBinding(f box.Forward) *shareBinding {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &shareBinding{forward: f, master: filepath.Join(filepath.Dir(f.HostPath), ".share", rand.Text()[:16]), ctx: ctx, cancel: cancel}
 }
 
 func (h *Host) stopShareRoute() {
@@ -72,122 +68,105 @@ func (h *Host) stopShareRoute() {
 	}
 }
 
-// Pin immediately after sshd has bound the master listener. Never wrap a
-// socket found later at heartbeat time. Neither the host gate nor recovery
-// waits for this extra command. A failed pin leaves the old forward alone.
-func (h *Host) pinShareRoute(f box.Forward) {
-	if _, ok := h.runner.(StreamRunner); !ok || h.Registration() == 0 {
+// EnsureShareRoute starts the router of a host whose mount is up, unless it runs. It returns at once.
+func (h *Host) EnsureShareRoute() {
+	s := h.share.Load()
+	if s == nil || !s.routing.TryLock() {
 		return
 	}
-	metadata := filepath.Join(filepath.Dir(f.HostPath), ".share", rand.Text()[:16])
-	if len(metadata) >= len(syscall.RawSockaddrUnix{}.Path) {
-		log.Printf("host %s: shared downloads stay on SSH master: private socket path too long", h.destination)
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &shareBinding{forward: f, metadata: metadata, ctx: ctx, cancel: cancel}
-	s.mu.Lock()
-	h.share.Store(s)
 	go func() {
-		defer s.mu.Unlock()
-		var err error
-		s.masterID, err = h.shareCommand(s, pinShare)
-		if err == nil && s.masterID == "" {
-			err = errors.New("missing master socket identity")
-		}
-		if err != nil {
-			if h.share.CompareAndSwap(s, nil) {
-				log.Printf("host %s: shared downloads stay on SSH master: %v", h.destination, err)
-			}
-			cancel()
+		defer s.routing.Unlock()
+		for h.routeShare(s) {
 		}
 	}()
 }
 
-// Auxiliary commands must never fall back to a new connection or follow a
-// re-added host's control socket. They do not acquire or recover the master.
-func (h *Host) shareCommand(s *shareBinding, script string) (string, error) {
+// routeShare runs one router to its end, and reports whether the next one is to follow at once.
+func (h *Host) routeShare(s *shareBinding) bool {
+	if s.bulk != "" && h.shareCommand(s, settleShare, s.forward.HostPath, s.master, s.bulk, "router") != nil {
+		return false
+	}
+	bulk := filepath.Join(filepath.Dir(s.master), rand.Text()[:16])
+	s.bulk = bulk
+	served, err := h.runShareRouter(s, bulk)
+	next := ""
+	if served >= h.routeLasts {
+		next = "router"
+	}
+	if h.shareCommand(s, settleShare, s.forward.HostPath, s.master, bulk, next) != nil {
+		return false
+	}
+	s.bulk = ""
+	if next == "" && !s.failing {
+		log.Printf("host %s: downloads from the shared folder use the engine's own connection while no router lasts: %v", h.destination, err)
+	}
+	s.failing = next == ""
+	return !s.failing
+}
+
+// runShareRouter returns when the router has ended, with how long it served the mount.
+func (h *Host) runShareRouter(s *shareBinding, bulk string) (time.Duration, error) {
+	runner, ok := h.runner.(StreamRunner)
+	if !ok {
+		return 0, errors.New("this connection carries no streams")
+	}
+	if _, err := h.CommandAdmission(s.ctx, ""); err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	// A deploy's new binary can take minutes to arrive. The one before it serves as well.
+	command := shellCommand(box.Layout{HostData: h.dataDir}.HostBinary(), "share", "route", "--listen", s.forward.HostPath, "--metadata", s.master, "--bulk", bulk)
+	args := append(h.direct(), "-T", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-R", bulk+":"+s.forward.EnginePath, h.destination, command)
+	// The router ends with its input, which closes when the engine dies even if this SSH client outlives it.
+	in, keep, err := os.Pipe()
+	if err != nil {
+		return 0, err
+	}
+	defer in.Close()
+	defer keep.Close()
+	ready, out := io.Pipe()
+	ended := make(chan error, 1)
+	go func() {
+		err := runner.RunStream(ctx, in, out, args...)
+		out.Close()
+		ended <- err
+	}()
+	late := time.AfterFunc(shareRouteStart, cancel)
+	var reply [6]byte
+	_, err = io.ReadFull(ready, reply[:])
+	late.Stop()
+	ready.Close()
+	if err != nil {
+		cancel()
+		return 0, errors.Join(err, <-ended)
+	}
+	started := time.Now()
+	err = <-ended
+	return time.Since(started), err
+}
+
+// shareCommand runs a script over the master that holds s, and over no other: it starts none, and never follows a host's name
+// to a new registration.
+func (h *Host) shareCommand(s *shareBinding, script string, args ...string) error {
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
 	if _, err := h.CommandAdmission(ctx, ""); err != nil {
-		return "", errUnproven
+		return err
 	}
 	ssh, err := h.masterOnly()
 	if err != nil {
-		return "", err
+		return err
 	}
 	socket, err := h.pinMaster(ssh)
 	if err != nil {
-		return "", errors.New("cannot pin the SSH control socket")
+		return err
 	}
 	defer os.Remove(socket)
 	if h.share.Load() != s {
-		return "", errUnproven
+		return errUnproven
 	}
-	command := shellCommand("bash", "-c", script, "dyna-share", s.forward.HostPath, s.metadata, s.bulk, s.masterID)
-	out, err := h.runner.Run(ctx, nil, append(ssh, h.destination, command)...)
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		return "", errors.New("could not link the remote share socket")
-	}
-	if !h.sameMaster(socket) {
-		return "", errors.New("SSH master changed")
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-// EnsureShareRoute lets a healthy heartbeat try one independent GET transport.
-// An older binary or a host refusing a second session keeps using the master.
-func (h *Host) EnsureShareRoute(ctx context.Context, f box.Forward, binary string) {
-	s := h.share.Load()
-	if s == nil || s.forward != f || ctx.Err() != nil || !s.mu.TryLock() {
-		return
-	}
-	go func() {
-		defer s.mu.Unlock()
-		if s.bulk != "" {
-			if _, err := h.shareCommand(s, releaseShare); err != nil {
-				return
-			}
-		}
-		run, cancel := context.WithCancel(s.ctx)
-		defer cancel()
-		stop := context.AfterFunc(ctx, cancel)
-		defer stop()
-		if _, err := h.CommandAdmission(run, ""); err != nil || run.Err() != nil || ctx.Err() != nil {
-			return
-		}
-		s.bulk = filepath.Join(filepath.Dir(s.metadata), rand.Text()[:16])
-		command := shellCommand(binary, "share", "route", "--listen", f.HostPath, "--metadata", s.metadata, "--bulk", s.bulk)
-		args := append(h.direct(), "-T", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-R", s.bulk+":"+f.EnginePath, h.destination, command)
-		// Keep stdin open for the helper's lifetime. In particular, engine
-		// death closes the pipe even when its SSH client outlives it.
-		in, keep, err := os.Pipe()
-		if err != nil {
-			return
-		}
-		defer in.Close()
-		defer keep.Close()
-		ready, out := io.Pipe()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer out.Close()
-			_ = h.runner.(StreamRunner).RunStream(run, in, out, args...)
-		}()
-		timer := time.AfterFunc(30*time.Second, cancel)
-		var reply [6]byte
-		_, err = io.ReadFull(ready, reply[:])
-		timer.Stop()
-		ready.Close()
-		if err != nil || string(reply[:]) != "ready\n" {
-			cancel()
-		}
-		<-done
-		if _, err := h.shareCommand(s, releaseShare); err == nil {
-			s.bulk = ""
-		}
-	}()
+	command := shellCommand(append([]string{"bash", "-c", script, "dyna-share"}, args...)...)
+	_, err = h.runner.Run(ctx, nil, append(ssh, h.destination, command)...)
+	return err
 }

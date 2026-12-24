@@ -35,9 +35,9 @@ func shareCommand() *cobra.Command {
 		go func() { _, _ = io.Copy(io.Discard, input); cancel() }()
 		return share.Route(ctx, public, metadata, bulk, cmd.OutOrStdout())
 	}}
-	route.Flags().StringVar(&public, "listen", "", "The existing share socket")
-	route.Flags().StringVar(&metadata, "metadata", "", "A private hard link to the existing forward")
-	route.Flags().StringVar(&bulk, "bulk", "", "The separate GET forward")
+	route.Flags().StringVar(&public, "listen", "", "The socket that the mount dials")
+	route.Flags().StringVar(&metadata, "metadata", "", "The forward on the engine's connection")
+	route.Flags().StringVar(&bulk, "bulk", "", "The forward on a connection of its own, for downloads")
 	cmd.AddCommand(serve, mount, route)
 	return cmd
 }
