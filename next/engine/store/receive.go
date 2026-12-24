@@ -134,7 +134,7 @@ func chainRefusal(ctx context.Context, q rowQuerier, session contract.SessionID)
 		return err
 	}
 	if parent == "" {
-		return &ChainError{Message: "you can message sessions under you; a post that mentions no session goes to the owner."}
+		return &ChainError{Message: "you can message sessions under you, and another room's root with dyna post --room ROOM and no mention; a post here that mentions no session goes to the owner."}
 	}
 	return &ChainError{Message: fmt.Sprintf("you can message your parent (%s), your siblings and your own children, and everyone below them; your parent passes anything else on.", parent)}
 }
