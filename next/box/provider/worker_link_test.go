@@ -21,7 +21,7 @@ func TestCurrentLinkWakesReaderOnlyOnNewTransport(t *testing.T) {
 	done := make(chan error, 1)
 	opened := make(chan int, 2)
 	go func() {
-		done <- serveWorker(ctx, listener, func(ctx context.Context, client *http.Client) error {
+		done <- (&lifecycle{listener: listener}).serve(ctx, func(ctx context.Context, client *http.Client) error {
 			for want := range 2 {
 				link, next := client.Transport.(*transport).CurrentLink()
 				req, _ := http.NewRequestWithContext(ctx, "GET", "http://dyna/channel", nil)

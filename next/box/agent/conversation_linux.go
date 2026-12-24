@@ -35,7 +35,7 @@ import (
 func RunConversation(ctx context.Context, link *http.Client) error {
 	worker := conversationWorker{
 		adapter: provider.Adapter(ctx), agyBinary: box.AgyBinary, vibeBinary: box.VibeBinary, accountDir: filepath.Dir(provider.VibeEnv), proxy: provider.Proxy(ctx),
-		resume: provider.Resuming(ctx),
+		resume: provider.Resuming(ctx), home: provider.Home(ctx),
 	}
 	return worker.run(ctx, link)
 }
@@ -43,9 +43,9 @@ func RunConversation(ctx context.Context, link *http.Client) error {
 // These startup settings come from the provider supervisor, not the engine
 // stream, a room, or the worker's filesystem.
 type conversationWorker struct {
-	adapter                                  contract.Harness
-	agyBinary, vibeBinary, accountDir, proxy string
-	resume                                   bool
+	adapter                                        contract.Harness
+	agyBinary, vibeBinary, accountDir, proxy, home string
+	resume                                         bool
 }
 
 // A runningConversation is the resource the supervisor can park. The same
@@ -68,14 +68,7 @@ func (w conversationWorker) run(ctx context.Context, link *http.Client) error {
 	if link == nil || link.Transport == nil {
 		return errors.New("conversation needs a bound engine link")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
+	home, cwd := w.home, filepath.Join(w.home, "cwd")
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	client := newClient(link)

@@ -156,7 +156,6 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			home := t.TempDir()
-			t.Setenv("HOME", home)
 			if tc.name == "vibe-reader" {
 				writeSession(t, filepath.Join(home, "fixture"), "setup")
 			}
@@ -166,7 +165,7 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			if err := os.Mkdir(cwd, 0700); err != nil {
 				t.Fatal(err)
 			}
-			t.Chdir(cwd)
+			worker.home = home
 			done := make(chan error, 1)
 			go func() {
 				done <- worker.run(ctx, link)

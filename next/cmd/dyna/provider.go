@@ -52,11 +52,11 @@ func addProviderCommands(root *cobra.Command) {
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		err := provider.Worker(ctx, run)
-		if err == provider.ErrStateLost {
+		switch code := provider.WorkerExit(err); code {
+		case 0:
 			return nil
-		}
-		if err == provider.ErrParked {
-			return commandExit(provider.ParkedExit)
+		case provider.ParkedExit:
+			return commandExit(code)
 		}
 		return err
 	}})

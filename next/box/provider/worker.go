@@ -30,8 +30,23 @@ type lifecycle struct {
 	resume   bool
 	adapter  contract.Harness
 	proxy    string
+	home     string
 	listener *net.UnixListener
 	idle     atomic.Pointer[idleCheck]
+	ended    chan struct{} // closed when the adapter has returned; nil until it runs
+}
+
+// joined waits for the adapter to return. A lifecycle that never ran one has nothing to wait for.
+func (l *lifecycle) joined(limit time.Duration) bool {
+	if l.ended == nil {
+		return true
+	}
+	select {
+	case <-l.ended:
+		return true
+	case <-time.After(limit):
+		return false
+	}
 }
 
 type idleCheck struct {
@@ -77,6 +92,15 @@ func Proxy(ctx context.Context) string {
 	return ""
 }
 
+// Home is the conversation's private folder. Conversations can share a process, so
+// neither the HOME variable nor the working directory of the process names it.
+func Home(ctx context.Context) string {
+	if life, ok := ctx.Value(workerKey{}).(*lifecycle); ok {
+		return life.home
+	}
+	return ""
+}
+
 // Resuming requires the adapter to open this exact worker's settled state.
 // Missing state must fail, not start a new conversation under the same key.
 func Resuming(ctx context.Context) bool {
@@ -84,21 +108,46 @@ func Resuming(ctx context.Context) bool {
 	return ok && life.resume
 }
 
-// Worker keeps one Runner alive across successive engine connections. A
-// replacement link supersedes the previous one, not the conversation itself.
+// Worker serves the one conversation whose listener it inherits, or, as the
+// runtime's shared process, every conversation that the manager hands it.
 func Worker(ctx context.Context, run func(context.Context, *http.Client) error) error {
-	file := os.NewFile(3, "conversation-listener")
+	file := os.NewFile(3, "worker")
+	if os.Getenv("DYNA_PROVIDER_SHARED") == "1" {
+		conn, err := net.FileConn(file)
+		file.Close()
+		if err != nil {
+			return err
+		}
+		orders, ok := conn.(*net.UnixConn)
+		if !ok {
+			conn.Close()
+			return errors.New("shared worker requires the manager's socket")
+		}
+		return serveShared(ctx, orders, run)
+	}
+	listener, err := fileListener(file)
+	if err != nil {
+		return err
+	}
+	life := &lifecycle{
+		listener: listener, resume: os.Getenv("DYNA_RESUME") == "1", home: os.Getenv("HOME"),
+		adapter: contract.Harness(os.Getenv("DYNA_PROVIDER_ADAPTER")), proxy: os.Getenv("DYNA_PROVIDER_PROXY"),
+	}
+	return life.serve(ctx, run)
+}
+
+func fileListener(file *os.File) (*net.UnixListener, error) {
 	listener, err := net.FileListener(file)
 	file.Close()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	local, ok := listener.(*net.UnixListener)
 	if !ok {
 		listener.Close()
-		return errors.New("worker requires a private local listener")
+		return nil, errors.New("worker requires a private local listener")
 	}
-	return serveWorker(ctx, local, run)
+	return local, nil
 }
 
 type workerLink struct {
@@ -206,8 +255,10 @@ func keepModelBody(req *http.Request) (*http.Request, error) {
 	return out, nil
 }
 
-func serveWorker(ctx context.Context, listener *net.UnixListener, run func(context.Context, *http.Client) error) error {
-	life := &lifecycle{listener: listener, resume: os.Getenv("DYNA_RESUME") == "1", adapter: contract.Harness(os.Getenv("DYNA_PROVIDER_ADAPTER")), proxy: os.Getenv("DYNA_PROVIDER_PROXY")}
+// serve keeps one Runner alive across successive engine connections. A
+// replacement link supersedes the previous one, not the conversation itself.
+func (life *lifecycle) serve(ctx context.Context, run func(context.Context, *http.Client) error) error {
+	listener := life.listener
 	ctx = context.WithValue(ctx, workerKey{}, life)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -275,7 +326,9 @@ func serveWorker(ctx context.Context, listener *net.UnixListener, run func(conte
 			close(old.replaced)
 			old.Close()
 		} else {
+			life.ended = make(chan struct{})
 			go func() {
+				defer close(life.ended)
 				result <- run(ctx, &http.Client{Transport: &t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
 				cancel()
 			}()
