@@ -2,9 +2,11 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,5 +76,22 @@ func TestProbeWaitsForARuntimeThatStartsButNotForOneThatExited(t *testing.T) {
 	start := time.Now()
 	if _, err := Probe(t.Context(), root); err == nil || time.Since(start) > 5*time.Second {
 		t.Fatalf("exited runtime after %s: %v", time.Since(start), err)
+	}
+}
+
+// A worker can put a listener of its own at the manager's socket.
+func TestAskStopsReadingAnAnswerThatNeverEnds(t *testing.T) {
+	engine, manager := net.Pipe()
+	read := make(chan int, 1)
+	go func() {
+		json.NewDecoder(manager).Decode(new(request))
+		n, _ := manager.Write([]byte(`"` + strings.Repeat("a", 1<<20)))
+		read <- n
+	}()
+	if _, err := Ask(t.Context(), engine, "probe", "", ""); err == nil {
+		t.Fatal("took an answer without an end")
+	}
+	if n := <-read; n > 64<<10 {
+		t.Fatalf("read %d bytes of it", n)
 	}
 }

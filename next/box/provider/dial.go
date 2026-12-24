@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"strconv"
@@ -37,7 +38,8 @@ func Ask(ctx context.Context, manager net.Conn, operation, key, boot string) (an
 	if err := json.NewEncoder(manager).Encode(request{operation, key, boot}); err != nil {
 		return "", err
 	}
-	err = json.NewDecoder(manager).Decode(&answer)
+	// Workers can replace the manager's socket, so what answers may never stop.
+	err = json.NewDecoder(io.LimitReader(manager, 4<<10)).Decode(&answer)
 	return answer, err
 }
 
