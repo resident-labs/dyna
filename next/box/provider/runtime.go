@@ -121,6 +121,7 @@ type manager struct {
 	adapter  string
 	proxy    string
 	cgroup   string
+	meminfo  string // the host's, also inside a container
 	scratch  scratch
 	slots    chan struct{}
 	mu       sync.Mutex
@@ -157,7 +158,7 @@ func supervise(ctx context.Context, socket, binary, adapter, cgroup string, stor
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	boot := rand.Text()
-	m := manager{ctx: ctx, binary: binary, adapter: adapter, cgroup: cgroup, scratch: storage, workers: workers}
+	m := manager{ctx: ctx, binary: binary, adapter: adapter, cgroup: cgroup, meminfo: "/proc/meminfo", scratch: storage, workers: workers}
 	// Allow 256 MiB per native CLI. PiG runs in-process without a slot cap.
 	switch adapter {
 	case "agy":

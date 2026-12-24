@@ -6,24 +6,31 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/resident-labs/dyna/box"
 )
 
-// Budget is the amount reserved at launch, in GiB.
+// Budget is a runtime's hard memory limit, in GiB. It contains a runaway
+// worker and reserves nothing. Together the limits may exceed the host.
 type Budget int
 
 const (
 	WorkerSmoke Budget = 1 // synthetic worker only
-	PiG         Budget = 2
 	Standard    Budget = 4 // Vibe and ownership proof
 	Agy         Budget = 8
+	PiG         Budget = 16
 )
+
+// pigShare is what a PiG runtime may use however full the host is, so that
+// one busy provider can't keep the others from starting workers.
+const pigShare = uint64(3 * box.GiB / 2)
 
 func (b Budget) CPUs() int { return int(min(b, Standard)) }
 func (b Budget) PIDs() int {
 	// A PiG conversation runs both a Go worker and a Go link. Linux
-	// counts every OS thread. 32 busy pairs already exceeded 512 tasks.
+	// counts every OS thread, about 16 for a busy pair.
 	if b == PiG {
-		return 1024
+		return 5120
 	}
 	return 256 * int(b)
 }
@@ -38,7 +45,9 @@ func cgroupValue(root, name string) (uint64, error) {
 
 // Keep a quarter of the actual task limit for thread growth, reconnects
 // and retirement. PiG has no fixed worker count, so also leave a quarter
-// of RAM for active workers to grow and for kernel overhead.
+// of its memory for active workers to grow and for kernel overhead. Past
+// its share it grows only while more than a quarter of the host's memory is
+// available. Boxes start until a fifth is, so they always find some left.
 func (m *manager) capacityRefusal() string {
 	if m.slots != nil && len(m.slots) == cap(m.slots) {
 		return AtCapacity
@@ -64,7 +73,8 @@ func (m *manager) capacityRefusal() string {
 	if err != nil {
 		return MemoryPressure
 	}
-	remaining := limit / 4 * 3
+	room := limit / 4 * 3
+	remaining := room
 	var fields int
 	for line := range strings.Lines(string(stats)) {
 		name, value, _ := strings.Cut(strings.TrimSpace(line), " ")
@@ -79,6 +89,13 @@ func (m *manager) capacityRefusal() string {
 		fields++
 	}
 	if fields != 2 {
+		return MemoryPressure
+	}
+	if room-remaining < pigShare {
+		return ""
+	}
+	mem, err := os.ReadFile(m.meminfo)
+	if total, used := box.LocalMemory(string(mem)); err != nil || total-used <= total/4 {
 		return MemoryPressure
 	}
 	return ""

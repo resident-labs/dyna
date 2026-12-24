@@ -3,6 +3,7 @@ package box
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -246,4 +247,14 @@ func AdmitRunner(hosts, ready []Host, boxes []Box, request Box, only ...string) 
 		}
 	}
 	return placement
+}
+
+// LocalMemory returns the total and used bytes from the text of /proc/meminfo.
+func LocalMemory(meminfo string) (total, used int64) {
+	var avail int64
+	for _, line := range strings.Split(meminfo, "\n") {
+		fmt.Sscanf(line, "MemTotal: %d", &total)
+		fmt.Sscanf(line, "MemAvailable: %d", &avail)
+	}
+	return total * 1024, (total - avail) * 1024
 }

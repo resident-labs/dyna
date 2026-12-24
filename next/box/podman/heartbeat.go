@@ -36,16 +36,6 @@ type Load struct {
 	Agy                                    *bool             // Whether the host has agy installed and signed in, when this beat probed for it; nil when it did not.
 }
 
-// LocalMemory returns the total and used bytes from the text of /proc/meminfo.
-func LocalMemory(meminfo string) (total, used int64) {
-	var avail int64
-	for _, line := range strings.Split(meminfo, "\n") {
-		fmt.Sscanf(line, "MemTotal: %d", &total)
-		fmt.Sscanf(line, "MemAvailable: %d", &avail)
-	}
-	return total * 1024, (total - avail) * 1024
-}
-
 // LocalDisk reads the disk at path on this machine with the host probe. It returns zeros when the probe fails.
 func LocalDisk(ctx context.Context, path string) (bytes, used int64) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
