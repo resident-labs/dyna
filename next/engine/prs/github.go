@@ -438,6 +438,7 @@ type gqlSuites struct {
 func summarizeCI(rollup *gqlRollup, suites gqlSuites, rule ciRule, pr int, now time.Time) (contract.PrCI, []string) {
 	pending := suites.PageInfo.HasNextPage || suites.TotalCount > len(suites.Nodes)
 	var failedSuites, cancelledSuites []string
+	passedByHand := false
 	finished := map[string]time.Time{}
 	for _, suite := range suites.Nodes {
 		if run := suite.WorkflowRun; run != nil && suite.Status == "COMPLETED" && suite.Conclusion != "CANCELLED" && suite.Conclusion != "SKIPPED" && suite.CreatedAt.After(finished[run.Workflow.Name]) {
@@ -453,6 +454,8 @@ func summarizeCI(rollup *gqlRollup, suites gqlSuites, rule ciRule, pr int, now t
 			continue
 		}
 		switch suite.Conclusion {
+		case "SUCCESS":
+			passedByHand = passedByHand || suite.WorkflowRun != nil && dispatched(suite.WorkflowRun.Event)
 		case "FAILURE", "STARTUP_FAILURE", "TIMED_OUT", "ACTION_REQUIRED":
 			name := suite.App.Slug
 			if suite.WorkflowRun != nil {
@@ -477,6 +480,10 @@ func summarizeCI(rollup *gqlRollup, suites gqlSuites, rule ciRule, pr int, now t
 	}
 	if (ci == contract.PrCISuccess || ci == contract.PrCINone) && len(cancelledSuites) > 0 {
 		return contract.PrCICancelled, cancelledSuites
+	}
+	// GitHub leaves the jobs of a run started by hand out of the contexts, so a pass shows only in its suite.
+	if ci == contract.PrCINone && passedByHand {
+		return contract.PrCISuccess, nil
 	}
 	return ci, failed
 }
@@ -511,13 +518,14 @@ func summarizeContexts(rollup *gqlRollup, rule ciRule, pr int) (contract.PrCI, [
 				finished[key] = max(finished[key], run.RunNumber)
 			}
 		}
-		// A head whose every context was skipped ran nothing: GitHub skips a conflicting PR's pull_request runs, so it is no CI, not a pass.
+		// A head whose every context was skipped or neutral has no CI, not a pass: GitHub skips a conflicting PR's pull_request
+		// runs, and an app such as a review bot ends neutral when it checked nothing.
 		ci, cancelled, ran := contract.PrCISuccess, []string{}, false
 		for i, check := range rollup.Contexts.Nodes {
 			if check.Conclusion == "CANCELLED" && keys[i] != nil && finished[*keys[i]] > check.CheckSuite.WorkflowRun.RunNumber {
 				continue
 			}
-			if check.Conclusion != "SKIPPED" {
+			if check.Conclusion != "SKIPPED" && check.Conclusion != "NEUTRAL" {
 				ran = true
 			}
 			name := check.Name
