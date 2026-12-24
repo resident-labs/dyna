@@ -371,19 +371,14 @@ func (m *Mirror) ComposeFile(ctx context.Context, repo contract.RepoName, name s
 	return nil, nil
 }
 
-// DefaultBranch reads only local metadata when the mirror knows the default. For a secondary repository,
-// remote permits a fallback to GitHub, since no box setup need have fetched its mirror. When remote is false,
-// an unknown default is returned as an empty name; the primary repository has already had branch allocation.
-func (m *Mirror) DefaultBranch(ctx context.Context, repo contract.RepoName, remote bool) (string, error) {
+// DefaultBranch reads the default the mirror holds, and asks GitHub when there is no mirror to read.
+func (m *Mirror) DefaultBranch(ctx context.Context, repo contract.RepoName) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if m.Cloned(repo) {
 		if base, err := m.mirrorDefault(ctx, repo); err == nil && base != "" {
 			return base, nil
 		}
-	}
-	if !remote {
-		return "", nil
 	}
 	_, base, err := m.remoteBranch(ctx, repo, "")
 	return base, err

@@ -10,13 +10,14 @@ type GitHubWriteGroup string
 
 const (
 	GitHubWriteActions  GitHubWriteGroup = "actions"  // dispatch, rerun and cancel on pushable branches
+	GitHubWriteBranches GitHubWriteGroup = "branches" // push to any branch but the default, main and master
 	GitHubWriteIssues   GitHubWriteGroup = "issues"   // create and edit issues, comments, labels
 	GitHubWritePulls    GitHubWriteGroup = "pulls"    // open PRs, comment, review and edit
 	GitHubWriteProjects GitHubWriteGroup = "projects" // add items to a project and set an item's fields
 )
 
 // AllGitHubWriteGroups lists the groups in the order the settings and the stored value show them.
-var AllGitHubWriteGroups = []GitHubWriteGroup{GitHubWriteIssues, GitHubWritePulls, GitHubWriteProjects, GitHubWriteActions}
+var AllGitHubWriteGroups = []GitHubWriteGroup{GitHubWriteIssues, GitHubWritePulls, GitHubWriteBranches, GitHubWriteProjects, GitHubWriteActions}
 
 // GitHubWriteAllRepos stands in a setting's repos for every repository the room lists when a request is made.
 const GitHubWriteAllRepos = "*"

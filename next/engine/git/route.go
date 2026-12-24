@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
@@ -28,7 +27,7 @@ import (
 //
 // Every failed upstream request is logged, and one that GitHub answered with a 5xx (or, for a push, with a commit_refs error)
 // is sent once more when its body was kept; see retrier.
-func Handler(upstream *url.URL, transport http.RoundTripper, token string, session contract.SessionID, room contract.RoomID, rooms RoomRepositories, defaultBranch func(context.Context, contract.RepoName, bool) (string, error)) http.Handler {
+func Handler(upstream *url.URL, transport http.RoundTripper, token string, session contract.SessionID, room contract.RoomID, rooms RoomRepositories, writes func(context.Context, contract.RoomID) (contract.GitHubWrites, error), defaultBranch func(context.Context, contract.RepoName) (string, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/git/"), "/")
 		if !strings.HasPrefix(r.URL.Path, "/git/") || (len(parts) != 3 && len(parts) != 4) || !validPart(parts[0]) || !strings.HasSuffix(parts[1], ".git") || !validPart(strings.TrimSuffix(parts[1], ".git")) {
@@ -56,19 +55,18 @@ func Handler(upstream *url.URL, transport http.RoundTripper, token string, sessi
 				return
 			}
 			var body io.ReadCloser
-			var refs []string
-			body, refs, sideband, err = commands(r.Body)
+			var updates []update
+			body, updates, sideband, err = commands(r.Body)
 			if err != nil {
 				http.Error(w, "invalid receive-pack commands", http.StatusBadRequest)
 				return
 			}
-			ctx := r.Context()
-			selected, err := rooms.Session(ctx, session)
+			grant, err := writes(r.Context(), room)
 			if err != nil {
 				http.Error(w, "repository access unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			allowed, err := checkPush(ctx, rooms, defaultBranch, selected.Repo, repo, session, refs)
+			allowed, err := checkPush(r.Context(), rooms, grant, defaultBranch, repo, session, updates)
 			if err != nil {
 				http.Error(w, "repository access unavailable", http.StatusServiceUnavailable)
 				return
@@ -81,13 +79,8 @@ func Handler(upstream *url.URL, transport http.RoundTripper, token string, sessi
 				w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
 				var report bytes.Buffer
 				pkt(&report, "unpack ok\n")
-				rule, err := pushRule(ctx, rooms, selected.Repo, repo, session)
-				if err != nil {
-					http.Error(w, "repository access unavailable", http.StatusServiceUnavailable)
-					return
-				}
-				for _, ref := range refs {
-					pkt(&report, "ng "+ref+" "+rule+"\n")
+				for _, update := range updates {
+					pkt(&report, "ng "+update.ref+" "+pushRule(grant, repo)+"\n")
 				}
 				io.WriteString(&report, "0000")
 				frameReport(w, &report, sideband)
@@ -294,10 +287,16 @@ func pkt(w io.Writer, value string) {
 	fmt.Fprintf(w, "%04x%s", len(value)+4, value)
 }
 
-func commands(body io.ReadCloser) (io.ReadCloser, []string, bool, error) {
+// update is one ref that a push changes.
+type update struct {
+	ref    string
+	delete bool
+}
+
+func commands(body io.ReadCloser) (io.ReadCloser, []update, bool, error) {
 	reader := bufio.NewReader(body)
 	var prefix bytes.Buffer
-	var refs []string
+	var updates []update
 	var sideband bool
 	for {
 		var hdr [4]byte
@@ -318,7 +317,7 @@ func commands(body io.ReadCloser) (io.ReadCloser, []string, bool, error) {
 		}
 		prefix.Write(line)
 		// A push from a shallow clone names its shallow commits first, one "shallow <oid>" line each, before the commands.
-		if oid, ok := strings.CutPrefix(strings.TrimSuffix(string(line), "\n"), "shallow "); ok && len(refs) == 0 && validOID(oid) {
+		if oid, ok := strings.CutPrefix(strings.TrimSuffix(string(line), "\n"), "shallow "); ok && len(updates) == 0 && validOID(oid) {
 			continue
 		}
 		command, caps, hasCaps := strings.Cut(string(line), "\x00")
@@ -333,67 +332,43 @@ func commands(body io.ReadCloser) (io.ReadCloser, []string, bool, error) {
 		if len(fields) != 3 {
 			return nil, nil, false, fmt.Errorf("bad command")
 		}
-		refs = append(refs, fields[2])
+		updates = append(updates, update{ref: fields[2], delete: strings.Trim(fields[1], "0") == ""})
 	}
 	return struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(&prefix, reader), body}, refs, sideband, nil
+	}{io.MultiReader(&prefix, reader), body}, updates, sideband, nil
 }
 
-// checkPush checks all commands before reserving any names or forwarding the pack. A secondary push of a
-// session's own name reserves it transactionally; a PR or resumed run grants access without transferring ownership.
-func checkPush(ctx context.Context, rooms RoomRepositories, defaultBranch func(context.Context, contract.RepoName, bool) (string, error), source, repo contract.RepoName, session contract.SessionID, refs []string) (bool, error) {
-	if len(refs) == 0 {
-		return true, nil
-	}
-	var claims []string
-	for _, ref := range refs {
-		branch, ok := strings.CutPrefix(ref, "refs/heads/")
-		if !ok {
-			return false, nil
-		}
-		allowed, own, err := pushAccess(ctx, rooms, source, repo, session, branch)
-		if !allowed || err != nil {
-			return false, err
-		}
-		if own && source != repo {
-			claims = append(claims, branch)
-		}
-	}
-	base, err := defaultBranch(ctx, repo, repo != source)
+// checkPush reports whether a session may make every update of a push. It deletes only a branch of its own. A forced push
+// looks like any other on the wire, so the session instructions cover it instead.
+func checkPush(ctx context.Context, rooms RoomRepositories, grant contract.GitHubWrites, defaultBranch func(context.Context, contract.RepoName) (string, error), repo contract.RepoName, session contract.SessionID, updates []update) (bool, error) {
+	base, err := defaultBranch(ctx, repo)
 	if err != nil {
 		return false, err
 	}
-	if base != "" && slices.Contains(refs, "refs/heads/"+base) {
-		return false, nil
-	}
-	if len(claims) != 0 {
-		if err := rooms.RecordPushedBranches(ctx, source, repo, session, claims, time.Now()); err != nil {
-			if errors.Is(err, store.ErrBranchTaken) {
-				return false, nil
-			}
+	for _, update := range updates {
+		branch, ok := strings.CutPrefix(update.ref, "refs/heads/")
+		if !ok {
+			return false, nil
+		}
+		allowed, err := CanPush(ctx, rooms, grant, base, repo, session, branch)
+		if allowed && update.delete {
+			allowed, err = ownsBranch(ctx, rooms, repo, session, branch)
+		}
+		if !allowed || err != nil {
 			return false, err
 		}
 	}
 	return true, nil
 }
 
-// pushRule is what a refused push reads: the refusal and the rule that made it, naming the session's branch.
-func pushRule(ctx context.Context, rooms RoomRepositories, source, repo contract.RepoName, session contract.SessionID) (string, error) {
-	recorded, err := rooms.SessionBranches(ctx, source, session)
-	if err != nil {
-		return "", err
+// pushRule is what a refused push reads: what a session may push to the repository.
+func pushRule(grant contract.GitHubWrites, repo contract.RepoName) string {
+	if opensBranches(grant, repo) {
+		return "not allowed: a session can push to any branch but the default, main and master, and delete only its own; tags and other refs go through root"
 	}
-	const shared = "branches shared by open PRs in its parent's team (its own team for root) or by ancestors"
-	if len(recorded) == 0 {
-		return "not owned by this session: it has no branch yet, and can push " + shared, nil
-	}
-	rule := fmt.Sprintf("not owned by this session: it can push %s, %s-<topic>, and %s", recorded[0], recorded[0], shared)
-	if repo != source {
-		rule += fmt.Sprintf("; to push its own names on %s, they must not be held by another open session there or on %s", repo, source)
-	}
-	return rule + "; main, master, HEAD and the default branch are protected", nil
+	return "not allowed: a session can push only its own branch and <its branch>-<topic> here, because the room's githubWrites setting does not have branches on for this repository; ask root"
 }
 
 // refSafe is a name or topic of letters, digits, dots, underscores and hyphens that git accepts in a branch name.
@@ -411,31 +386,41 @@ func ProtectedBranchName(branch string) bool {
 	return branch == "main" || branch == "master" || branch == "HEAD"
 }
 
-// CanPushBranch checks branch ownership on a room repository without recording a claim or consulting GitHub.
-func CanPushBranch(ctx context.Context, rooms RoomRepositories, repo contract.RepoName, session contract.SessionID, branch string) (bool, error) {
-	selected, err := rooms.Session(ctx, session)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if repo != selected.Repo {
-		repos, err := rooms.RoomRepos(ctx, selected.Room)
-		if err != nil {
-			return false, err
-		}
-		if !slices.ContainsFunc(repos, func(item contract.RoomRepo) bool { return item.Repo == repo }) {
+// opensBranches reports whether a room's githubWrites setting opens a repository's branches to all its sessions.
+func opensBranches(grant contract.GitHubWrites, repo contract.RepoName) bool {
+	return grant.Has(contract.GitHubWriteBranches) && grant.Allows(string(repo))
+}
+
+// CanRunActions reports whether a session may start, rerun or cancel runs on a branch. Where the room's setting opens no
+// branches, it keeps to its selected repository, because a branch of the same name in another one may deploy.
+func CanRunActions(ctx context.Context, rooms RoomRepositories, grant contract.GitHubWrites, base string, repo contract.RepoName, session contract.SessionID, branch string) (bool, error) {
+	if !opensBranches(grant, repo) {
+		selected, err := rooms.Session(ctx, session)
+		if errors.Is(err, store.ErrNotFound) {
 			return false, nil
 		}
+		if err != nil || !strings.EqualFold(string(selected.Repo), string(repo)) {
+			return false, err
+		}
 	}
-	allowed, _, err := pushAccess(ctx, rooms, selected.Repo, repo, session, branch)
-	return allowed, err
+	return CanPush(ctx, rooms, grant, base, repo, session, branch)
 }
 
-// CanRunActionsOnBranch keeps the existing Actions rights: the session's own branches on its
-// selected repository, plus PR branch rights. A secondary push or reservation does not grant Actions writes.
-func CanRunActionsOnBranch(ctx context.Context, rooms RoomRepositories, repo contract.RepoName, session contract.SessionID, branch string) (bool, error) {
+// CanPush reports whether a session may push to a branch. No session may push to main, master, HEAD or the default branch,
+// base. Every other branch is open where the room's setting opens them, and elsewhere only its own are.
+func CanPush(ctx context.Context, rooms RoomRepositories, grant contract.GitHubWrites, base string, repo contract.RepoName, session contract.SessionID, branch string) (bool, error) {
+	if branch == base || ProtectedBranchName(branch) {
+		return false, nil
+	}
+	if opensBranches(grant, repo) {
+		return true, nil
+	}
+	return ownsBranch(ctx, rooms, repo, session, branch)
+}
+
+// ownsBranch reports whether branch is one recorded for the session on its selected repository or a topic of one,
+// `<branch>-<topic>`, that no other open session has there or on repo.
+func ownsBranch(ctx context.Context, rooms RoomRepositories, repo contract.RepoName, session contract.SessionID, branch string) (bool, error) {
 	selected, err := rooms.Session(ctx, session)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
@@ -443,52 +428,22 @@ func CanRunActionsOnBranch(ctx context.Context, rooms RoomRepositories, repo con
 	if err != nil {
 		return false, err
 	}
-	if repo != selected.Repo {
-		return rooms.OwnsPRBranch(ctx, repo, session, branch)
-	}
-	allowed, _, err := pushAccess(ctx, rooms, selected.Repo, repo, session, branch)
-	return allowed, err
-}
-
-// pushAccess reports whether the name is reachable, and whether that right comes from the session's own branch.
-// Only its selected repository supplies names: recording work-topic on a second repository must not make
-// work-topic a new base there. PR grants and branch holders are checked on the destination repository.
-func pushAccess(ctx context.Context, rooms RoomRepositories, source, repo contract.RepoName, session contract.SessionID, branch string) (allowed, own bool, err error) {
-	if ProtectedBranchName(branch) {
-		return false, false, nil
-	}
-	bases, err := rooms.SessionBranches(ctx, source, session)
+	recorded, err := rooms.SessionBranches(ctx, selected.Repo, session)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
-	if match, err := reaches(ctx, rooms, source, repo, session, bases, branch); match || err != nil {
-		return match, match, err
+	if !slices.ContainsFunc(recorded, func(own string) bool {
+		topic, ok := strings.CutPrefix(branch, own+"-")
+		return branch == own || ok && refSafe(topic)
+	}) {
+		return false, nil
 	}
-	if owned, err := rooms.OwnsPRBranch(ctx, repo, session, branch); owned || err != nil {
-		return owned, false, err
-	}
-	return false, false, nil
-}
-
-// reaches reports whether branch is one of recorded or a topic of one, and no other session has it
-// in the repository that supplied the name or the repository receiving the push.
-func reaches(ctx context.Context, rooms RoomRepositories, source, repo contract.RepoName, session contract.SessionID, recorded []string, branch string) (bool, error) {
-	for _, base := range recorded {
-		topic, ok := strings.CutPrefix(branch, base+"-")
-		if branch != base && !(ok && refSafe(topic)) {
-			continue
-		}
-		holder, err := rooms.BranchHolder(ctx, source, branch)
-		if err != nil || holder != "" && holder != session {
+	for _, name := range []contract.RepoName{selected.Repo, repo} {
+		if holder, err := rooms.BranchHolder(ctx, name, branch); err != nil || holder != "" && holder != session {
 			return false, err
 		}
-		if source != repo {
-			holder, err = rooms.BranchHolder(ctx, repo, branch)
-			return holder == "" || holder == session, err
-		}
-		return true, nil
 	}
-	return false, nil
+	return true, nil
 }
 
 // validOID is a full hexadecimal object name, SHA-1 or SHA-256.

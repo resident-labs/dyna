@@ -28,6 +28,13 @@ test("turning a group on or off keeps the others and the repositories", () => {
   assert.deepEqual(writeRequest(room({ repos: ["a/b"], groups: ["issues"] }), "issues", false).githubWrites?.groups, []);
 });
 
+test("changing another group keeps branches as it is", () => {
+  assert.equal(writeLabel("branches", room()), "GitHub writes: Branches in horizon");
+  const set = room({ repos: ["a/b"], groups: ["issues", "branches"] });
+  assert.deepEqual(writeRequest(set, "actions", true).githubWrites?.groups, ["issues", "branches", "actions"]);
+  assert.deepEqual(writeRequest(set, "branches", false).githubWrites?.groups, ["issues"]);
+});
+
 test("Actions is opt-in and preserves existing groups", () => {
   assert.equal(writeOn(room(), "actions"), false);
   assert.equal(writeLabel("actions", room()), "GitHub writes: Actions in horizon");

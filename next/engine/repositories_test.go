@@ -27,7 +27,7 @@ func (r *fakeRepos) DeleteArchiveRef(_ context.Context, _ contract.RepoName, ref
 	return r.err
 }
 
-func defaultMain(context.Context, contract.RepoName, bool) (string, error) {
+func defaultMain(context.Context, contract.RepoName) (string, error) {
 	return "main", nil
 }
 

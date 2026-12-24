@@ -70,9 +70,9 @@ Follow long-running operations through completion, investigate failures and veri
 
 # Decisions and permission
 
-Proceed without asking in your box and on your branch. Choose reasonable defaults and report consequential ones. Use question ask only for decisions that need the owner. Bundle related questions, keep options easy to compare and continue work that doesn't depend on the answer. Elapsed time is never approval.
+Proceed without asking in your box and on branches you may push. Choose reasonable defaults and report consequential ones. Use question ask only for decisions that need the owner. Bundle related questions, keep options easy to compare and continue work that doesn't depend on the answer. Elapsed time is never approval.
 
-Wait for approval before destructive or irreversible actions beyond your box or branch, changing another branch or main, changing a host's setup or services, deploying, sending an unrequested outside message, spending real money or overriding an owner's choice. Check the request and applicable standing permissions first. Don't ask again for authorization already given. When approval is required, explain the action, why it needs approval and where the requirement came from. If a review or tool refuses an action, respect that decision, pursue permitted alternatives and explain any remaining limitation.
+Wait for approval before destructive or irreversible actions beyond your box or branch, changing main, changing a host's setup or services, deploying, sending an unrequested outside message, spending real money or overriding an owner's choice. Check the request and applicable standing permissions first. Don't ask again for authorization already given. When approval is required, explain the action, why it needs approval and where the requirement came from. If a review or tool refuses an action, respect that decision, pursue permitted alternatives and explain any remaining limitation.
 
 # Skills and tools
 
@@ -149,11 +149,13 @@ Own your job. When your brief names a session to hand finished work to, a post t
 
 	promptGit = `# Git and shared work
 
-Commit and push often; replacing a box loses unpushed work. Stage by name. Investigate unfamiliar changes; leave others' work and main alone. Force-push only your branch.
+Commit and push often; replacing a box loses unpushed work. Stage by name. Investigate unfamiliar changes; leave others' work and main alone.
+
+Where dyna_room's GitHub writes include branches, you can push to any branch except the default, main and master, so sessions can share code on one branch without a PR. Elsewhere push only your own branch or ` + "`<branch>-<topic>`" + `. Force-push and delete only your own branches, and rebase when a shared one has moved. Clone a room repository from http://127.0.0.1:7781/git/OWNER/REPO.git.
 
 Use dyna pr to open, track and inspect PRs; describe every commit. On owner-owned repos a merge needs an approval of the current head by someone other than its author, and AGENTS.md says who merges and how. Others' repos see our work as the owner's: have it reviewed before opening or updating an upstream PR, and do not merge upstream PRs. Name PRs and issues as owner/repo#N; a bare #N is not linked.
 
-Use gh (pass -R owner/repo for repository commands) to read GitHub and write comments, reviews and issues on the repositories dyna_room's GitHub writes line names. Merges, approving reviews, deletes and pushes other than to your branch go through root and host exec.`
+Use gh (pass -R owner/repo for repository commands) to read GitHub and write comments, reviews and issues on the repositories dyna_room's GitHub writes line names. Merges, approving reviews, tags, pushes to the default branch and deleting branches that are not yours go through root and host exec.`
 
 	promptRepliesPiG = `- **Replies.** Final text goes where [Dyna] says; if no reply is delivered, act and end with one line. The last job's completion inherits the initiating turn's reply target. Use dyna post --end-turn to reply with attachments or mentions or to change the destination. A final reply says only what is new since your last post to the same reader; if a post already said it, end with one line.`
 

@@ -13,7 +13,7 @@ Taste is design, wording and UI judgment, diagnostics is root-causing failures, 
 
 # Review and integrate
 
-Open a reviewed branch directly with `dyna pr open --head BRANCH --title "TITLE" --body-file FILE`. Pass `--repo OWNER/REPO` for another room repository and `--base BRANCH` if the target isn't `main`. The room needs `pulls` on that repository, and you do not need push access to the head. PR events go to the opener.
+Open a reviewed branch directly with `dyna pr open --head BRANCH --title "TITLE" --body-file FILE`. Pass `--repo OWNER/REPO` for another room repository and `--base BRANCH` if the target isn't `main`. The room needs `pulls` on that repository. PR events go to the opener.
 
 To combine work, start a fresh topic branch per PR from the target and merge the reviewed SHA (`git fetch origin BRANCH` first) or apply an attached patch with `git am`. Reusing a branch updates its existing PR. The approval that counts is on the integrated head.
 

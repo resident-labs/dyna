@@ -23,8 +23,7 @@ type TrackedPR struct {
 	contract.PrSummary
 	Room     contract.RoomID
 	HeadRepo contract.RepoName
-	// HeadBranch is the fetched GitHub head.ref used only when tracking. It is not a push right
-	// until TrackPR matches it against the tracking session's recorded branches or its descendants'.
+	// HeadBranch is the fetched GitHub head.ref, used only when tracking.
 	HeadBranch  string
 	Baseline    bool
 	CITold      string
@@ -226,9 +225,7 @@ func (s *Store) RecordPROpen(ctx context.Context, repo contract.RepoName, number
 	})
 }
 
-// TrackPR adds a PR with a baseline, so what it already shows wakes nobody. A same-repository head can
-// recover a push right only from a branch recorded for this session or its descendants (including closed ones).
-// A merged or closed row can be tracked again.
+// TrackPR adds a PR with a baseline, so what it already shows wakes nobody. A merged or closed row can be tracked again.
 // TrackPR may require that the session's room still lists the repository. The owner may track an unlisted repository.
 func (s *Store) TrackPR(ctx context.Context, pr TrackedPR, requireListed bool) error {
 	meta, err := encodeMeta(pr.Meta)
@@ -253,22 +250,10 @@ func (s *Store) TrackPR(ctx context.Context, pr TrackedPR, requireListed bool) e
 		}
 		branch := ""
 		if pr.HeadBranch != "" && strings.EqualFold(string(pr.HeadRepo), string(pr.Repo)) {
-			// This is narrower than team push access: a sibling's or ancestor's branch cannot be claimed by tracking.
-			var recorded bool
-			err := tx.QueryRowContext(ctx, `WITH RECURSIVE descendants(id,room) AS (
- SELECT id,room FROM sessions WHERE id=?
- UNION ALL SELECT s.id,s.room FROM sessions s JOIN descendants d ON s.parent=d.id AND s.room=d.room
- ) SELECT EXISTS(SELECT 1 FROM session_branches b JOIN descendants d ON d.id=b.session
- WHERE b.repo=? COLLATE NOCASE AND b.branch=?)`, pr.Session, pr.Repo, pr.HeadBranch).Scan(&recorded)
-			if err != nil {
-				return err
-			}
-			if recorded {
-				branch = pr.HeadBranch
-			}
+			branch = pr.HeadBranch
 		}
 		result, err := tx.ExecContext(ctx, `INSERT INTO pr_owners(repo,number,session,goal,approved_head,branch,head_repo,url,title,author,draft,state,head,meta,stack,position) VALUES(?,?,?,'','',?,?,?,?,?,?,?,?,?,(SELECT stack FROM pr_stack_layers WHERE repo=? COLLATE NOCASE AND number=?),(SELECT position FROM pr_stack_layers WHERE repo=? COLLATE NOCASE AND number=?))
-ON CONFLICT(repo,number) DO UPDATE SET branch=CASE WHEN session=excluded.session AND branch<>'' THEN branch ELSE excluded.branch END,session=excluded.session,approved_head='',
+ON CONFLICT(repo,number) DO UPDATE SET branch=excluded.branch,session=excluded.session,approved_head='',
 head_repo=excluded.head_repo,url=excluded.url,title=excluded.title,author=excluded.author,draft=excluded.draft,state=excluded.state,head=excluded.head,
 stack=excluded.stack,position=excluded.position,review='',ci='',merge='',ci_told='',seen_reviews=0,own_wake_at=0,meta=excluded.meta,meta_wake_at=0,baseline=1 WHERE state<>'open'`,
 			pr.Repo, pr.Number, pr.Session, branch, pr.HeadRepo, pr.URL, pr.Title, pr.Author, pr.Draft, pr.State, pr.Head, meta, pr.Repo, pr.Number, pr.Repo, pr.Number)
@@ -610,17 +595,6 @@ func (s *Store) ApplyPRPoll(ctx context.Context, pass GitHubPass, at time.Time) 
 		}
 		return saveFeeds(ctx, tx, pass.Feeds)
 	})
-}
-
-// OwnsPRBranch reports whether a session, an ancestor or a session in its parent's subtree
-// owns an open PR on this branch. A session with no parent uses its own subtree.
-func (s *Store) OwnsPRBranch(ctx context.Context, repo contract.RepoName, session contract.SessionID, branch string) (bool, error) {
-	var found bool
-	err := s.Read().QueryRowContext(ctx, `WITH RECURSIVE up(id) AS (SELECT parent FROM sessions WHERE id=? AND parent IS NOT NULL UNION SELECT s.parent FROM sessions s JOIN up ON s.id=up.id WHERE s.parent IS NOT NULL),
-down(id) AS (SELECT coalesce(parent,id) FROM sessions WHERE id=? UNION SELECT s.id FROM sessions s JOIN down ON s.parent=down.id)
-SELECT ?<>'' AND (EXISTS(SELECT 1 FROM pr_owners WHERE repo=? AND session=? AND branch=? AND state='open')
- OR EXISTS(SELECT 1 FROM pr_owners WHERE repo=? AND branch=? AND state='open' AND session IN (SELECT id FROM up UNION SELECT id FROM down)))`, session, session, session, repo, session, branch, repo, branch).Scan(&found)
-	return found, err
 }
 
 // OwnsPR reports whether exactly one recorded PR has this identity and its owner is this session or a descendant of it, including closed PRs.

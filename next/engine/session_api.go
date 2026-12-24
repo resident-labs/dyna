@@ -790,7 +790,7 @@ func (s *Service) SessionSetBranch(ctx context.Context, caller contract.Principa
 		}
 		return response, failure(err)
 	}
-	text := "Your branch is now " + req.Branch + " on " + string(target.Repo) + ". Your earlier branches stay yours: work and PRs on them still push. Nothing was renamed on GitHub; `git branch -m " + req.Branch + "` and push when you move the work."
+	text := "Your branch is now " + req.Branch + " on " + string(target.Repo) + ". Your earlier branches stay yours. Nothing was renamed on GitHub; `git branch -m " + req.Branch + "` and push when you move the work."
 	notice, err := s.engineEvent(target.Room, contract.SessionNotice{Session: target.ID, Text: text, ClientID: "set-branch:" + req.Branch})
 	if err == nil {
 		err = s.store.SendSessionNotice(ctx, notice, target.ID)

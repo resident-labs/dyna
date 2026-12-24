@@ -252,7 +252,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// outlive the admission context only until the shared drain completes.
 	links, disconnect := context.WithCancel(context.WithoutCancel(ctx))
 	defer disconnect()
-	service.SetGitHubTools(accountTools(links, st, credentials, accountClients))
+	service.SetGitHubTools(accountTools(links, st, mirror.DefaultBranch, credentials, accountClients))
 	boxes.RoomImages = service.Images()
 	boxes.Migrator = service.SetImageMigration(boxCtx, mirror)
 	boxes.Compose = &compose.Files{Layout: layout, Repo: mirror, Images: service.Images()}
@@ -311,7 +311,7 @@ func Run(ctx context.Context, cfg Config) error {
 	apiServer.Restart = restart
 	apiServer.Stopping = ctx.Done()
 	apiServer.SetGHRoute(func(room contract.RoomID) http.Handler {
-		return accountGH(st, credentials, accountClients, room)
+		return accountGH(st, mirror.DefaultBranch, credentials, accountClients, room)
 	})
 	apiServer.SetGitHubRoomRead(func(room contract.RoomID) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -341,7 +341,7 @@ func Run(ctx context.Context, cfg Config) error {
 			if login != "" {
 				transport = githubaccount.Transport{Base: transport, Label: fmt.Sprintf("GitHub account %s of room %s", login, c.Room), Token: credential}
 			}
-			enginegit.Handler(&url.URL{Scheme: "https", Host: "github.com"}, transport, credential, c.Principal.Session, c.Room, st, mirror.DefaultBranch).ServeHTTP(w, r)
+			enginegit.Handler(&url.URL{Scheme: "https", Host: "github.com"}, transport, credential, c.Principal.Session, c.Room, st, service.GitHubWritesOf, mirror.DefaultBranch).ServeHTTP(w, r)
 		})
 	})
 	files, err := connect.OpenFiles(cfg.Data)

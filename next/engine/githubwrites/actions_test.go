@@ -134,6 +134,28 @@ func TestActionsAuthorizationFailsClosed(t *testing.T) {
 	}
 }
 
+// GitHub names a tag's run after the tag, so the branch rule alone would let a session publish a release again.
+func TestActionsRefuseRunsOfATag(t *testing.T) {
+	for tags, allowed := range map[string]bool{
+		`[]`: true, `[{"ref":"refs/tags/work-1"}]`: true, `[{"ref":"refs/tags/work"},{"ref":"refs/tags/work-1"}]`: false, `not json`: false,
+	} {
+		for _, action := range []string{"rerun", "rerun-failed-jobs", "cancel"} {
+			g, up := newGuard()
+			configureActionsGuard(g)
+			up.reads["/repos/acme/app/actions/runs/7"] = `{"head_branch":"work","head_repository":{"full_name":"acme/app"}}`
+			up.reads["/repos/acme/app/git/matching-refs/tags/work"] = tags
+			req, _ := http.NewRequestWithContext(WithSession(WithAllowed(t.Context(), grantOf("acme/app", contract.GitHubWriteActions)), "ses_own"), "POST", "https://api.github.com/repos/acme/app/actions/runs/7/"+action, nil)
+			response, err := g.RoundTrip(req)
+			if response != nil {
+				response.Body.Close()
+			}
+			if (err == nil) != allowed {
+				t.Errorf("%s with tags %s: %v, want allowed %v", action, tags, err, allowed)
+			}
+		}
+	}
+}
+
 func TestActionsGroupOffAllRoutes(t *testing.T) {
 	for _, path := range []string{"workflows/ci.yml/dispatches", "runs/7/rerun", "runs/7/rerun-failed-jobs", "runs/7/cancel"} {
 		g, up := newGuard()

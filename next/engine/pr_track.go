@@ -259,7 +259,7 @@ func (s *Service) hookSession(ctx context.Context, id contract.RoomID, name stri
 }
 
 // HookTrack tracks a PR the way the named session would for itself, or root with no name, so a Run gets no reach that
-// the session lacks: the room must list the PR's repository, and tracking grants no push right.
+// the session lacks: the room must list the PR's repository.
 func (s *Service) HookTrack(ctx context.Context, id contract.RoomID, name string, req contract.PrTrackRequest) (contract.PrTrackResponse, *contract.Error) {
 	caller, e := s.hookSession(ctx, id, name)
 	if e != nil {

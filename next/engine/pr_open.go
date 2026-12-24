@@ -158,12 +158,7 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 			result := contract.OpResult{Output: link, PR: &contract.PrOpenResult{Number: payload.Number, URL: link}}
 			event, err := s.event(session.Room, who, contract.PrOpened{Repo: repo, Number: payload.Number, Session: who.Session, URL: link})
 			if err == nil {
-				// A recorded branch shares push and Actions rights with the team. Track without it unless the opener can push.
-				branch := ""
-				if canPush, err := enginegit.CanPushBranch(ctx, s.store, repo, who.Session, head); err == nil && canPush {
-					branch = head
-				}
-				err = s.store.RecordPROpen(ctx, repo, payload.Number, who.Session, branch, input.Title, link, event, nil)
+				err = s.store.RecordPROpen(ctx, repo, payload.Number, who.Session, head, input.Title, link, event, nil)
 			}
 			// GitHub created the PR, so a failed record is told in the output and does not fail the call.
 			if err != nil {

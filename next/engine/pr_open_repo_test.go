@@ -46,55 +46,29 @@ func (r *prRig) expectOpen(t *testing.T, pull fakegithub.Pull, base string) {
 	}
 }
 
-func TestPrOpenSharesOnlyBranchesTheOpenerCanPush(t *testing.T) {
+// Any session opens a PR from a branch that is on GitHub, whoever pushed it, and the PR changes nobody's push rights.
+func TestPrOpenNeedsNoPushRightAndGivesNone(t *testing.T) {
 	const repo = "owner/repo"
-	for _, tc := range []struct {
-		opener, head string
-	}{
-		{"root", "helper/feature"}, {"root", "work"},
-		{"sibling", "helper/feature"}, {"sibling", "work"},
-		{"holder", "work"},
-	} {
-		t.Run(tc.opener+"/"+tc.head, func(t *testing.T) {
-			r := newPRRig(t)
-			s, ctx := r.s, r.ctx
-			s.SetRepositories(&fakeRepos{})
-			sibling, problem := s.SessionStart(ctx, prOwner, contract.SessionStartRequest{Room: r.room, Parent: r.root, Name: "sibling", Profile: "test", Goal: "goal", Repo: repo})
-			if problem != nil {
-				t.Fatal(problem)
-			}
-			for branch, session := range map[string]contract.SessionID{"work": r.child, "sibling": sibling.Session} {
-				if err := s.store.AddBranch(ctx, repo, session, branch, time.Now()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			team := map[string]contract.SessionID{"root": r.root, "sibling": sibling.Session, "holder": r.child}
-			opener := team[tc.opener]
-			checkRights := func(shared bool) {
-				t.Helper()
-				for name, id := range team {
-					want := shared || (id == r.child && tc.head == "work")
-					if push, err := enginegit.CanPushBranch(ctx, s.store, repo, id, tc.head); err != nil || push != want {
-						t.Errorf("%s push: %v, %v; want %v", name, push, err, want)
-					}
-					if actions, err := enginegit.CanRunActionsOnBranch(ctx, s.store, repo, id, tc.head); err != nil || actions != want {
-						t.Errorf("%s Actions: %v, %v; want %v", name, actions, err, want)
-					}
-				}
-			}
-			r.expectOpen(t, fakegithub.Pull{Repo: repo, Number: 37, HeadBranch: tc.head, Rollup: "FAILURE"}, "team/main")
-			checkRights(false)
-			args := contract.PrOpenArgs{Repo: "Owner/Repo", Title: "Docs", Base: "team/main", Head: tc.head}
-			result, problem := s.OpSubmit(ctx, sessionCaller(opener), contract.OpSubmitRequest{Operation: contract.Operation{Room: r.room, Kind: "pr.open", Args: args}})
-			if problem != nil || result.Operation.State != contract.OpDone {
-				t.Fatalf("open: %+v, %v", result.Operation.Result, problem)
-			}
-			r.pass(t)
-			if got := r.wakes(t, opener); len(got) != 1 || len(got[0].Changes) != 1 || got[0].Changes[0].PR.Number != 37 {
-				t.Fatalf("opener wakes: %+v", got)
-			}
-			checkRights(opener == r.child)
-		})
+	ownOnly := contract.GitHubWrites{Repos: []contract.RepoName{repo}, Groups: []contract.GitHubWriteGroup{contract.GitHubWritePulls}}
+	r := newPRRig(t)
+	s, ctx := r.s, r.ctx
+	s.SetRepositories(&fakeRepos{})
+	if err := s.store.AddBranch(ctx, repo, r.child, "work", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r.expectOpen(t, fakegithub.Pull{Repo: repo, Number: 37, HeadBranch: "work", Rollup: "FAILURE"}, "team/main")
+	result, problem := s.OpSubmit(ctx, sessionCaller(r.root), contract.OpSubmitRequest{Operation: contract.Operation{Room: r.room, Kind: "pr.open", Args: contract.PrOpenArgs{Repo: "Owner/Repo", Title: "Docs", Base: "team/main", Head: "work"}}})
+	if problem != nil || result.Operation.State != contract.OpDone {
+		t.Fatalf("open: %+v, %v", result.Operation.Result, problem)
+	}
+	r.pass(t)
+	if got := r.wakes(t, r.root); len(got) != 1 || len(got[0].Changes) != 1 || got[0].Changes[0].PR.Number != 37 {
+		t.Fatalf("opener wakes: %+v", got)
+	}
+	for session, want := range map[contract.SessionID]bool{r.child: true, r.root: false} {
+		if push, err := enginegit.CanPush(ctx, s.store, ownOnly, "main", repo, session, "work"); err != nil || push != want {
+			t.Errorf("%s: %v, %v; want %v", session, push, err, want)
+		}
 	}
 }
 
@@ -106,9 +80,6 @@ func TestPrOpenOnAnotherRoomRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.store.AddBranch(ctx, "owner/repo", child, "pr-child", time.Unix(1, 0)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.store.RecordPushedBranches(ctx, "owner/repo", repo, child, []string{"pr-child", "pr-child-topic"}, time.Unix(2, 0)); err != nil {
 		t.Fatal(err)
 	}
 	pull := fakegithub.Pull{Repo: repo, Number: 37, Title: "Secondary", HeadBranch: "pr-child", Rollup: "FAILURE", ReviewDecision: "CHANGES_REQUESTED"}
