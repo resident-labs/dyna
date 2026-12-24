@@ -156,6 +156,7 @@ func TestUnregisterEndsMountHeldByAnotherNamespace(t *testing.T) {
 		}
 	}
 	d := NewDaemon(DaemonConfig{SocketsDir: t.TempDir()})
+	t.Cleanup(d.closeAllBoxes)
 	if _, err := d.RegisterScope("box_a"); err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +197,6 @@ func TestUnregisterEndsMountHeldByAnotherNamespace(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("closing one box blocked the next one")
 	}
-	d.closeAllBoxes()
 }
 
 // The kernel reuses a removed mount's connection number for the next mount.
