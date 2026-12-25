@@ -43,7 +43,10 @@ func TestStructuredOutputAcceptsStringEncodedJSONAndKeepsStringSchemasAsStrings(
 	}
 	tool := structuredOutput(horizonSchema)
 	// Claude often sends an untyped object parameter as a JSON-encoded string.
-	args := []byte(`{"result":"{\"status\":\"ok\",\"reason\":\"done\",\"body_path\":\"out.md\",\"tests\":[\"a\"]}"}`)
+	args, err := tool.PrepareArguments([]byte(`{"result":"{\"status\":\"ok\",\"reason\":\"done\",\"body_path\":\"out.md\",\"tests\":[\"a\"]}"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	res := tool.Run(t.Context(), contract.ToolRequest{Args: args})
 	if res.Error != "" {
 		t.Fatalf("string-encoded object rejected: %v", res.Error)

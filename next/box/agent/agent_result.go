@@ -114,7 +114,7 @@ func structuredOutput(schema *jsonschema.Schema) compute.Tool {
 		Exposure:    extension.ToolExposureModelOnly, // a nested call can't end the worker's turn
 		Description: "Return your final answer in result, matching the workflow step's schema. A valid call ends the step; if the call reports a validation error, fix it and call again.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"result":` + resultType + `},"required":["result"],"additionalProperties":false}`),
-		// Unwrap a string-encoded JSON result before PiG validates against Parameters.
+		// Unwrap a string-encoded JSON result before the server validates against Parameters.
 		PrepareArguments: func(raw json.RawMessage) (json.RawMessage, error) {
 			var obj map[string]json.RawMessage
 			if json.Unmarshal(raw, &obj) != nil {
@@ -153,14 +153,6 @@ func structuredOutput(schema *jsonschema.Schema) compute.Tool {
 			return contract.ToolResult{Error: "put your answer in the result argument"}
 		}
 		data, err := validateResult(schema, input.Result)
-		if err != nil {
-			var encoded string
-			if json.Unmarshal(input.Result, &encoded) == nil {
-				if decoded, err2 := validateResult(schema, []byte(encoded)); err2 == nil {
-					data, err = decoded, nil
-				}
-			}
-		}
 		if err != nil {
 			return contract.ToolResult{Error: err.Error()}
 		}

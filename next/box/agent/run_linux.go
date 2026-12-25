@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/resident-labs/dyna/harness/acp"
 	"log"
 	"net"
 	"net/http"
@@ -31,6 +30,7 @@ import (
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
+	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )

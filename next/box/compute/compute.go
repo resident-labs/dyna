@@ -419,8 +419,8 @@ func jobResult(answer shell.Result, moved bool) contract.ToolResult {
 // jobSchema is what bash and job give a script. A script reads the whole output here, and the model reads the text.
 var jobSchema = json.RawMessage(`{"type":"object","properties":{"output":{"type":"string"},"job":{"type":"string"},"running":{"type":"boolean"},"status":{"type":"string"},"exit_code":{"type":"number"},"message_arrived":{"type":"boolean"},"wake_skipped":{"type":"boolean"},"interrupt":{"type":"object","properties":{"kind":{"type":"string"},"name":{"type":"string"}}},"jobs":{"type":"array","items":{}}},"additionalProperties":false}`)
 
-// Tool is one entry of an agent's tool list: what the model sees, and the function that runs it for every harness. PiG
-// (dynaext) and an ACP agent's MCP server (sandboxmcp) only translate the list. The definition's Execute stays nil.
+// Tool is one entry of an agent's tool list: what the model sees, and the function that runs it. The agent's MCP server
+// (sandboxmcp) serves the list to every harness. The definition's Execute stays nil.
 type Tool struct {
 	extension.ToolDefinition
 	Run func(context.Context, contract.ToolRequest) contract.ToolResult

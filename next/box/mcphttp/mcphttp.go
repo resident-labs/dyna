@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// DefaultCallTimeout bounds a single tools/call when Endpoint.Timeout is zero. A negative one sets no bound.
+// DefaultCallTimeout bounds a single tools/call when Endpoint.Timeout is zero.
 const DefaultCallTimeout = 600 * time.Second
 
 type request struct {
@@ -233,13 +233,10 @@ func (t *Transport) Serve(w http.ResponseWriter, r *http.Request, ep Endpoint) {
 		}
 		_ = json.Unmarshal(req.Params, &meta)
 		timeout := ep.Timeout
-		if timeout == 0 {
+		if timeout <= 0 {
 			timeout = DefaultCallTimeout
 		}
-		ctx, cancel := context.WithCancel(r.Context())
-		if timeout > 0 {
-			ctx, cancel = context.WithTimeout(r.Context(), timeout)
-		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		t.mu.Lock()
 		if t.pending == nil {
 			t.pending = make(map[string]context.CancelFunc)

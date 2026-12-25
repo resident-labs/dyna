@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/MichaelKinsy/PiG/coding/mcpext"
-	"github.com/resident-labs/dyna/harness/acp"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,9 +18,11 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/coding/mcpext"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
+	"github.com/resident-labs/dyna/harness/acp"
 )
 
 // Config is what a session runs with. AgentDir holds models.json, settings.json, the skills folder and the
@@ -49,9 +49,9 @@ type Config struct {
 	// ModelsFile is the models.json the session reads in place of AgentDir's.
 	ModelsFile string
 	// Extensions load before package extensions and win name clashes.
-	// Servers are the MCP servers of the agent's tools.
-	Servers    []acp.MCPServer
 	Extensions []extension.InlineExtension
+	// Servers are the MCP servers of the agent's tools.
+	Servers []acp.MCPServer
 	// Notice reports extension warnings and package load failures outside a turn.
 	Notice func(string)
 	// Tools is the exact list of tools the session has, and no others, in a resumed conversation too. Empty keeps the

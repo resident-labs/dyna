@@ -3,15 +3,15 @@ package agent
 import (
 	"context"
 	"crypto/rand"
-	"github.com/resident-labs/dyna/box/compute"
-	"github.com/resident-labs/dyna/box/sandboxmcp"
-	"github.com/resident-labs/dyna/harness/acp"
 	"net"
 	"net/http"
 	"sync"
 	"time"
 
+	"github.com/resident-labs/dyna/box/compute"
+	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/acp"
 )
 
 // Workers of one provider share loopback, but not engine clients or tools.
@@ -46,9 +46,8 @@ func sandboxServer(server *conversationServer) acp.MCPServer {
 
 // servePigTools serves a PiG agent's tools on a listener of their own.
 func servePigTools(ctx context.Context, tools []compute.Tool, turn func() contract.TurnID) (*conversationServer, error) {
-	sandbox, mux := sandboxmcp.New(tools, turn), http.NewServeMux()
-	sandbox.ServePiG()
-	mux.Handle(agySandboxPath, sandbox)
+	mux := http.NewServeMux()
+	mux.Handle(agySandboxPath, sandboxmcp.New(tools, turn))
 	return serveScoped(ctx, func() (contract.TurnID, string) { return turn(), "" }, mux)
 }
 

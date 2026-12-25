@@ -65,8 +65,8 @@ func TestEnableCoreToolsMarksFiveEagerAndSelfContainedBash(t *testing.T) {
 		if strings.Contains(tool.Description, contract.SessionRecovery) {
 			t.Fatalf("session recovery leaked into agent tool %q", tool.Name)
 		}
-		if len(tool.Meta) != 0 {
-			t.Fatalf("narrow tool %q unexpectedly has _meta: %+v", tool.Name, tool.Meta)
+		if tool.Meta["antigravity/alwaysLoad"] != nil {
+			t.Fatalf("narrow tool %q loads eagerly: %+v", tool.Name, tool.Meta)
 		}
 	}
 }

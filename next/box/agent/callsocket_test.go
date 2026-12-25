@@ -300,12 +300,6 @@ func TestStrictRollbackWireCompatibility(t *testing.T) {
 	}
 }
 
-type computeDispatcherFunc func(context.Context, contract.ToolRequest) contract.ToolResult
-
-func (f computeDispatcherFunc) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
-	return f(ctx, req)
-}
-
 func unixHTTPClient(socket string) *http.Client {
 	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)

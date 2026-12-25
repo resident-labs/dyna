@@ -3,8 +3,6 @@ package dynaext
 import (
 	"context"
 	"fmt"
-	"github.com/resident-labs/dyna/box/sandboxmcp"
-	"github.com/resident-labs/dyna/harness/acp"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -18,8 +16,10 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension"
 
 	"github.com/resident-labs/dyna/box/compute"
+	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
@@ -66,9 +66,7 @@ func (b *session) turnID() contract.TurnID {
 
 // serve runs the MCP server of the tools.
 func serve(t *testing.T, tools []compute.Tool, turn func() contract.TurnID) []acp.MCPServer {
-	sandbox := sandboxmcp.New(tools, turn)
-	sandbox.ServePiG()
-	server := httptest.NewServer(sandbox)
+	server := httptest.NewServer(sandboxmcp.New(tools, turn))
 	t.Cleanup(server.Close)
 	return []acp.MCPServer{{Name: "sandbox", URL: server.URL}}
 }
