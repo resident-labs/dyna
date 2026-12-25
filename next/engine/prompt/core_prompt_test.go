@@ -92,7 +92,7 @@ func TestTeammatePrinciplesAppearInCoreAgentAndAllSessions(t *testing.T) {
 	principles := []string{
 		"# Working with teammates",
 		"**Share your approach early.**",
-		"**Build one change on one branch.**",
+		"**Build one change together.**",
 		"**Validate the change once it's whole.**",
 		"**Check a teammate's claim a different way.**",
 		"**Don't agree blindly.**",
