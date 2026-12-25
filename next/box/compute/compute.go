@@ -168,7 +168,7 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		if scope.Worker && call.Action == "output" {
 			answer, err = e.shell.AwaitEnd(ctx, call.Job)
 		} else {
-			answer, err = e.reader(req.Turn).Job(e.shell, call)
+			answer, err = e.reader(req.Turn).Job(ctx, e.shell, call)
 		}
 		if err != nil {
 			return contract.ToolResult{Error: err.Error()}

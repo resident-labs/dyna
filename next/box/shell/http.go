@@ -34,6 +34,7 @@ type Listed struct {
 	Job            contract.ShellJobID `json:"job"`
 	Status         string              `json:"status"`
 	Command        string              `json:"command"`
+	Description    string              `json:"description,omitempty"`
 	Host           contract.HostName   `json:"host,omitempty"`
 	ElapsedSeconds int                 `json:"elapsed_seconds,omitempty"`
 	TimeoutSeconds int                 `json:"timeout_seconds,omitempty"`
@@ -96,8 +97,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /run", serve(func(r *http.Request, run Run) (any, error) {
 		return s.Run(r.Context(), run)
 	}))
-	mux.HandleFunc("POST /job", serve(func(_ *http.Request, call JobCall) (any, error) {
-		return s.Job(call)
+	mux.HandleFunc("POST /job", serve(func(r *http.Request, call JobCall) (any, error) {
+		return s.Job(r.Context(), call)
 	}))
 	return mux
 }
@@ -127,13 +128,13 @@ func serve[T any](handle func(*http.Request, T) (any, error)) http.HandlerFunc {
 }
 
 // Job is the job tool. A list answers with Jobs, the other actions with a Result.
-func (s *Server) Job(call JobCall) (any, error) {
+func (s *Server) Job(ctx context.Context, call JobCall) (any, error) {
 	if call.Action == "list" {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		jobs := Jobs{Jobs: []Listed{}}
 		for _, j := range s.jobs {
-			jobs.Jobs = append(jobs.Jobs, Listed{Job: j.id, Status: j.status(), Command: Mask(j.command), Host: j.host, ElapsedSeconds: j.elapsedSeconds(), TimeoutSeconds: j.timeout})
+			jobs.Jobs = append(jobs.Jobs, Listed{Job: j.id, Status: j.status(), Command: Mask(j.command), Description: j.description, Host: j.host, ElapsedSeconds: j.elapsedSeconds(), TimeoutSeconds: j.timeout})
 		}
 		return jobs, nil
 	}
@@ -148,7 +149,7 @@ func (s *Server) Job(call JobCall) (any, error) {
 		s.stop(j)
 		return result(j), nil
 	}
-	return s.awaitOutput(j), nil
+	return s.awaitOutput(ctx, j), nil
 }
 
 // AwaitEnd is a workflow worker's job output. Nothing wakes a worker, so it waits until the job ends or the call is cancelled.
@@ -168,8 +169,24 @@ func (s *Server) AwaitEnd(ctx context.Context, id contract.ShellJobID) (Result, 
 
 // awaitOutput returns a running job's output after waiting up to outputWait, gathering every line printed meanwhile. It
 // returns early only when the job ends or a message arrives for the session, so reading a job in a loop costs one model call
-// per wait, however much the job prints.
-func (s *Server) awaitOutput(j *job) Result {
+// per wait, however much the job prints. A job that ends meanwhile is answered here and sends no notice, unless ctx ended
+// first, since nobody reads the answer then.
+func (s *Server) awaitOutput(ctx context.Context, j *job) Result {
+	j.mu.Lock()
+	j.waiting++
+	j.mu.Unlock()
+	waiting := true
+	// leave ends the claim on the job's notice and says whether the job ended before that.
+	leave := func() bool {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		if waiting {
+			j.waiting--
+			waiting = false
+		}
+		return j.finished
+	}
+	defer leave()
 	s.mu.Lock()
 	aside := s.aside
 	s.mu.Unlock()
@@ -184,12 +201,20 @@ func (s *Server) awaitOutput(j *job) Result {
 		}
 		select {
 		case <-j.done:
+		case <-ctx.Done():
+			return out
 		case <-aside.done:
+			if leave() {
+				continue
+			}
 			out.MessageArrived = true
 			sender := aside.sender
 			out.Interrupt = &sender
 			return out
 		case <-limit:
+			if leave() {
+				continue
+			}
 			return out
 		case <-s.cfg.After(outputPoll):
 		}

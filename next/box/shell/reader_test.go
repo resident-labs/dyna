@@ -20,7 +20,7 @@ func TestOutputReaderTurnBoundaryAndCompletion(t *testing.T) {
 		t.Helper()
 		done := make(chan Result, 1)
 		go func() {
-			a, err := r.Job(s, JobCall{Action: "output", Job: id})
+			a, err := r.Job(context.Background(), s, JobCall{Action: "output", Job: id})
 			if err != nil {
 				t.Error(err)
 				done <- Result{}

@@ -180,6 +180,8 @@ type job struct {
 	finished      bool
 	ended         time.Time
 	background    bool
+	waiting       int                 // job output calls waiting for the end
+	answered      bool                // one of them got the end
 	aside         *contract.Interrupt // the sender whose message ended the foreground wait
 	stopped       bool
 	timedOut      int  // the timeout in seconds, when it stopped the job
@@ -531,6 +533,7 @@ func (s *Server) wait(j *job, onExit func()) {
 		j.end = &contract.ShellJobEnd{Kind: contract.ShellJobStopped}
 	}
 	report := j.background
+	j.answered = j.waiting > 0
 	j.mu.Unlock()
 	close(j.done)
 	if report {
@@ -657,8 +660,8 @@ func (s *Server) report(j *job) {
 		}
 		tail += "[" + timeoutNote(j.timedOut) + "]"
 	}
-	// Clear the job without a second wake if the agent stopped it or the engine already sent the result.
-	silent := j.stopped && j.timedOut == 0 || host != nil && host.notified
+	// Clear the job without a second wake if the agent stopped it, job output returned its end or the engine already sent the result.
+	silent := j.stopped && j.timedOut == 0 || j.answered || host != nil && host.notified
 	req := contract.ShellJobEndedRequest{Job: j.id, Description: j.description, End: j.end, ExitCode: j.exit, Tail: tail, Silent: silent}
 	j.mu.Unlock()
 	for delay := retryStart; s.cfg.Report(req) != nil; delay = min(delay*2, retryMax) {

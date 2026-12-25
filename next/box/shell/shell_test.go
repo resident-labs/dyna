@@ -541,8 +541,8 @@ func TestRestoreHostJobs(t *testing.T) {
 		if jobs, hosts := r.server.Running(); len(jobs) != 1 || jobs[0] != h.Job || len(hosts) != 1 || hosts[0] != h.Job {
 			t.Fatalf("jobs=%v hosts=%v", jobs, hosts)
 		}
-		list, err := r.server.Job(JobCall{Action: "list"})
-		want := Listed{Job: h.Job, Host: h.Host, Status: "running", Command: h.Command, ElapsedSeconds: 14 * 60, TimeoutSeconds: h.Timeout}
+		list, err := r.server.Job(context.Background(), JobCall{Action: "list"})
+		want := Listed{Job: h.Job, Host: h.Host, Status: "running", Command: h.Command, Description: description, ElapsedSeconds: 14 * 60, TimeoutSeconds: h.Timeout}
 		if err != nil || len(list.(Jobs).Jobs) != 1 || list.(Jobs).Jobs[0] != want {
 			t.Fatalf("list: %+v, %v", list, err)
 		}
@@ -567,7 +567,7 @@ func TestRestoreHostJobs(t *testing.T) {
 		if view := r.server.View(false); len(view) != 1 || view[0].Running || view[0].Text != "done\n" || view[0].ExitCode != 3 {
 			t.Fatalf("finished view %+v", view)
 		}
-		out, err := r.server.Job(JobCall{Action: "output", Job: h.Job})
+		out, err := r.server.Job(context.Background(), JobCall{Action: "output", Job: h.Job})
 		if err != nil || out.(Result).Output != "done\n" || out.(Result).Status != "exit 3" {
 			t.Fatalf("output: %+v, %v", out, err)
 		}
@@ -582,7 +582,7 @@ func TestStopRestoredHostJob(t *testing.T) {
 	if got := <-started; got != h.ClientID {
 		t.Fatalf("rejoined %q", got)
 	}
-	out, err := r.server.Job(JobCall{Action: "stop", Job: h.Job})
+	out, err := r.server.Job(context.Background(), JobCall{Action: "stop", Job: h.Job})
 	if err != nil || out.(Result).Status != "stopped" {
 		t.Fatalf("stop: %+v, %v", out, err)
 	}

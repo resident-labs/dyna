@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"sync"
 
 	"github.com/resident-labs/dyna/contract"
@@ -21,9 +22,9 @@ func (r *OutputReader) Reset() {
 	r.generation++
 }
 
-func (r *OutputReader) Job(s *Server, call JobCall) (any, error) {
+func (r *OutputReader) Job(ctx context.Context, s *Server, call JobCall) (any, error) {
 	if call.Action != "output" {
-		return s.Job(call)
+		return s.Job(ctx, call)
 	}
 	r.mu.Lock()
 	checked, generation := r.checked[call.Job], r.generation
@@ -41,7 +42,7 @@ func (r *OutputReader) Job(s *Server, call JobCall) (any, error) {
 			return Result{Job: call.Job, Running: true, Status: "running", Repeated: true}, nil
 		}
 	}
-	answer, err := s.Job(call)
+	answer, err := s.Job(ctx, call)
 	if result, ok := answer.(Result); ok && result.Running {
 		r.mu.Lock()
 		if generation == r.generation {
