@@ -96,10 +96,11 @@ func TestRoomWants(t *testing.T) {
 		}
 		return res.Sections[0].Text
 	}
-	set := func(caller contract.Principal, wants string) *contract.Error {
-		_, problem := r.s.RoomSet(ctx, caller, contract.RoomSetRequest{Room: "tools", Wants: &wants})
+	setRoom := func(caller contract.Principal, room contract.RoomID, wants string) *contract.Error {
+		_, problem := r.s.RoomSet(ctx, caller, contract.RoomSetRequest{Room: room, Wants: &wants})
 		return problem
 	}
+	set := func(caller contract.Principal, wants string) *contract.Error { return setRoom(caller, "tools", wants) }
 	if problem := set(owner, " complaints about\nthe tools "); problem != nil {
 		t.Fatal(problem)
 	}
@@ -109,8 +110,14 @@ func TestRoomWants(t *testing.T) {
 	if got := show(r.worker, contract.ContextContacts); strings.Contains(got, "wants") {
 		t.Fatalf("worker contacts = %q", got)
 	}
-	own := contract.Principal{Kind: contract.PrincipalSession, Session: "tools-root"}
-	if got := show(own, contract.ContextRoom); !strings.Contains(got, "asked to send you: complaints about the tools") {
+	session, err := r.s.store.Session(ctx, r.root.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if problem := setRoom(owner, session.Room, "bug reports"); problem != nil {
+		t.Fatal(problem)
+	}
+	if got := show(r.root, contract.ContextRoom); !strings.Contains(got, "asked to send you: bug reports") {
 		t.Fatalf("own room = %q", got)
 	}
 	if problem := set(owner, strings.Repeat("x", 201)); problem == nil {
