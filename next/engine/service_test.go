@@ -571,7 +571,7 @@ func connectAgent(ctx context.Context, t *testing.T, s *Service, session contrac
 func TestSessionSetProfileAuthority(t *testing.T) {
 	s, room, worker, ctx := setup(t)
 	owner := contract.Principal{Kind: contract.PrincipalOwner}
-	sibling, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "sibling", Profile: "test"})
+	sibling, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "sibling", Profile: "test", Goal: "Do the work"})
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -49,7 +49,7 @@ func newGoalRig(t *testing.T) *goalRig {
 		t.Fatal(e)
 	}
 	r.room = created.Room
-	lead, e := r.s.SessionStart(r.ctx, ownerCaller, contract.SessionStartRequest{Room: r.room, Name: "lead", Profile: "test", Brief: "lead the work"})
+	lead, e := r.s.SessionStart(r.ctx, ownerCaller, contract.SessionStartRequest{Room: r.room, Name: "lead", Profile: "test", Brief: "lead the work", Goal: "Do the work"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -349,7 +349,7 @@ func (r *goalRig) askAs(session contract.SessionID, blocked bool) {
 
 func TestGoalAuthority(t *testing.T) {
 	r := newGoalRig(t)
-	sibling, e := r.s.SessionStart(r.ctx, asSession(r.root), contract.SessionStartRequest{Room: r.room, Name: "sibling", Profile: "test"})
+	sibling, e := r.s.SessionStart(r.ctx, asSession(r.root), contract.SessionStartRequest{Room: r.room, Name: "sibling", Profile: "test", Goal: "Do the work"})
 	if e != nil {
 		t.Fatal(e)
 	}

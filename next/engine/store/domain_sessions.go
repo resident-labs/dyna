@@ -18,7 +18,7 @@ func (s *Store) SessionReplay(ctx context.Context, caller contract.Principal, cl
 
 func sessionReplay(ctx context.Context, q sqlQuery, caller contract.Principal, clientID string) (contract.SessionStartResponse, error) {
 	var response contract.SessionStartResponse
-	err := q.QueryRowContext(ctx, "SELECT s.id,b.id FROM client_replays r JOIN sessions s ON s.id=r.ref JOIN boxes b ON b.session=s.id WHERE r.method=? AND r.caller_kind=? AND r.caller_id=? AND r.client_id=?", contract.MethodSessionStart, caller.Kind, caller.Session, clientID).Scan(&response.Session, &response.Box)
+	err := q.QueryRowContext(ctx, "SELECT s.id,s.name,b.id FROM client_replays r JOIN sessions s ON s.id=r.ref JOIN boxes b ON b.session=s.id WHERE r.method=? AND r.caller_kind=? AND r.caller_id=? AND r.client_id=?", contract.MethodSessionStart, caller.Kind, caller.Session, clientID).Scan(&response.Session, &response.Name, &response.Box)
 	return response, err
 }
 
@@ -36,7 +36,7 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 				return err
 			}
 			var previous contract.SessionStartResponse
-			err := tx.QueryRowContext(ctx, "SELECT c.lead,b.id FROM task_cycles c JOIN boxes b ON b.session=c.lead WHERE c.room=? AND c.client_id=?", session.Room, clientID).Scan(&previous.Session, &previous.Box)
+			err := tx.QueryRowContext(ctx, "SELECT c.lead,s.name,b.id FROM task_cycles c JOIN sessions s ON s.id=c.lead JOIN boxes b ON b.session=c.lead WHERE c.room=? AND c.client_id=?", session.Room, clientID).Scan(&previous.Session, &previous.Name, &previous.Box)
 			if err == nil {
 				response = previous
 				return nil
@@ -131,20 +131,25 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 		if parent != "" {
 			parentID = &parent
 		}
-		var taken contract.SessionID
-		switch err := tx.QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND name=? AND closed_at IS NULL", session.Room, session.Name).Scan(&taken); {
-		case err == nil:
-			return fmt.Errorf("%w: session %s (%s) is already open in this room; send it the work, close it first, or start this one under another name", ErrNameTaken, session.Name, taken)
-		case !errors.Is(err, sql.ErrNoRows):
+		started, _ := event.Body.(contract.SessionStarted)
+		if session.Name == "" {
+			var err error
+			if session.Name, err = freeName(ctx, tx, session.Room); err != nil {
+				return err
+			}
+			started.Name = session.Name
+			event.Body = started
+		} else if err := checkNameFree(ctx, tx, session.Room, session.Name); err != nil {
 			return err
 		}
+		response.Name = session.Name
 		_, err := tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,repo,profile,state,goal,created_at,compose) VALUES(?,?,?,?,?,?,?,?,?,?)", session.ID, session.Room, session.Name, parentID, session.Repo, session.Profile, "open", goal, event.Time.UnixMilli(), session.Compose)
 		if err != nil {
 			return err
 		}
-		started, _ := event.Body.(contract.SessionStarted)
 		var number int64
-		if goal != "" && parent != "" && session.TaskEvery == 0 {
+		// Without doneWhen the job line is only a label. A goal blocks the seven-day close and starts stall reports.
+		if started.DoneWhen != "" && parent != "" && session.TaskEvery == 0 {
 			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(number),0)+1 FROM goals WHERE room=?", session.Room).Scan(&number); err != nil {
 				return err
 			}
@@ -430,9 +435,11 @@ func (s *Store) RoomByName(ctx context.Context, name contract.RoomName) (contrac
 	return id, err
 }
 
+// SessionByName finds the open session a name reaches, in any letter case: the one that has the name now, else the one that
+// had it before a rename.
 func (s *Store) SessionByName(ctx context.Context, room contract.RoomID, name string) (Session, error) {
 	var session Session
-	err := s.Read().QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.room=? AND s.name=? AND s.closed_at IS NULL", room, name).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box)
+	err := s.Read().QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.room=?1 AND s.closed_at IS NULL AND ?2 COLLATE NOCASE IN (s.name,s.old_name) ORDER BY s.name=?2 DESC,s.name=?2 COLLATE NOCASE DESC,s.created_at DESC LIMIT 1", room, name).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box)
 	return session, err
 }
 

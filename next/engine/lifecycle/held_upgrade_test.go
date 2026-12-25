@@ -30,7 +30,7 @@ func TestUpgradeRetainsHeldRemovalsAndFinishesClose(t *testing.T) {
  ALTER TABLE agy_limits DROP COLUMN denied_at;
  ALTER TABLE conversation_receipts DROP COLUMN confirmed_turn;
  ALTER TABLE deliveries DROP COLUMN runtime_retry;
- ALTER TABLE rooms DROP COLUMN wants;
+ ALTER TABLE rooms DROP COLUMN wants; ALTER TABLE sessions DROP COLUMN old_name;
  UPDATE meta SET value='159' WHERE key='schema_version';
  UPDATE hosts SET state='unreachable',ssh='remote@h';
  UPDATE boxes SET slice='held-slice';

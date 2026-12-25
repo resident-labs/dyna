@@ -97,6 +97,17 @@ type SessionSizeChanged struct {
 func (SessionSizeChanged) EventType() EventType { return "session.size_changed" }
 func (SessionSizeChanged) isEventBody()         {}
 
+// SessionRenamed records a session's new name, its new job line or both. Name and Goal are what it has now.
+type SessionRenamed struct {
+	Session  SessionID `json:"session"`
+	Name     string    `json:"name"`
+	Previous string    `json:"previous,omitempty"` // its earlier name, when that changed
+	Goal     string    `json:"goal,omitempty"`
+}
+
+func (SessionRenamed) EventType() EventType { return "session.renamed" }
+func (SessionRenamed) isEventBody()         {}
+
 // SessionAccountChanged records a session moving to another account of its provider: the model proxy served its request from
 // another account than its last one, or an Antigravity switch moved every agy session. The labels are the accounts' when it moved;
 // Previous is empty when that account was removed meanwhile.

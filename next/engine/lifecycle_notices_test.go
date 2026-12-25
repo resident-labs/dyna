@@ -76,7 +76,7 @@ func TestGoalHandedToRootIsListedAndEnded(t *testing.T) {
 func TestSessionListPagesForASession(t *testing.T) {
 	r := newGoalRig(t)
 	for i := range 30 {
-		if _, e := r.s.SessionStart(r.ctx, ownerCaller, contract.SessionStartRequest{Room: r.room, Name: fmt.Sprintf("w%02d", i), Profile: "test"}); e != nil {
+		if _, e := r.s.SessionStart(r.ctx, ownerCaller, contract.SessionStartRequest{Room: r.room, Name: fmt.Sprintf("w%02d", i), Profile: "test", Goal: "Do the work"}); e != nil {
 			t.Fatal(e)
 		}
 	}

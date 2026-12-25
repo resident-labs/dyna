@@ -14,6 +14,13 @@ test("a draft mentions open sessions by v1's rule, once each, and leaves other @
   assert.deepEqual(parseMentions("@root", names), { text: "@root", mentions: ["root"] });
 });
 
+test("a name counts in any letter case, and a renamed session's old name still reaches it", () => {
+  const names = [{ name: "root" }, { name: "Maeve", parent: "s1" }];
+  assert.deepEqual(parseMentions("@maeve, and @Maeve. Also @fix-ci-2", names, ["fix-ci-2"]).mentions, ["Maeve", "fix-ci-2"]);
+  const open = new Map([["s2", { name: "Maeve", parent: "s1" }]]);
+  assert.deepEqual(Object.fromEntries(mentionTargets([], open, [["s2", "fix-ci-2"]])), { "fix-ci-2": "s2", Maeve: "s2" });
+});
+
 test("a shown name opens its open session, or a closed one the room still knows, and groups open nothing", () => {
   const names: [string, string][] = [["s1", "lead"], ["s2", "lead"], ["s3", "gone"], ["s4", "root"], ["s5", "parent"], ["s6", "root"]];
   const open = new Map([["s2", { name: "lead", parent: "s4" }], ["s4", { name: "root" }], ["s5", { name: "parent", parent: "s4" }], ["s6", { name: "root", parent: "s4" }]]);

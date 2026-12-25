@@ -496,7 +496,7 @@ func (s *postStubService) Post(_ context.Context, _ contract.Principal, _ contra
 
 func TestBoxCanStartChild(t *testing.T) {
 	f := &fakeService{}
-	w := request(New(f, nil).handler(boxCaller()), "/v1/session.start", `{"room":"room-a","name":"child","profile":"test"}`)
+	w := request(New(f, nil).handler(boxCaller()), "/v1/session.start", `{"room":"room-a","goal":"Fix it","profile":"test"}`)
 	if w.Code != http.StatusOK || f.caller.Session != "session-a" {
 		t.Fatalf("status=%d caller=%+v", w.Code, f.caller)
 	}

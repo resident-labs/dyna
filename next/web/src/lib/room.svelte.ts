@@ -109,6 +109,8 @@ export class RoomStore {
   private readonly graphs = new Map<string, { name: () => string | undefined; node: (node?: Workflow2Node) => void; item: (item: Workflow2Item) => void }>();
   // Names outlive closed sessions, so old posts still show who wrote them.
   readonly names = new SvelteMap<string, string>();
+  // The name each renamed session had before, which mentions still reach.
+  readonly oldNames = new SvelteMap<string, string>();
   private readonly windows = new Set<EventWindow>();
   // The newest event applied; session.list gives the first value and the stream resumes after it.
   private head = 0;
@@ -264,6 +266,7 @@ export class RoomStore {
         profile: session.profile, goal: session.goal || undefined, startedAt: session.startedAt, lastTurnAt: session.lastTurnAt,
       });
       this.names.set(session.id, session.name);
+      if (session.oldName) this.oldNames.set(session.id, session.oldName);
       this.noteRead({ kind: "dm", session: session.id }, session.lastRead);
       this.boxes.set(session.id, session.boxState);
       if (session.start) this.starts.set(session.id, session.start);
@@ -410,7 +413,20 @@ export class RoomStore {
         this.steps.delete(event.body.session);
         void this.readGoals(); // Its goals moved to its parent.
         break;
-      case "goal.set": case "goal.item_changed": case "goal.ended":
+      case "session.renamed": {
+        const { session, name, previous, goal } = event.body, renamed = this.sessions.get(session);
+        if (renamed) this.sessions.set(session, { ...renamed, name, goal: goal || renamed.goal });
+        this.names.set(session, name);
+        if (previous) this.oldNames.set(session, previous);
+        break;
+      }
+      case "goal.set": {
+        const held = event.body.session && this.sessions.get(event.body.session);
+        if (held) this.sessions.set(held.session, { ...held, goal: event.body.text });
+        void this.readGoals();
+        break;
+      }
+      case "goal.item_changed": case "goal.ended":
         void this.readGoals();
         break;
       case "session.profile_changed": {

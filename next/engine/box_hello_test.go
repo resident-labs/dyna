@@ -60,7 +60,7 @@ func TestBoxHelloRendersTheFourPrompts(t *testing.T) {
 			if branch {
 				s.SetRepositories(&fakeRepos{})
 			}
-			if _, problem := s.SessionStart(ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.SessionStartRequest{Room: room, Name: "child", Profile: "test", Parent: sid}); problem != nil {
+			if _, problem := s.SessionStart(ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.SessionStartRequest{Room: room, Name: "child", Profile: "test", Parent: sid, Goal: "Do the work"}); problem != nil {
 				t.Fatal(problem)
 			}
 			hello, problem := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{})

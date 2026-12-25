@@ -10,11 +10,11 @@ import (
 func TestRestartTreeAccess(t *testing.T) {
 	s, room, worker, ctx := setup(t)
 	owner := contract.Principal{Kind: contract.PrincipalOwner}
-	child, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "child", Profile: "test", Parent: worker})
+	child, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "child", Profile: "test", Parent: worker, Goal: "Do the work"})
 	if e != nil {
 		t.Fatal(e)
 	}
-	peer, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "peer", Profile: "test"})
+	peer, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "peer", Profile: "test", Goal: "Do the work"})
 	if e != nil {
 		t.Fatal(e)
 	}

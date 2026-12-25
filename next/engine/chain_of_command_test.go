@@ -80,7 +80,7 @@ func TestMentionOutsideChainIsRefused(t *testing.T) {
 // A session reaches its parent and any session under its parent, by role, name or ID. Root reaches any session under it.
 func TestParentAndSessionsUnderItAreReached(t *testing.T) {
 	s, room, root, worker, kid, peer, other, cousin, ctx := chainTree(t)
-	grandkid, problem := s.SessionStart(ctx, asSession(peer), contract.SessionStartRequest{Room: room, Name: "grandkid", Profile: "test"})
+	grandkid, problem := s.SessionStart(ctx, asSession(peer), contract.SessionStartRequest{Room: room, Name: "grandkid", Profile: "test", Goal: "Do the work"})
 	if problem != nil {
 		t.Fatal(problem)
 	}

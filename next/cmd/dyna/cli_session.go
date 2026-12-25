@@ -11,18 +11,17 @@ import (
 
 // sessionStartFlags is shared by session start and the dedicated lead of task start.
 type sessionStartFlags struct {
-	name, repo, profile, goal, doneWhen, brief string
-	size, host, compose                        string
-	sameHost                                   bool
-	gpu                                        int
+	repo, profile, goal, doneWhen, brief string
+	size, host, compose                  string
+	sameHost                             bool
+	gpu                                  int
 }
 
 func (f *sessionStartFlags) bind(start *cobra.Command) {
-	start.Flags().StringVar(&f.name, "name", "", "Session name")
 	start.Flags().StringVar(&f.profile, "profile", "", "Profile")
 	start.Flags().StringVar(&f.repo, "repo", "", "Session repository")
-	start.Flags().StringVar(&f.goal, "goal", "", "Goal")
-	start.Flags().StringVar(&f.doneWhen, "done-when", "", "When the goal is done")
+	start.Flags().StringVar(&f.goal, "goal", "", "One line that says what the job is")
+	start.Flags().StringVar(&f.doneWhen, "done-when", "", "When the job is done; the session then holds it as a goal until goal done")
 	start.Flags().StringVar(&f.brief, "brief", "", "Brief")
 	start.Flags().StringVar(&f.size, "size", "", "Box size for a lead: agent, small, medium or large")
 	start.Flags().BoolVar(&f.sameHost, "same-host", false, "Place the box on its parent’s host")
@@ -60,7 +59,7 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		}
 		r, err := getClient().SessionStart(cmd.Context(), contract.SessionStartRequest{
 			ClientID: clientID, Room: contract.RoomID(roomID), Parent: contract.SessionID(parent),
-			Name: f.name, Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
+			Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
 			Goal: f.goal, DoneWhen: f.doneWhen, Brief: brief, Size: contract.BoxSizeName(f.size),
 			SameHost: f.sameHost, Host: contract.HostName(f.host), GPU: contract.GPUGiB(f.gpu), Compose: f.compose,
 		})
@@ -70,6 +69,10 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		if startJSON {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
 		}
+		// The ID stays alone on stdout, for scripts.
+		if _, err = fmt.Fprintf(cmd.ErrOrStderr(), "Started %s\n", r.Name); err != nil {
+			return err
+		}
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), r.Session)
 		return err
 	}}
@@ -77,8 +80,9 @@ func sessionCommand(getClient func() client) *cobra.Command {
 	start.Flags().StringVar(&parent, "parent", "", "Parent session ID")
 	start.Flags().StringVar(&clientID, "client-id", "", "Retry key: the same key returns the first session")
 	start.Flags().StringVar(&briefFile, "brief-file", "", "Read the brief from a file, or '-' for stdin")
-	start.Flags().BoolVar(&startJSON, "json", false, "Print full JSON response ({session, box}) instead of the session ID alone")
+	start.Flags().BoolVar(&startJSON, "json", false, "Print full JSON response ({session, name, box}) instead of the session ID alone")
 	f.bind(start)
+	_ = start.MarkFlagRequired("goal")
 	closeCmd := &cobra.Command{Use: "close SESSION", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		closed, err := getClient().SessionClose(cmd.Context(), contract.SessionCloseRequest{Session: contract.SessionID(args[0])})
 		if err == nil && len(closed.Handed) > 0 {
@@ -146,6 +150,17 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		_, err := getClient().SessionSetSize(cmd.Context(), contract.SessionSetSizeRequest{Session: contract.SessionID(args[0]), Size: contract.BoxSizeName(args[1])})
 		return err
 	}}
+	var newName, newGoal string
+	rename := &cobra.Command{Use: "rename SESSION", Short: "Give a session another name or job line; without flags Dyna picks a name", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		r, err := getClient().SessionRename(cmd.Context(), contract.SessionRenameRequest{Session: contract.SessionID(args[0]), Name: newName, Goal: newGoal})
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), r.Name)
+		return err
+	}}
+	rename.Flags().StringVar(&newName, "name", "", "New name; mentions of the old one still reach the session")
+	rename.Flags().StringVar(&newGoal, "goal", "", "One line that says what its job is now")
 	setBranch := &cobra.Command{Use: "set-branch SESSION BRANCH", Short: "Make BRANCH the session's branch on its repository (owner socket only; renames nothing on GitHub)", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		_, err := getClient().SessionSetBranch(cmd.Context(), contract.SessionSetBranchRequest{Session: contract.SessionID(args[0]), Branch: args[1]})
 		return err
@@ -210,6 +225,6 @@ func sessionCommand(getClient func() client) *cobra.Command {
 	}}
 	composeList.Flags().StringVar(&composeRoom, "room", "", "Room ID")
 	composeList.Flags().StringVar(&composeRepo, "repo", "", "Repository a child would use")
-	session.AddCommand(start, closeCmd, restart, replace, refresh, setProfile, setSize, setBranch, clearCmd, composeList)
+	session.AddCommand(start, closeCmd, restart, replace, refresh, setProfile, rename, setSize, setBranch, clearCmd, composeList)
 	return session
 }

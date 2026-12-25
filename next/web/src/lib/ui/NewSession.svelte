@@ -2,7 +2,6 @@
   import { onMount, untrack } from "svelte";
   import { call } from "../client.ts";
   import type { RoomRepo, SessionStarted } from "../contract.gen.ts";
-  import { nameProblem } from "../name-problem.ts";
   import ProfileSelector from "./ProfileSelector.svelte";
 
   let { room, roomName, sessions, onclose, onstarted }: {
@@ -11,13 +10,12 @@
   } = $props();
 
   const clientId = crypto.randomUUID();
-  let name = $state(""), parent = $state(untrack(() => sessions.find(item => !item.parent)?.session ?? ""));
+  let parent = $state(untrack(() => sessions.find(item => !item.parent)?.session ?? ""));
   let repo = $state(""), profile = $state(""), brief = $state(""), goal = $state("");
-  let showGoal = $state(false), busy = $state(false), attempted = $state(false);
+  let busy = $state(false), attempted = $state(false);
   let repos: RoomRepo[] = $state([]);
   let loaded = $state(false), failure = $state("");
-  let trimmedName = $derived(name.trim());
-  let problem = $derived(nameProblem(trimmedName, sessions.map(item => item.name)));
+  let job = $derived(goal.trim());
 
   onMount(() => {
     void call("room.repos", { room }).then(repoResult => {
@@ -30,13 +28,13 @@
   async function start() {
     if (busy) return;
     attempted = true;
-    if (problem || !profile || !loaded) return;
+    if (!job || !profile || !loaded) return;
     busy = true;
     failure = "";
     await call("session.start", {
-      clientId, room, name: trimmedName, parent: parent || undefined,
+      clientId, room, parent: parent || undefined,
       repo: repos.length >= 2 ? repo : undefined, profile,
-      brief: brief.trim() || undefined, goal: goal.trim() || undefined,
+      brief: brief.trim() || undefined, goal: job,
     }).then(result => onstarted(result.session, brief.trim()), (error: unknown) => {
       failure = error instanceof Error ? error.message : "The session could not start. Try again.";
       busy = false;
@@ -50,9 +48,8 @@
 }}>
   <header><button class="back" type="button" onclick={onclose} disabled={busy}>‹ <span>{roomName}</span></button><h1>New session</h1></header>
   <div class:three={repos.length >= 2} class="fields">
-    <label>Name
-      <input bind:value={name} oninput={() => attempted = true} onblur={() => attempted = true} autocomplete="off" aria-invalid={attempted && !!problem} aria-describedby={attempted && problem ? "name-problem" : undefined} />
-      {#if attempted && problem}<small id="name-problem" class="error">{problem}</small>{/if}
+    <label>Job
+      <input bind:value={goal} maxlength="300" autocomplete="off" placeholder="One line, such as: Fix the web build" aria-invalid={attempted && !job} />
     </label>
     <label>Under
       <select bind:value={parent}>
@@ -68,18 +65,13 @@
   <ProfileSelector bind:value={profile} />
   <label>Brief
     <textarea bind:value={brief} rows="6"></textarea>
-    <small>Its first message. Markdown works, as in the composer.</small>
+    <small>Its first message, with everything the job line leaves out. Markdown works, as in the composer.</small>
   </label>
-  {#if showGoal}
-    <label>Goal <span class="muted">optional</span><input bind:value={goal} /></label>
-  {:else}
-    <button type="button" class="add" onclick={() => showGoal = true}>+ &nbsp;Add a goal</button>
-  {/if}
   {#if failure}<p class="error" role="alert">{failure}</p>{/if}
   {#if attempted && !profile && loaded}<p class="error" role="alert">Choose a profile.</p>{/if}
   <div class="actions">
-    <button class="primary" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={busy || !loaded || !!problem || !profile}>{busy ? "Starting…" : "Start session"}</button>
-    {#if !trimmedName}<span class="muted">Name it to start.</span>{:else if problem}<span class="muted">Fix the name to start.</span>{:else if !profile}<span class="muted">Pick a profile to start.</span>{/if}
+    <button class="primary" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={busy || !loaded || !job || !profile}>{busy ? "Starting…" : "Start session"}</button>
+    {#if !job}<span class="muted">Say what the job is to start.</span>{:else if !profile}<span class="muted">Pick a profile to start.</span>{/if}
     <button type="button" onclick={onclose} disabled={busy}>Cancel</button>
   </div>
 </form>
@@ -105,7 +97,6 @@
   small, .muted { color: var(--muted); font-size: 13px; font-weight: 400; }
   p { margin: 0; }
   .error { color: var(--danger); font-size: 13px; }
-  .add { justify-self: start; padding: 0; color: var(--focus); }
   .actions { display: flex; align-items: center; gap: 16px; }
   .actions button { padding: 9px 14px; border-radius: 6px; }
   .actions button:not(.primary):hover { background: var(--hover); }

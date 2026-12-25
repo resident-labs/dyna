@@ -1,6 +1,6 @@
 <script lang="ts">
   import VoiceWidget from "./lib/voice/VoiceWidget.svelte";
-  import { sessionName, type CommandContext } from "./lib/composer-commands.ts";
+  import { jobLine, type CommandContext } from "./lib/composer-commands.ts";
   import { roomIsLive } from "./lib/source.ts";
   import { railRooms } from "./lib/rooms.ts";
   import { paneCounts, roomRoute, settingsRoute } from "./lib/routes.ts";
@@ -271,7 +271,7 @@
     history.pushState(graphRoom(new URL(href, location.href).pathname) ? { graphBack: true } : null, "", href);
     follow();
   }
-  let mentioned = $derived(store ? mentionTargets(store.names, store.sessions) : new Map<string, string>());
+  let mentioned = $derived(store ? mentionTargets(store.names, store.sessions, store.oldNames) : new Map<string, string>());
   let fileRequest = $state.raw<FileRequest>();
   let folderTarget = $state<{ path: string; conversation: string; request: number }>();
   setPathLinks((path, source) => { fileRequest = { path, source }; });
@@ -414,8 +414,7 @@
       dm: !!dm,
       start: async (profile, brief) => {
         submitted = capture();
-        const result = await call("session.start", { clientId: crypto.randomUUID(), room: targetRoom, profile, brief,
-          name: sessionName(brief, [...current.sessions.values()].map(item => item.name)) });
+        const result = await call("session.start", { clientId: crypto.randomUUID(), room: targetRoom, profile, brief, goal: jobLine(brief) });
         startingBriefs[result.session] = brief;
         openLocation(targetRoom, result.session);
       },
@@ -454,7 +453,7 @@
     const { room: targetRoom, store: targetStore, thread: targetThread, view: targetView } = destination;
     // The engine refuses mentions on a DM post; in the feed, @names of open sessions become mentions.
     // Mentions come from the owner's own words only, so an @name inside a forwarded post wakes nobody.
-    const post = dm ? { text, mentions: [] } : parseMentions(text, targetStore.sessions.values());
+    const post = dm ? { text, mentions: [] } : parseMentions(text, targetStore.sessions.values(), [...targetStore.oldNames].filter(([id]) => targetStore.sessions.has(id)).map(([, name]) => name));
     // A forward carries the post's files; the engine keeps each file once, by hash, for every conversation.
     const request: PostRequest = { room: targetRoom, data: quote?.data, text: quote ? quoted(quote, post.text) : post.text, mentions: post.mentions.length ? post.mentions : undefined,
       home: dm ? { kind: "dm", session: dm } : undefined, attachments: attachments.length ? attachments : undefined };
@@ -633,12 +632,10 @@
       default: return reason ? waits[reason] : starting(id) ? store?.startLine(id) ?? "Starting" : store?.boxes.get(id) === "stopped" ? "Asleep" : "";
     }
   };
-  // A row's line: what needs the owner, else what the session works on.
-  const rowLine = (id: string) => status(id) || goalLine(id);
-  // What the session works on, for its row in the list: the first open item of its first goal, or that goal.
-  const goalLine = (id: string) => {
-    const goal = store?.goals.get(id)?.at(-1);
-    return goal?.items?.find(item => item.state === "open")?.text ?? goal?.text ?? "";
+  // A row's line: what needs the owner or stops the session, else its job. The dot says that it works.
+  const rowLine = (id: string) => {
+    const job = store?.sessions.get(id)?.goal, state = store?.status(id);
+    return !job || state === "waiting" || state === "failed" || store?.pendingReasons.get(id) ? status(id) : job;
   };
   // A DM's header says the status word in every state, as the live line can be scrolled out of view; the live line and
   // About say what the session does. A failed session has no live line, so the header gives its reason.

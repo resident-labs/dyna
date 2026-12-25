@@ -521,7 +521,7 @@ func TestRoomDeleteResumesAfterACrashAtEachStep(t *testing.T) {
 			}
 			r.hosts.crash = nil
 			r.restart(t)
-			if _, e := r.s.SessionStart(ctx, deleteOwner, contract.SessionStartRequest{Room: room, Name: "late", Profile: "test", Parent: root}); e == nil {
+			if _, e := r.s.SessionStart(ctx, deleteOwner, contract.SessionStartRequest{Room: room, Name: "late", Profile: "test", Parent: root, Goal: "Do the work"}); e == nil {
 				t.Fatal("a restarted engine took a session in a deleting room")
 			}
 			r.settle(t, ctx, room)

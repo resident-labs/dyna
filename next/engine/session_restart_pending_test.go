@@ -21,7 +21,7 @@ func TestSessionRestartPending(t *testing.T) {
 			if err := s.store.AddHost(ctx, box.Host{Name: "other", State: box.HostReady, CPUs: 32, MemBytes: 64 * box.GiB, DiskBytes: 100 * box.GiB}); err != nil {
 				t.Fatal(err)
 			}
-			start := contract.SessionStartRequest{Room: room, Parent: parent, Name: "pending", Profile: "test"}
+			start := contract.SessionStartRequest{Room: room, Parent: parent, Name: "pending", Profile: "test", Goal: "Do the work"}
 			if mode != "unpinned" {
 				start.Host = "host"
 			}

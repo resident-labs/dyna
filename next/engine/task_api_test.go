@@ -52,7 +52,7 @@ func TestTaskAssignmentSurvivesRestart(t *testing.T) {
 	if _, e := s.GoalJournal(ctx, lead, contract.GoalJournalRequest{Text: "adapter ready"}); e != nil {
 		t.Fatal(e)
 	}
-	child, e := s.SessionStart(ctx, lead, contract.SessionStartRequest{Room: room, Name: "helper", Profile: "test", Brief: "Check compatibility."})
+	child, e := s.SessionStart(ctx, lead, contract.SessionStartRequest{Room: room, Name: "helper", Profile: "test", Brief: "Check compatibility.", Goal: "Do the work"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -124,7 +124,7 @@ func TestTaskAssignmentSurvivesRestart(t *testing.T) {
 	if err := st.CheckTaskAdmission(ctx, worker); err != nil {
 		t.Fatalf("ordinary worker lost authority: %v", err)
 	}
-	if _, e := s.SessionStart(ctx, lead, contract.SessionStartRequest{Room: room, Name: "late", Profile: "test"}); e == nil {
+	if _, e := s.SessionStart(ctx, lead, contract.SessionStartRequest{Room: room, Name: "late", Profile: "test", Goal: "Do the work"}); e == nil {
 		t.Fatal("expired lead created a new child")
 	}
 	if _, e := s.GoalDone(ctx, lead, contract.GoalDoneRequest{Goal: task.Goal, Summary: "belated success"}); e == nil {

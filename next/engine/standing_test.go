@@ -80,7 +80,7 @@ func TestStandingEnrollmentAndSuspension(t *testing.T) {
 	if cycle.Cycle != 1 || cycle.Next != nil || cycle.State != contract.TaskRunning || !cycle.Started.Equal(late) || cycle.Deadline.Sub(late) != 30*time.Minute || rows(t, st, `SELECT count(*) FROM deliveries WHERE to_id=? AND wake`, lead) != 1 {
 		t.Fatalf("overlap or catch-up: %+v", cycle)
 	}
-	if _, p := s.SessionStart(ctx, boxCaller(lead), contract.SessionStartRequest{Room: room, Name: "child", Profile: "test"}); p == nil {
+	if _, p := s.SessionStart(ctx, boxCaller(lead), contract.SessionStartRequest{Room: room, Name: "child", Profile: "test", Goal: "Do the work"}); p == nil {
 		t.Fatal("standing lead gained child")
 	}
 	tick(cycle.Deadline)

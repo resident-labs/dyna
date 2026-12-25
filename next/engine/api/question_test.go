@@ -49,7 +49,7 @@ func TestQuestionThroughTheAPI(t *testing.T) {
 	if err := st.Read().QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND parent IS NULL", created.Room).Scan(&root); err != nil {
 		t.Fatal(err)
 	}
-	worker, problem := core.SessionStart(ctx, owner, contract.SessionStartRequest{Room: created.Room, Name: "worker", Profile: "test"})
+	worker, problem := core.SessionStart(ctx, owner, contract.SessionStartRequest{Room: created.Room, Name: "worker", Profile: "test", Goal: "Do the work"})
 	if problem != nil {
 		t.Fatal(problem)
 	}

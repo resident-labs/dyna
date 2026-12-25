@@ -17,7 +17,7 @@ func receiveTree(t *testing.T) (*Service, contract.RoomID, contract.SessionID, c
 	if err := s.store.Read().QueryRowContext(ctx, "SELECT parent FROM sessions WHERE id=?", worker).Scan(&root); err != nil {
 		t.Fatal(err)
 	}
-	kid, problem := s.SessionStart(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: worker}, contract.SessionStartRequest{Room: room, Name: "kid", Profile: "test"})
+	kid, problem := s.SessionStart(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: worker}, contract.SessionStartRequest{Room: room, Name: "kid", Profile: "test", Goal: "Do the work"})
 	if problem != nil {
 		t.Fatal(problem)
 	}

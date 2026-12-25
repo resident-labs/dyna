@@ -52,11 +52,11 @@ func TestTaskToolStartsOnlyAFreshLeadInItsRoom(t *testing.T) {
 			t.Errorf("%s: want foreign room refused, got %v", m, err)
 		}
 	}
-	body := `{"clientId":"retry","name":"lead","profile":"p","repo":"o/r","goal":"ship","doneWhen":"merged","brief":"details","size":"medium","sameHost":true,"gpu":2,"compose":"ci","duration":"1h"}`
+	body := `{"clientId":"retry","profile":"p","repo":"o/r","goal":"ship","doneWhen":"merged","brief":"details","size":"medium","sameHost":true,"gpu":2,"compose":"ci","duration":"1h"}`
 	if _, err := forward(t.Context(), contract.MethodTaskStart, []byte(body)); err != nil {
 		t.Fatal(err)
 	}
-	want := contract.SessionStartRequest{ClientID: "retry", Room: "room-a", Name: "lead", Profile: "p", Repo: "o/r", Goal: "ship", DoneWhen: "merged", Brief: "details", Size: "medium", SameHost: true, GPU: 2, Compose: "ci"}
+	want := contract.SessionStartRequest{ClientID: "retry", Room: "room-a", Profile: "p", Repo: "o/r", Goal: "ship", DoneWhen: "merged", Brief: "details", Size: "medium", SameHost: true, GPU: 2, Compose: "ci"}
 	if s.caller != boxCaller().Principal || s.start.SessionStart() != want || s.start.Duration != "1h" {
 		t.Fatalf("got %+v as %+v", s.start, s.caller)
 	}
@@ -68,7 +68,7 @@ func TestTaskToolStartsOnlyAFreshLeadInItsRoom(t *testing.T) {
 func TestStandingTaskToolCarriesCadenceAndExactCycle(t *testing.T) {
 	s := &taskService{fakeService: &fakeService{}}
 	forward := New(s, nil).sessionForward(toolConversation)
-	body := `{"clientId":"retry","name":"lead","profile":"p","goal":"check","doneWhen":"reported","ongoing":true,"every":"15m","duration":"2m"}`
+	body := `{"clientId":"retry","profile":"p","goal":"check","doneWhen":"reported","ongoing":true,"every":"15m","duration":"2m"}`
 	if _, e := forward(t.Context(), contract.MethodTaskStart, []byte(body)); e != nil || !s.start.Ongoing || s.start.Every != "15m" || s.start.Duration != "2m" {
 		t.Fatalf("start: %+v, %v", s.start, e)
 	}

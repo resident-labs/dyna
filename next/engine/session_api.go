@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
@@ -31,18 +32,59 @@ func (s *Service) startChild(ctx context.Context, caller contract.Principal, req
 	if e := checkGoalText("doneWhen", req.DoneWhen, contract.GoalTextLimit, "brief or a file"); e != nil {
 		return contract.SessionStartResponse{}, e
 	}
-	if !mentionName.MatchString(req.Name) {
-		return contract.SessionStartResponse{}, invalid("session name must be 1–64 letters, digits, dots, underscores or hyphens and start with a letter or digit")
+	if strings.TrimSpace(req.Goal) == "" {
+		return contract.SessionStartResponse{}, invalid("goal is required: one line that says what the job is")
 	}
-	if sessionID.MatchString(req.Name) {
-		return contract.SessionStartResponse{}, invalid("session name cannot be a session ID")
-	}
-	switch req.Name {
-	case "root", "parent", "children", "siblings", "everyone":
-		// room.ParseAddress reads these names as roles, so no one could mention the session by its name.
-		return contract.SessionStartResponse{}, invalid("session name " + req.Name + " is reserved for a mention role")
+	if req.Name != "" {
+		if e := checkSessionName(req.Name); e != nil {
+			return contract.SessionStartResponse{}, e
+		}
 	}
 	return s.startSession(ctx, caller, req, "", taskDuration, taskEvery)
+}
+
+func checkSessionName(name string) *contract.Error {
+	if !mentionName.MatchString(name) {
+		return invalid("session name must be 1–64 letters, digits, dots, underscores or hyphens and start with a letter or digit")
+	}
+	if sessionID.MatchString(name) {
+		return invalid("session name cannot be a session ID")
+	}
+	switch name {
+	case "root", "parent", "children", "siblings", "everyone":
+		// room.ParseAddress reads these names as roles, so no one could mention the session by its name.
+		return invalid("session name " + name + " is reserved for a mention role")
+	}
+	return nil
+}
+
+// SessionRename gives a session another name, another job line or both. Its box, branch and conversation stay.
+func (s *Service) SessionRename(ctx context.Context, caller contract.Principal, req contract.SessionRenameRequest) (contract.SessionRenameResponse, *contract.Error) {
+	var response contract.SessionRenameResponse
+	target, problem := s.managedSession(ctx, caller, req.Session)
+	if problem != nil {
+		return response, problem
+	}
+	if req.Name != "" {
+		if e := checkSessionName(req.Name); e != nil {
+			return response, e
+		}
+	}
+	if e := checkGoalText("goal", req.Goal, contract.GoalTextLimit, "a post"); e != nil {
+		return response, e
+	}
+	event, err := s.event(target.Room, caller, contract.SessionRenamed{Session: target.ID, Name: req.Name, Goal: req.Goal})
+	if err != nil {
+		return response, failure(err)
+	}
+	response.Name, err = s.store.RenameSession(ctx, event)
+	if errors.Is(err, store.ErrTreeForbidden) {
+		return response, &contract.Error{Code: contract.ErrForbidden, Message: fmt.Sprintf("session %s is not under you; you manage only sessions below you, so ask your parent", target.Name)}
+	}
+	if err != nil {
+		return response, failure(err)
+	}
+	return response, nil
 }
 
 func (s *Service) startSession(ctx context.Context, caller contract.Principal, req contract.SessionStartRequest, roomName string, taskDuration, taskEvery time.Duration) (contract.SessionStartResponse, *contract.Error) {
@@ -69,8 +111,8 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 			return contract.SessionStartResponse{}, problem
 		}
 	}
-	if req.Name == "" || req.Profile == "" {
-		return contract.SessionStartResponse{}, invalid("name and profile are required")
+	if req.Profile == "" {
+		return contract.SessionStartResponse{}, invalid("profile is required")
 	}
 	if _, ok := box.Size(req.Size); req.Size != "" && !ok {
 		return contract.SessionStartResponse{}, invalid("unknown size")

@@ -5,6 +5,8 @@ description: Use when briefing or reviewing child sessions, opening PRs, or trou
 
 # Brief a child
 
+`dyna session start --goal "Fix the web build" --profile PROFILE --brief-file FILE` starts one. `--goal` is one line that says what the job is, and it shows beside the name Dyna picks and prints. It's only a label. Add `--done-when` when the child should hold the job as a goal, which reports stalls to you and keeps the session from closing after seven idle days. When a child gets a related new job, change its line with `dyna session rename NAME --goal "..."`. Without flags, `rename` picks a name for a session that has an old-style one, and mentions of the old name still work.
+
 A child session suits a stream of work that needs its own context or box, asks questions, or keeps context across wakes. Children building something together share one branch. For many coordinated agents in your own box, use `dyna-workflows`.
 
 For an investigation, give the question. For a lookup, give the exact command. For a search, specify breadth and whether you need locations or a review. Finding excerpts locates code without proving it is right or that a bug is absent.

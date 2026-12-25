@@ -2,9 +2,15 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"slices"
 	"strings"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/room"
 )
 
 // SessionNames returns the names of the requested sessions, including closed sessions.
@@ -39,4 +45,105 @@ func (s *Store) SessionContextNames(ctx context.Context, session contract.Sessio
 	var room, parent string
 	err := s.Read().QueryRowContext(ctx, "SELECT r.name,COALESCE(p.name,'') FROM sessions s JOIN rooms r ON r.id=s.room LEFT JOIN sessions p ON p.id=s.parent WHERE s.id=?", session).Scan(&room, &parent)
 	return room, parent, err
+}
+
+// checkNameFree refuses a name that an open session in the room has.
+func checkNameFree(ctx context.Context, tx *sql.Tx, room contract.RoomID, name string) error {
+	var taken contract.SessionID
+	err := tx.QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND name=? COLLATE NOCASE AND closed_at IS NULL", room, name).Scan(&taken)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: session %s (%s) is already open in this room; send it the work, close it first, or pick another name", ErrNameTaken, name, taken)
+}
+
+// freeName picks a first name for a session. A name the room never used comes first, so an old post's name keeps meaning one
+// agent for as long as possible, then one that no open session has or had.
+func freeName(ctx context.Context, tx *sql.Tx, id contract.RoomID) (string, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT name,old_name,closed_at IS NULL FROM sessions WHERE room=?", id)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	used, open := map[string]bool{}, map[string]bool{}
+	for rows.Next() {
+		var name, old string
+		var live bool
+		if err := rows.Scan(&name, &old, &live); err != nil {
+			return "", err
+		}
+		for _, n := range []string{strings.ToLower(name), strings.ToLower(old)} {
+			used[n] = true
+			open[n] = open[n] || live
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	names := slices.Clone(room.FirstNames)
+	rand.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
+	for _, taken := range []map[string]bool{used, open} {
+		for _, name := range names {
+			if !taken[strings.ToLower(name)] {
+				return name, nil
+			}
+		}
+	}
+	for n := 2; ; n++ {
+		if name := fmt.Sprintf("%s-%d", names[0], n); !open[strings.ToLower(name)] {
+			return name, nil
+		}
+	}
+}
+
+// RenameSession stores the name and job line in event's body, picks a name when it has neither, and tells the session
+// without a wake. It returns the name the session has now.
+func (s *Store) RenameSession(ctx context.Context, event contract.Event) (string, error) {
+	body := event.Body.(contract.SessionRenamed)
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		tree, err := loadTree(ctx, tx, event.Room)
+		if err != nil {
+			return err
+		}
+		if !tree.CanManage(event.From, body.Session) {
+			return ErrTreeForbidden
+		}
+		var current string
+		if err := tx.QueryRowContext(ctx, "SELECT name FROM sessions WHERE id=?", body.Session).Scan(&current); err != nil {
+			return err
+		}
+		switch {
+		case body.Name == "" && body.Goal == "":
+			if body.Name, err = freeName(ctx, tx, event.Room); err != nil {
+				return err
+			}
+		case body.Name == "":
+			body.Name = current
+		case !strings.EqualFold(body.Name, current):
+			if err := checkNameFree(ctx, tx, event.Room, body.Name); err != nil {
+				return err
+			}
+		}
+		if body.Name != current {
+			body.Previous = current
+			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET name=?,old_name=? WHERE id=?", body.Name, current, body.Session); err != nil {
+				return err
+			}
+		}
+		if body.Goal != "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET goal=? WHERE id=?", body.Goal, body.Session); err != nil {
+				return err
+			}
+		}
+		event.Body = body
+		seq, err := s.AppendEvent(tx, event)
+		if err != nil {
+			return err
+		}
+		return s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: body.Session}, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}})
+	})
+	return body.Name, err
 }

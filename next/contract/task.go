@@ -49,7 +49,7 @@ type Task struct {
 type TaskStartRequest struct {
 	ClientID string      `json:"clientId"`
 	Room     RoomID      `json:"room,omitempty"`
-	Name     string      `json:"name"`
+	Name     string      `json:"-"` // see SessionStartRequest
 	Repo     RepoName    `json:"repo,omitempty"`
 	Profile  ProfileName `json:"profile"`
 	Goal     string      `json:"goal"`

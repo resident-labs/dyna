@@ -52,7 +52,7 @@ func TestASessionsOmittedRoom(t *testing.T) {
 	}{
 		{contract.MethodEventsList, `{}`, "room-a"},
 		{contract.MethodSessionList, `{}`, "room-a"},
-		{contract.MethodSessionStart, `{"name":"child","profile":"test"}`, "room-a"},
+		{contract.MethodSessionStart, `{"goal":"Fix it","profile":"test"}`, "room-a"},
 		{contract.MethodSubscriptionAdd, `{"scope":"room"}`, "room-a"},
 		// These name their target another way, and a filled room would change what they do.
 		{contract.MethodSessionRefresh, `{"session":"session-b"}`, ""},
@@ -86,7 +86,7 @@ func TestASessionsOwnRoomName(t *testing.T) {
 	}{
 		{contract.MethodEventsList, `{"room":"itasca"}`},
 		{contract.MethodSessionList, `{"room":"itasca"}`},
-		{contract.MethodSessionStart, `{"room":"itasca","name":"child","profile":"test"}`},
+		{contract.MethodSessionStart, `{"room":"itasca","goal":"Fix it","profile":"test"}`},
 	} {
 		f := &roomService{rooms: map[contract.Method]contract.RoomID{}}
 		w := request(New(f, nil).handler(c), "/v1/"+string(tc.method), tc.body)

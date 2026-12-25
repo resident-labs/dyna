@@ -28,7 +28,7 @@ func readySession(t *testing.T, s *Service, sid contract.SessionID) {
 
 func startOn(t *testing.T, s *Service, room contract.RoomID, name string, profile contract.ProfileName, host contract.HostName) contract.SessionID {
 	t.Helper()
-	res, e := s.SessionStart(t.Context(), contract.Principal{Kind: contract.PrincipalOwner}, contract.SessionStartRequest{Room: room, Name: name, Profile: profile, Host: host})
+	res, e := s.SessionStart(t.Context(), contract.Principal{Kind: contract.PrincipalOwner}, contract.SessionStartRequest{Room: room, Name: name, Profile: profile, Host: host, Goal: "Do the work"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -593,7 +593,7 @@ func TestRetiredAgyLaunchHoldsUntilPiGHandoff(t *testing.T) {
 				wakeSession(t, s, ctx, room, sid)
 				sqlExec(t, s.store, "UPDATE boxes SET want='stop' WHERE session=?", sid)
 			} else if tc.name == "open child" {
-				if _, p := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Parent: sid, Name: "child", Profile: "other"}); p != nil {
+				if _, p := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Parent: sid, Name: "child", Profile: "other", Goal: "Do the work"}); p != nil {
 					t.Fatal(p)
 				}
 			} else {

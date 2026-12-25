@@ -82,7 +82,7 @@ func TestRootCrossRoomPost(t *testing.T) {
 	if _, p := s.Post(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: worker}, req); p == nil || !strings.Contains(p.Message, "dyna post --mention parent") || strings.Contains(p.Message, "post @root") {
 		t.Fatalf("worker: %v", p)
 	}
-	grandchild, problem := s.SessionStart(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: worker}, contract.SessionStartRequest{Room: source, Name: "grandchild", Profile: "test"})
+	grandchild, problem := s.SessionStart(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: worker}, contract.SessionStartRequest{Room: source, Name: "grandchild", Profile: "test", Goal: "Do the work"})
 	if problem != nil {
 		t.Fatal(problem)
 	}
