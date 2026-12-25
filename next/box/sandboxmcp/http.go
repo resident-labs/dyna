@@ -113,7 +113,7 @@ func (s *Server) call(ctx context.Context, tool compute.Tool, req contract.ToolR
 	}
 	// A call refused for its arguments is still in the transcript.
 	var result contract.ToolResult
-	if args, err := arguments(tool, req.Args); err != nil {
+	if args, err := Arguments(tool, req.Args); err != nil {
 		result.Error = err.Error()
 	} else {
 		req.Args = args
@@ -151,7 +151,7 @@ func response(ctx context.Context, name string, result contract.ToolResult, sand
 				// The structured image repeats the native image and text note in full.
 				result.Structured = nil
 			}
-			if name == "read" && sandbox.SendImage != nil {
+			if sandbox.SendImage != nil {
 				receipt, err := sandbox.SendImage(ctx, block.MimeType, block.Data)
 				if err != nil {
 					return errResult(err.Error())
@@ -174,9 +174,9 @@ func response(ctx context.Context, name string, result contract.ToolResult, sand
 	return Result{Content: parts, IsError: result.IsError, StructuredContent: result.Structured}
 }
 
-// arguments fits args to the tool's schema and refuses what does not fit, as PiG's agent loop does. The box may
+// Arguments fits args to the tool's schema and refuses what does not fit, as PiG's agent loop does. The box may
 // prepare them again, which changes nothing.
-func arguments(tool compute.Tool, args json.RawMessage) (json.RawMessage, error) {
+func Arguments(tool compute.Tool, args json.RawMessage) (json.RawMessage, error) {
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage("{}")
 	}

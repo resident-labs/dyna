@@ -286,6 +286,7 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 	vars.Harness = current.Harness
 	hello.Instructions, hello.Workdir = prompt.Session(vars), workdir
 	hello.Root = vars.Role == prompt.Root
+	hello.Codemode = s.codemode(session.Profile)
 	if current.Harness == contract.HarnessAgy {
 		hello.SearchWeb = true
 		hello.SessionPrefix = prompt.SessionPrefix

@@ -268,6 +268,9 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 		}
 		return b.Final, nil
 	case contract.ShellJobRunning:
+		if b.Text != "" {
+			return fmt.Sprintf("Your script %s says:\n%s", jobName(b.Job, b.Description), b.Text), nil
+		}
 		text := fmt.Sprintf("Your shell job %s has been running for %s.", jobName(b.Job, b.Description), jobTime(b.RanMinutes))
 		if b.IdleMinutes != nil {
 			text += fmt.Sprintf(" For %s it has written nothing and its processes have used no CPU and read or written nothing: it may be stuck.", jobTime(*b.IdleMinutes))

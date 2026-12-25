@@ -60,7 +60,7 @@
   {#if item.failed && output}<div class="error">{outputLines[0]}</div>{/if}
   <details ontoggle={event => ontoggle(event.currentTarget.open)}>
     <summary><span class="slot"><Icon name="prompt" size={14} /></span>
-      <span>{!item.ended && !ended ? "Running script" : item.calls?.length ? `Script · ${lines.length} ${lines.length === 1 ? "line" : "lines"}${output ? ` · output ${outputLines.length} ${outputLines.length === 1 ? "line" : "lines"}` : ""}` : "Ran a script"}</span>
+      <span>{item.title ? item.title : !item.ended && !ended ? "Running script" : item.calls?.length ? `Script · ${lines.length} ${lines.length === 1 ? "line" : "lines"}${output ? ` · output ${outputLines.length} ${outputLines.length === 1 ? "line" : "lines"}` : ""}` : "Ran a script"}</span>
       {#if item.failed}<StatusPill tone="failed" label="Failed" word />{/if}
       <span class="time">{!item.ended && !ended ? elapsed(item.at, now) : stepTime({ started: item.at, ended: item.ended })}</span>
       <span class="chevron"><Icon name="chevron" size={14} /></span>

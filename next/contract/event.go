@@ -393,6 +393,7 @@ type ShellJobRunning struct {
 	Tail         string     `json:"tail"`
 	IdleMinutes  *int       `json:"idleMinutes,omitempty"` // set once the job has had no output, CPU use, reads or writes for this long
 	Processes    string     `json:"processes,omitempty"`   // its processes, busiest first, one a line, masked; empty for a job on a host
+	Text         string     `json:"text,omitempty"`        // what a script told the agent with notify; the event is then only this
 }
 
 type ComputerState string

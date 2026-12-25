@@ -26,6 +26,17 @@ func TestCodemodeTranscript(t *testing.T) {
 	}
 }
 
+func TestExecIsAScriptRow(t *testing.T) {
+	data := `{"type":"message","message":{"role":"user","deliveryId":"1"}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"exec","arguments":{"code":"text(1)","title":"Count"}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"call","content":[{"type":"text","text":"1"}],"details":{"calls":[{"name":"dyna.pr.open","args":"{\"title\":\"Fix\"}","status":"ok","durationMs":4}]}}}
+`
+	items, _, _, err := ReadTranscript(strings.NewReader(data), map[contract.DeliverySeq]contract.TurnID{1: "t"}, "x", "", 0, 10)
+	if err != nil || len(items) != 1 || items[0].Tool != "codemode" || items[0].Script != "text(1)" || items[0].Title != "Count" || len(items[0].Calls) != 1 || items[0].Calls[0].Tool != "dyna.pr.open" || items[0].Calls[0].Target != "Fix" {
+		t.Fatalf("%+v %v", items, err)
+	}
+}
+
 func TestTranscriptItemsMaskAndKeepToolIdentity(t *testing.T) {
 	data := `{"type":"message","id":"m1","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","deliveryId":"1","content":[{"type":"text","text":"wake"}]}}
 {"type":"message","id":"m2","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"reason"},{"type":"text","text":"answer"},{"type":"toolCall","id":"call1","name":"bash","arguments":{"command":"token=secretvalue123456"}}]}}

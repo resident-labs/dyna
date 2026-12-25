@@ -15,8 +15,12 @@ import (
 )
 
 // sessionTools is every tool a session gets, in PiG, Antigravity and Vibe alike. A new session tool is one entry here.
-func sessionTools(workspace compute.Dispatcher, client *Client) []compute.Tool {
-	return append(compute.Tools(workspace, false, nil), todoTool(client.TodoSet))
+func sessionTools(workspace compute.Dispatcher, client *Client, codemode bool) []compute.Tool {
+	tools := compute.Tools(workspace, false, nil)
+	if codemode {
+		tools = append(slices.DeleteFunc(tools, func(t compute.Tool) bool { return t.Name == "bash" || t.Name == "job" }), execTool(workspace))
+	}
+	return append(tools, todoTool(client.TodoSet))
 }
 
 // workflowTools is every tool a workflow agent gets, in PiG, Antigravity and Vibe alike: its workspace grant, then what its

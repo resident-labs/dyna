@@ -153,7 +153,7 @@ func ActivityLabel(tool string, raw json.RawMessage) string {
 	}
 	// A computer action's status and a command's description are what they are for, which the owner reads before the
 	// command itself.
-	keys := []string{"status", "path", "command", "pattern", "query", "url", "job"}
+	keys := []string{"status", "path", "command", "pattern", "query", "url", "job", "title"}
 	if tool == "bash" {
 		keys = append([]string{"description"}, keys...)
 	}

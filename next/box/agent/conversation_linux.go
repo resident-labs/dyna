@@ -109,7 +109,10 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 	if err != nil {
 		return nil, err
 	}
-	runner := &Runner{}
+	runner := &Runner{Codemode: hello.Codemode}
+	if hello.Codemode {
+		hello.Instructions, hello.SessionPrefix = contract.ExecPrompt(hello.Instructions), contract.ExecPrompt(hello.SessionPrefix)
+	}
 	remote := compute.NewRemote(client.http)
 	runner.Context = remote.Context
 	runner.Attach = func(ctx context.Context, input contract.TurnInput) (contract.TurnInput, error) {
@@ -124,7 +127,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			log.Printf("step aside: %v", err)
 		}
 	}
-	tools := sessionTools(remote, client)
+	tools := sessionTools(remote, client, hello.Codemode)
 	mux := http.NewServeMux()
 	sandbox := sandboxmcp.New(tools, runner.Turn)
 	if hello.Harness == contract.HarnessAgy {

@@ -986,6 +986,8 @@ type BoxHelloResponse struct {
 	// HandoffGen names that handoff: the same text every hello until it is delivered, and a different one for the next change of
 	// harness, so a box tells a repeat from a new handoff. Empty when Handoff is false.
 	HandoffGen string `json:"handoffGen,omitempty"`
+	// Codemode gives the session exec in place of bash and job.
+	Codemode bool `json:"codemode,omitempty"`
 }
 
 // MaxModelRetryAfterSeconds bounds hints for transient provider failures.
@@ -1149,6 +1151,7 @@ type TranscriptItem struct {
 	Tool           string                  `json:"tool,omitempty"`
 	Arguments      string                  `json:"arguments,omitempty"`
 	Script         string                  `json:"script,omitempty"`
+	Title          string                  `json:"title,omitempty"` // what the agent said its script is for
 	Calls          []TranscriptCall        `json:"calls,omitempty"`
 	CallsOmitted   int                     `json:"callsOmitted,omitempty"`
 	Output         string                  `json:"output,omitempty"`
@@ -1288,6 +1291,7 @@ type ShellJobRunningRequest struct {
 	Tail         string     `json:"tail"`                   // the last whole lines of output, masked
 	IdleMinutes  *int       `json:"idleMinutes,omitempty"`  // set once the job has had no output, CPU use, reads or writes for this long
 	Processes    string     `json:"processes,omitempty"`    // its processes, busiest first, one a line, masked; empty for a job on a host
+	Text         string     `json:"text,omitempty"`         // what a script told the agent with notify, masked; the report is then only this
 }
 type ShellJobRunningResponse struct{}
 type TurnInput struct {

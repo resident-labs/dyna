@@ -37,6 +37,7 @@ type profile struct {
 	Harness       contract.Harness       `json:"harness,omitempty"`
 	// AccountProvider settles which provider serves the profile's models when more than one serves them.
 	AccountProvider contract.AccountProvider `json:"accountProvider,omitempty"`
+	Codemode        bool                     `json:"codemode,omitempty"`
 }
 
 func (p profile) modelChoice() contract.ModelChoice {
@@ -186,7 +187,7 @@ func (p *ProfileConfig) List() []contract.Profile {
 	defer p.mu.RUnlock()
 	result := make([]contract.Profile, 0, len(p.entries))
 	for name, profile := range p.entries {
-		result = append(result, contract.Profile{Name: name, Provider: profile.Provider, Model: profile.Model, Images: &profile.Images, Thinking: profile.Thinking, Description: profile.Description, Taste: profile.Taste, Diagnostics: profile.Diagnostics, Intelligence: profile.Intelligence, Cost: profile.Cost, AllowedModels: slices.Clone(profile.AllowedModels), ContextWindow: profile.ContextWindow, CompactTokens: profile.CompactTokens, MaxConcurrent: profile.MaxConcurrent, Harness: profile.Harness, AccountProvider: profile.AccountProvider})
+		result = append(result, contract.Profile{Name: name, Provider: profile.Provider, Model: profile.Model, Images: &profile.Images, Thinking: profile.Thinking, Description: profile.Description, Taste: profile.Taste, Diagnostics: profile.Diagnostics, Intelligence: profile.Intelligence, Cost: profile.Cost, AllowedModels: slices.Clone(profile.AllowedModels), ContextWindow: profile.ContextWindow, CompactTokens: profile.CompactTokens, MaxConcurrent: profile.MaxConcurrent, Harness: profile.Harness, AccountProvider: profile.AccountProvider, Codemode: profile.Codemode})
 	}
 	slices.SortFunc(result, func(a, b contract.Profile) int { return strings.Compare(string(a.Name), string(b.Name)) })
 	return result
@@ -398,7 +399,7 @@ func (s *Service) ProfileSet(ctx context.Context, who contract.Principal, req co
 		return contract.ProfileSetResponse{}, invalid("antigravity/ models no longer run through the proxy; make a profile with --harness agy and --provider google instead")
 	}
 	images := v.Images == nil || *v.Images
-	value := profile{Description: v.Description, Taste: v.Taste, Diagnostics: v.Diagnostics, Intelligence: v.Intelligence, Cost: v.Cost, Provider: v.Provider, Model: v.Model, Images: images, AllowedModels: slices.Clone(v.AllowedModels), Thinking: v.Thinking, ContextWindow: v.ContextWindow, CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, Harness: v.Harness, AccountProvider: v.AccountProvider}
+	value := profile{Description: v.Description, Taste: v.Taste, Diagnostics: v.Diagnostics, Intelligence: v.Intelligence, Cost: v.Cost, Provider: v.Provider, Model: v.Model, Images: images, AllowedModels: slices.Clone(v.AllowedModels), Thinking: v.Thinking, ContextWindow: v.ContextWindow, CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, Harness: v.Harness, AccountProvider: v.AccountProvider, Codemode: v.Codemode}
 	return contract.ProfileSetResponse{}, s.updateProfile(ctx, who, v.Name, &value, req.Create, "")
 }
 
@@ -598,4 +599,9 @@ func (s *Service) checkHarnessSwitch(ctx context.Context, target store.Session, 
 		return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("session %s runs in a box that cannot hand its conversation to another harness yet; the engine and box binaries differ until the box restarts, so try again after its box has restarted, or start a new session on profile %s", target.Name, profile)}
 	}
 	return nil
+}
+
+// codemode says whether the profile's sessions run scripts with exec in place of bash and job.
+func (s *Service) codemode(name contract.ProfileName) bool {
+	return slices.ContainsFunc(s.profiles.List(), func(p contract.Profile) bool { return p.Name == name && p.Codemode })
 }

@@ -33,7 +33,7 @@ func TestStockClaudeSendsOnlyWorkspaceTools(t *testing.T) {
 	}
 	ctx := t.Context()
 	opus := contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "claude-opus-4-8", Thinking: contract.ThinkingLow}
-	tools, err := servePigTools(t.Context(), sessionTools(compute.New(nil).Bind(contract.ToolScope{}), nil), func() contract.TurnID { return "turn" })
+	tools, err := servePigTools(t.Context(), sessionTools(compute.New(nil).Bind(contract.ToolScope{}), nil, false), func() contract.TurnID { return "turn" })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestLocalPackageKeepsFiveToolContract(t *testing.T) {
 	model := pigtest.NewModel([]pigtest.Block{{Text: "done"}})
 	dir := pigtest.AgentDir(t, model, "")
 	pigtest.Packages(t, dir, pigtest.Package(t, pigtest.ToolExtension("fixture_tool", "from the package")))
-	tools, err := servePigTools(t.Context(), sessionTools(compute.New(nil).Bind(contract.ToolScope{}), nil), func() contract.TurnID { return "turn" })
+	tools, err := servePigTools(t.Context(), sessionTools(compute.New(nil).Bind(contract.ToolScope{}), nil, false), func() contract.TurnID { return "turn" })
 	if err != nil {
 		t.Fatal(err)
 	}

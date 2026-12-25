@@ -34,7 +34,10 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-const engineSocket = "/run/dyna/engine/engine.sock"
+const (
+	engineSocket   = "/run/dyna/engine/engine.sock"
+	computerSocket = "/run/dyna/agent.sock"
+)
 
 // boxHarness is what runs a box's turns: the session's Pi.
 type boxHarness interface {
@@ -57,7 +60,7 @@ func Run(ctx context.Context) error {
 	errs := make(chan error, 4)
 	states := make(chan struct{}, 1)
 	var computerRunning atomic.Bool
-	desktop, closeComputer, err := computer.Serve(ctx, "/run/dyna/agent.sock", errs, func(running bool) {
+	desktop, closeComputer, err := computer.Serve(ctx, computerSocket, errs, func(running bool) {
 		computerRunning.Store(running)
 		select {
 		case states <- struct{}{}:
@@ -176,6 +179,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	tools := compute.New(jobs)
 	completed := &taskCompletedTracker{}
 	tools.SessionShell = client.sessionShell(filepath.Join(b.RunDir, "calls"), completed.Record)
+	tools.Exec = (&codemodeTool{files: tools.Bind(contract.ToolScope{Dir: workdir}), jobs: jobs, socket: tools.SessionShell, computer: computer.NewAgent(computerSocket), dir: workdir, storePath: filepath.Join(b.Home, "state/script-store.json")}).Call
 	// A workflow agent's commands take turns at builds through the build lock's shims, and post through their own socket.
 	shims := filepath.Join(piDir, "build-lock")
 	builds, err := newBuildLock(shims, buildLockHold)
@@ -234,7 +238,10 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		mux.Handle("/shell/", http.StripPrefix("/shell", jobs.Handler()))
 		mux.Handle("/", ModelRoute(engineSocket))
 
-		runner = &Runner{}
+		runner = &Runner{Codemode: hello.Codemode}
+		if hello.Codemode {
+			hello.Instructions = contract.ExecPrompt(hello.Instructions)
+		}
 	}
 	go func() { b.errs <- server.Serve(b.listener) }()
 	if runner != nil {
@@ -276,7 +283,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			return err
 		}
 
-		agentTools := sessionTools(tools.Bind(contract.ToolScope{Dir: workdir}), client)
+		agentTools := sessionTools(tools.Bind(contract.ToolScope{Dir: workdir}), client, hello.Codemode)
 		toolServer, err := servePigTools(ctx, agentTools, turn)
 		if err != nil {
 			return err
