@@ -28,7 +28,7 @@ func readySession(t *testing.T, s *Service, sid contract.SessionID) {
 
 func startOn(t *testing.T, s *Service, room contract.RoomID, name string, profile contract.ProfileName, host contract.HostName) contract.SessionID {
 	t.Helper()
-	res, e := s.SessionStart(t.Context(), contract.Principal{Kind: contract.PrincipalOwner}, contract.SessionStartRequest{Room: room, Name: name, Profile: profile, Host: host, Goal: "Do the work"})
+	res, e := s.startSession(t.Context(), contract.Principal{Kind: contract.PrincipalOwner}, contract.SessionStartRequest{Room: room, Name: name, Profile: profile, Host: host}, "", 0, 0)
 	if e != nil {
 		t.Fatal(e)
 	}

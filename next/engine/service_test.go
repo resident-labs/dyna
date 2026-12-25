@@ -134,7 +134,7 @@ func setupStore(t *testing.T, st *store.Store) (*Service, contract.RoomID, contr
 		t.Fatal(e)
 	}
 	passLifecycle(t, s, ctx)
-	session, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room.Room, Name: "worker", Profile: "test", Goal: "goal", Brief: "brief"})
+	session, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room.Room, Name: "worker", Profile: "test", Goal: "goal", DoneWhen: "done", Brief: "brief"})
 	if e != nil {
 		t.Fatal(e)
 	}

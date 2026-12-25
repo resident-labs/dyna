@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"strings"
@@ -24,7 +25,7 @@ func chainTree(t *testing.T) (s *Service, room contract.RoomID, root, worker, ki
 	t.Helper()
 	s, room, root, worker, kid, ctx = receiveTree(t)
 	start := func(caller contract.Principal, name, goal string) contract.SessionID {
-		started, problem := s.SessionStart(ctx, caller, contract.SessionStartRequest{Room: room, Name: name, Profile: "test", Goal: goal})
+		started, problem := s.SessionStart(ctx, caller, contract.SessionStartRequest{Room: room, Name: name, Profile: "test", Goal: cmp.Or(goal, "Do the work")})
 		if problem != nil {
 			t.Fatal(problem)
 		}

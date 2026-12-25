@@ -51,10 +51,10 @@ func TestSessionStartExplicitHost(t *testing.T) {
 				}
 			}
 			var req contract.SessionStartRequest
-			if err := json.Unmarshal([]byte(`{"name":"pinned","profile":"test","host":"named"}`), &req); err != nil {
+			if err := json.Unmarshal([]byte(`{"goal":"Do the work","profile":"test","host":"named"}`), &req); err != nil {
 				t.Fatal(err)
 			}
-			req.Room, req.Parent = room, parent
+			req.Room, req.Parent, req.Name = room, parent, "pinned"
 			req.SameHost = scenario == "conflict"
 			response, problem := s.SessionStart(ctx, contract.Principal{Kind: contract.PrincipalOwner}, req)
 			refused := scenario != "placed" && scenario != "capacity" && scenario != "failure"
