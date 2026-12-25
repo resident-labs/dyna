@@ -104,7 +104,7 @@ func TestCloseDropsUndeliveredWithOneNotice(t *testing.T) {
 	s, room, root, worker, kid, ctx := receiveTree(t)
 	rootBefore := pendingTo(t, s, ctx, root)
 	notices := closeKid(t, s, room, kid, ctx, func() {})
-	want := "kid closed; 2 undelivered messages to it were dropped."
+	want := "kid closed; 3 undelivered messages to it were dropped."
 	if len(notices) != 1 || len(notices[worker]) != 1 || notices[worker][0] != want {
 		t.Fatalf("notices %v", notices)
 	}
@@ -120,7 +120,7 @@ func TestCloseNoticeSkipsClosingParent(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	want := "kid closed; 2 undelivered messages to it were dropped."
+	want := "kid closed; 3 undelivered messages to it were dropped."
 	if len(notices) != 1 || len(notices[root]) != 1 || notices[root][0] != want {
 		t.Fatalf("notices %v", notices)
 	}

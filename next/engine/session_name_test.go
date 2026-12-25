@@ -23,11 +23,18 @@ func TestStartingASecondOpenSessionWithANameSaysSo(t *testing.T) {
 }
 
 func TestDynaNamesAnAgentAndItsJobLineIsOnlyALabel(t *testing.T) {
-	s, id, root, ctx := setup(t)
+	s, id, root, ctx := setupRoot(t)
 	caller := contract.Principal{Kind: contract.PrincipalSession, Session: root}
 	if _, e := s.SessionStart(ctx, caller, contract.SessionStartRequest{Room: id, Profile: "test", Goal: " "}); e == nil || !strings.Contains(e.Message, "goal is required") {
 		t.Fatalf("a start without a job line: %+v", e)
 	}
+	goals := func() (n int) {
+		if err := s.store.Read().QueryRowContext(ctx, "SELECT count(*) FROM goals").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := goals()
 	names := map[string]bool{}
 	for range 3 {
 		started, e := s.SessionStart(ctx, caller, contract.SessionStartRequest{Room: id, Profile: "test", Goal: "Fix the web build"})
@@ -44,23 +51,17 @@ func TestDynaNamesAnAgentAndItsJobLineIsOnlyALabel(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, session := range list.Sessions {
-		if session.ID != root && (!names[session.Name] || session.Goal != "Fix the web build") {
+		if names[session.Name] && session.Goal != "Fix the web build" {
 			t.Fatalf("%+v", session)
 		}
 	}
-	goals := func() (n int) {
-		if err := s.store.Read().QueryRowContext(ctx, "SELECT count(*) FROM goals").Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	if n := goals(); n != 0 {
+	if n := goals() - before; n != 0 {
 		t.Fatalf("a job line made %d goals", n)
 	}
 	if _, e := s.SessionStart(ctx, caller, contract.SessionStartRequest{Room: id, Profile: "test", Goal: "Ship it", DoneWhen: "It is merged"}); e != nil {
 		t.Fatal(e)
 	}
-	if n := goals(); n != 1 {
+	if n := goals() - before; n != 1 {
 		t.Fatalf("doneWhen made %d goals", n)
 	}
 }

@@ -88,7 +88,7 @@ func TestContextContactsSiblingCap(t *testing.T) {
 func TestContextContactsIgnoreSiblingActivity(t *testing.T) {
 	r := newGrantRig(t)
 	ctx := t.Context()
-	sibling, problem := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "sibling", Profile: "test", Goal: "initial goal"})
+	sibling, problem := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "sibling", Profile: "test", Goal: "initial goal", DoneWhen: "done"})
 	if problem != nil {
 		t.Fatal(problem)
 	}
