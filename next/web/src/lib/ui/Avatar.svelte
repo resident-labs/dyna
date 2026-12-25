@@ -8,12 +8,12 @@
   import Icon from "./Icon.svelte";
   import { hue, initials } from "../identity.ts";
   import type { PrincipalKind } from "../contract.gen.ts";
-  // The owner, the root session (the one with no parent) and the engine have fixed faces;
-  // every other session, and every room, gets its name's hue. Rooms are rounded squares.
+  // The owner, the root session and the engine have fixed faces;
+  // every other session, a council's members too, and every room, gets its name's hue. Rooms are rounded squares.
   // label replaces the name's initials, as a room's distinct initials do.
   let { kind, name, label, root = false, size = 32 }: { kind: PrincipalKind | "room"; name: string; label?: string; root?: boolean; size?: number } = $props();
   const labels = sessionLabels();
-  let fixed = $derived(kind === "owner" ? "owner" : kind === "engine" || root ? "root" : undefined);
+  let fixed = $derived(kind === "owner" ? "owner" : kind === "engine" || root && name === "root" ? "root" : undefined);
   // Initials stay on the type scale.
   let type = $derived(size >= 64 ? "20px" : size >= 40 ? "14px" : size >= 24 ? "11px" : "var(--type-face)");
 </script>

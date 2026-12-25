@@ -31,6 +31,7 @@ Read and save the current value before editing so you can undo it, then verify a
 | Boxes wait on room cap | `dyna room limit ROOM --cpus N --mem SIZE` | `dyna room log` (`room.limits_changed`) | yours |
 | Rename session branch | `dyna session set-branch SESSION BRANCH` | `dyna session list` | yours |
 | Child needs a host | `dyna hostexec grant --host HOST --to SESSION --reason WHY` (in box) | `dyna host list` | yours |
+| The owner wants another member, or one gone | `dyna council add --perspective "TEXT"` (`--session NAME` for an open one), `dyna council remove NAME` | `dyna session list` | yours, when the owner asks |
 | Pin session account | `dyna session set-account SESSION ACCOUNT\|auto` | About panel (owner) | yours |
 | Account scope, pref or runtime | `dyna account limit\|refresh\|recreate\|activate\|resume` | `dyna account list [--runtimes]` | every room |
 | Disable or scope add-on | `dyna addon set KIND NAME [--room ROOM] --enabled\|--root-only on\|off` | `dyna skill\|package\|mcp list` | yours with `--room` |

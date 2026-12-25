@@ -196,7 +196,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		}
 	}
 	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, TaskDuration: taskDuration, TaskEvery: taskEvery, Compose: composeName, GPU: req.GPU, Perspective: req.Perspective}
-	event, err := s.event(req.Room, caller, contract.SessionStarted{Session: session.ID, Name: req.Name, Parent: parent, Profile: req.Profile, Goal: req.Goal, DoneWhen: req.DoneWhen, Brief: req.Brief})
+	event, err := s.event(req.Room, caller, contract.SessionStarted{Session: session.ID, Name: req.Name, Parent: parent, Profile: req.Profile, Goal: req.Goal, DoneWhen: req.DoneWhen, Brief: req.Brief, Perspective: req.Perspective})
 	if err != nil {
 		return contract.SessionStartResponse{}, failure(err)
 	}

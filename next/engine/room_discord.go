@@ -10,6 +10,7 @@ import (
 	"github.com/resident-labs/dyna/engine/credential"
 	"github.com/resident-labs/dyna/engine/discord"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/room"
 	"net/http"
 	"slices"
 	"strings"
@@ -243,7 +244,7 @@ func (s *Service) DiscordInstructions(ctx context.Context, caller contract.Princ
 	if err != nil {
 		return contract.DiscordInstructionsResponse{}, failure(err)
 	}
-	routes = slices.DeleteFunc(routes, func(r store.DiscordRoute) bool { return r.Session != answering.ID })
+	routes = slices.DeleteFunc(routes, func(r store.DiscordRoute) bool { return !answersRoute(tree, answering.ID, r) })
 	if len(routes) == 0 {
 		return contract.DiscordInstructionsResponse{}, invalid("that session answers no Discord mapping of this room")
 	}
@@ -262,4 +263,9 @@ func (s *Service) StartDiscord(ctx context.Context, tokens *credential.Files, en
 	s.discordTokens = tokens
 	s.discordEndpoint = endpoint
 	go s.runDiscord(ctx, gateway)
+}
+
+// answersRoute reports whether a session answers a Discord mapping. Any member answers one that goes to a member.
+func answersRoute(tree room.Tree, session contract.SessionID, r store.DiscordRoute) bool {
+	return r.Session == session || tree.IsMember(r.Session) && tree.IsMember(session)
 }

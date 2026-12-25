@@ -83,8 +83,9 @@ func sessionCommand(getClient func() client) *cobra.Command {
 	start.Flags().BoolVar(&startJSON, "json", false, "Print full JSON response ({session, name, box}) instead of the session ID alone")
 	f.bind(start)
 	_ = start.MarkFlagRequired("goal")
+	var withHelpers bool
 	closeCmd := &cobra.Command{Use: "close SESSION", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		closed, err := getClient().SessionClose(cmd.Context(), contract.SessionCloseRequest{Session: contract.SessionID(args[0])})
+		closed, err := getClient().SessionClose(cmd.Context(), contract.SessionCloseRequest{Session: contract.SessionID(args[0]), WithHelpers: withHelpers})
 		if err == nil && len(closed.Handed) > 0 {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Handed to %s: %s\n", closed.To, dynaroom.ResponsibilityNames(closed.Handed))
 		}
@@ -96,6 +97,7 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		}
 		return err
 	}}
+	closeCmd.Flags().BoolVar(&withHelpers, "with-helpers", false, "In a room run by a council, also close helpers that are still working")
 	var oldBox, newHost string
 	replace := &cobra.Command{Use: "replace-box SESSION --box BOX --host HOST", Short: "Start a fresh box on another host without deleting the old workspace", Long: "Give the current box ID from session list and a different eligible host. The session must be stopped, failed or lost and the engine must confirm its old box is stopped. Only pushed work follows. Unpushed files stay on the original host; jobs and the virtual desktop do not move.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		result, err := getClient().SessionReplaceBox(cmd.Context(), contract.SessionReplaceBoxRequest{Session: contract.SessionID(args[0]), Box: contract.BoxID(oldBox), Host: contract.HostName(newHost)})

@@ -272,6 +272,7 @@ export const eventGroups: Record<Event["type"], string> = {
   "host.switches_changed": "host switch changes", "host.disk_low": "disk warnings", "conversation.read": "read positions", "workflow.ended": "workflow runs", "workflow.changed": "workflow runs", "workflow.node": "workflow nodes", "workflow.item": "inbox items",
   "engine.restarted": "engine restarts",
   "service.changed": "service changes", "service.failed": "service failures", "service.message": "feed messages", "service.sent": "messages sent to feed",
+  "council.changed": "council changes", "vote.asked": "votes asked", "vote.closed": "votes closed",
   "session.failed": "failure notices", "goal.set": "goals set", "goal.item_changed": "goal items changed", "goal.ended": "goals ended", "checkin.due": "check-ins",
 };
 

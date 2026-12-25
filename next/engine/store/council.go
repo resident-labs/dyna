@@ -20,7 +20,7 @@ var cantReceiveSQL = func() string {
 	for i, reason := range lasting {
 		reasons[i] = "'" + string(reason) + "'"
 	}
-	return `(m.state='closing' OR COALESCE(mb.want,'') IN ('close','discard') OR COALESCE(mb.state,'') IN ('failed','lost') OR (mb.state='pending' AND mb.reason IN (` + strings.Join(reasons, ",") + `)))`
+	return `(m.state='closing' OR COALESCE(mb.want,'') IN ('close','discard') OR COALESCE(mb.state,'') IN ('failed','lost') OR (COALESCE(mb.state,'')='pending' AND COALESCE(mb.reason,'') IN (` + strings.Join(reasons, ",") + `)))`
 }()
 
 // pickOrder ranks members for what goes to any one of them: one that can receive, then a free one, then the one something
@@ -294,7 +294,7 @@ func (s *Store) Demote(ctx context.Context, event contract.Event) (contract.Sess
 		if _, err := tx.ExecContext(ctx, "UPDATE grants SET to_id=? WHERE to_kind='session' AND to_id=? AND kind='hostexec' AND revoked_at IS NULL AND expired_at IS NULL", body.Parent, body.Session); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE subscriptions SET wake=? WHERE wake=? AND scope=?", body.Parent, body.Session, contract.ScopeRoom); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE subscriptions SET wake_id=? WHERE wake_kind='session' AND wake_id=? AND scope=?", body.Parent, body.Session, contract.ScopeRoom); err != nil {
 			return err
 		}
 		event.Body = body

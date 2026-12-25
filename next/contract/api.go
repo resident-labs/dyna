@@ -584,22 +584,22 @@ type RoomReposResponse struct {
 	Repos []RoomRepo `json:"repos"`
 }
 type SessionStartRequest struct {
-	ClientID string      `json:"clientId,omitempty"`
-	Room     RoomID      `json:"room"`
-	Name     string      `json:"-"` // engine-only: a room's first session is root. The engine names every other one.
-	Parent   SessionID   `json:"parent,omitempty"`
-	Repo     RepoName    `json:"repo,omitempty"`
-	Profile  ProfileName `json:"profile"`
-	Member      bool     `json:"-"` // engine-only: the session runs the room with its members, under none of them
-	Perspective string   `json:"-"` // a member's
-	Goal     string      `json:"goal" desc:"One line that says what the job is. It shows beside the session's name."`
-	DoneWhen string      `json:"doneWhen,omitempty"`
-	Brief    string      `json:"brief,omitempty"`
-	Size     BoxSizeName `json:"size,omitempty" desc:"What the box reserves on its host, as CPUs and memory; memory may burst to 1.5 times that. agent (1 CPU, 2 GiB) suits writing, review and coordination; small (2 CPUs, 4 GiB) a lead that runs tests; medium (4, 8 GiB), large (8, 16 GiB) and xlarge (16, 32 GiB) large builds such as a Rust workspace. A bigger box waits longer for a host with room. Without size, a child of the room's root gets small and any other child agent, unless the room's image has a size file. session set_size can shrink a box later, never grow it."`
-	SameHost bool        `json:"sameHost,omitempty"`
-	Host     HostName    `json:"host,omitempty"`
-	GPU      GPUGiB      `json:"gpu,omitempty" desc:"GiB of GPU memory the box needs on one card; true means 1. The session waits for a host with a card that has that much unclaimed. GPU memory is not limited per box, so a box that uses more makes other boxes on the card fail their CUDA allocations, and nothing stops it. Fails with no_gpu when no host reports a GPU and gpu_too_large when no card is big enough."`
-	Compose  string      `json:"compose,omitempty"`
+	ClientID    string      `json:"clientId,omitempty"`
+	Room        RoomID      `json:"room"`
+	Name        string      `json:"-"` // engine-only: a room's first session is root. The engine names every other one.
+	Parent      SessionID   `json:"parent,omitempty"`
+	Repo        RepoName    `json:"repo,omitempty"`
+	Profile     ProfileName `json:"profile"`
+	Member      bool        `json:"-"` // engine-only: the session runs the room with its members, under none of them
+	Perspective string      `json:"-"` // a member's
+	Goal        string      `json:"goal" desc:"One line that says what the job is. It shows beside the session's name."`
+	DoneWhen    string      `json:"doneWhen,omitempty"`
+	Brief       string      `json:"brief,omitempty"`
+	Size        BoxSizeName `json:"size,omitempty" desc:"What the box reserves on its host, as CPUs and memory; memory may burst to 1.5 times that. agent (1 CPU, 2 GiB) suits writing, review and coordination; small (2 CPUs, 4 GiB) a lead that runs tests; medium (4, 8 GiB), large (8, 16 GiB) and xlarge (16, 32 GiB) large builds such as a Rust workspace. A bigger box waits longer for a host with room. Without size, a child of the room's root gets small and any other child agent, unless the room's image has a size file. session set_size can shrink a box later, never grow it."`
+	SameHost    bool        `json:"sameHost,omitempty"`
+	Host        HostName    `json:"host,omitempty"`
+	GPU         GPUGiB      `json:"gpu,omitempty" desc:"GiB of GPU memory the box needs on one card; true means 1. The session waits for a host with a card that has that much unclaimed. GPU memory is not limited per box, so a box that uses more makes other boxes on the card fail their CUDA allocations, and nothing stops it. Fails with no_gpu when no host reports a GPU and gpu_too_large when no card is big enough."`
+	Compose     string      `json:"compose,omitempty"`
 }
 type SessionStartResponse struct {
 	Session SessionID `json:"session"`

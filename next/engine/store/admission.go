@@ -42,7 +42,7 @@ func (s *Store) SendAdmissionNotice(ctx context.Context, b box.Box, event contra
 	})
 }
 
-// AdmissionReaders returns the open parent, and a member when the parent is none.
+// AdmissionReaders returns the open parent, and one member when the parent isn't a member.
 func (s *Store) AdmissionReaders(ctx context.Context, room contract.RoomID, session contract.SessionID) ([]contract.SessionID, error) {
 	return queryAll(ctx, s.Read(), func(rows scanner) (id contract.SessionID, err error) { err = rows.Scan(&id); return }, `SELECT id FROM sessions WHERE room=?1 AND closed_at IS NULL AND (id=(SELECT parent FROM sessions WHERE id=?2) OR id=`+pickMember("?1")+` AND NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id=(SELECT parent FROM sessions WHERE id=?2) AND p.parent IS NULL))`, room, session)
 }

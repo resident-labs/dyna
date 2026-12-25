@@ -157,6 +157,7 @@ var deleteRoom = []string{
 	`DELETE FROM client_replays WHERE ref IN (SELECT id FROM sessions WHERE room=?1) OR ref IN (SELECT id FROM operations WHERE room=?1) OR ref IN (SELECT id FROM questions WHERE room=?1) OR (caller_kind='session' AND caller_id IN (SELECT id FROM sessions WHERE room=?1)) OR (method='goal.set' AND ref LIKE ?1||'/%')`,
 	`DELETE FROM operations WHERE room=?1 OR (by_kind='session' AND by_id IN (SELECT id FROM sessions WHERE room=?1))`,
 	`DELETE FROM grants WHERE room=?1`,
+	`DELETE FROM vote_answers WHERE vote IN (SELECT id FROM votes WHERE room=?1)`,
 	`DELETE FROM votes WHERE room=?1`,
 	`DELETE FROM questions WHERE room=?1`,
 	`DELETE FROM deliveries WHERE seq IN (SELECT seq FROM events WHERE room=?1) OR (to_kind='session' AND to_id IN (SELECT id FROM sessions WHERE room=?1))`,

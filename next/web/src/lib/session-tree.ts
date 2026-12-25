@@ -2,7 +2,8 @@ import type { BoxState, Responsibility, ResponsibilityKind, SessionStarted } fro
 import { count } from "./feed.ts";
 import { urgency, type Status } from "./status.ts";
 
-export type TreeRow = { kind: "session"; session: SessionStarted; depth: number; parent: boolean; hidden: number; state: Status; dot: Status; mark?: string }
+export type TreeRow = { kind: "session"; session: SessionStarted; depth: number; parent: boolean; hidden: number; state: Status; dot: Status; mark?: string; helpers?: number }
+  | { kind: "heading"; label: string; note?: string }
   | { kind: "idle"; key: string; depth: number; count: number; open: boolean };
 
 // The sessions under id, nearest first. A close takes them along, and a move cannot go under them.
@@ -84,6 +85,8 @@ const folds: Record<Status, string> = { waiting: "A folded session waits for you
 // Index the tree once, then aggregate each subtree before emitting visible rows.
 export function sessionTree(sessions: SessionStarted[], own: Map<string, Status>, starting: (id: string) => boolean,
   focus: string | undefined, folded: ReadonlySet<string>, openIdle: ReadonlySet<string>): TreeRow[] {
+  const council = sessions.filter(item => !item.parent);
+  if (council.length > 1) return councilRows(sessions, council, own, starting, focus, openIdle);
   const byId = new Map(sessions.map(item => [item.session, item]));
   const children = new Map<string | undefined, SessionStarted[]>();
   for (const item of sessions) {
@@ -135,4 +138,22 @@ export function sessionTree(sessions: SessionStarted[], own: Map<string, Status>
   }
   walk(undefined, 0);
   return rows;
+}
+
+// A room that several members run lists them first and then its crew in one flat list, the working ones on top and the
+// resting ones folded. Each crew row counts the sessions under it.
+function councilRows(sessions: SessionStarted[], council: SessionStarted[], own: Map<string, Status>, starting: (id: string) => boolean,
+  focus: string | undefined, openIdle: ReadonlySet<string>): TreeRow[] {
+  const row = (session: SessionStarted): TreeRow => {
+    const state = own.get(session.session) ?? "idle";
+    return { kind: "session", session, depth: 0, parent: false, hidden: 0, state, dot: state, helpers: session.parent ? descendants(sessions, session.session).length : 0 };
+  };
+  const rests = ({ session }: SessionStarted) => (own.get(session) ?? "idle") === "idle" && !starting(session) && session !== focus;
+  const crew = sessions.filter(item => item.parent);
+  const active = crew.filter(item => !rests(item)).sort((a, b) => urgency(own.get(a.session) ?? "idle") - urgency(own.get(b.session) ?? "idle"));
+  const resting = crew.filter(rests), open = openIdle.has("crew");
+  const working = crew.filter(item => own.get(item.session) === "working").length;
+  return [{ kind: "heading", label: "Council" }, ...council.map(row),
+    ...(crew.length ? [{ kind: "heading" as const, label: "Crew", ...(working && { note: `${working} working` }) }] : []), ...active.map(row),
+    ...(resting.length ? [{ kind: "idle" as const, key: "crew", depth: 0, count: resting.length, open }] : []), ...(open ? resting.map(row) : [])];
 }

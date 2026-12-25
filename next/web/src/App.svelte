@@ -307,7 +307,7 @@
   const folded = new SvelteSet<string>();
   const openIdle = new SvelteSet<string>();
   type SessionListRow = TreeRow | { kind: "new-session" };
-  const treeKey = (entry: SessionListRow) => entry.kind === "new-session" ? "new-session" : entry.kind === "idle" ? `idle ${entry.key}` : entry.session.session;
+  const treeKey = (entry: SessionListRow) => entry.kind === "new-session" ? "new-session" : entry.kind === "idle" ? `idle ${entry.key}` : entry.kind === "heading" ? `heading ${entry.label}` : entry.session.session;
   // A row's menu of actions. A right click or the Menu key opens it at the pointer, and the row's More button opens it
   // under the button. It closes with its session, and a button that opened it toggles it.
   let acting: { session: string; anchor: DOMRect; side: "start" | "end"; trigger: HTMLElement } | undefined = $state();
@@ -607,7 +607,9 @@
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp" || !members) return;
     event.preventDefault();
     const index = walkingTo ?? sessionRows.findIndex(entry => treeKey(entry) === event.currentTarget.dataset.key);
-    const next = Math.max(0, Math.min(sessionRows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    let next = Math.max(0, Math.min(sessionRows.length - 1, index + step));
+    if (sessionRows[next].kind === "heading") next = next ? next + step : index; // Nothing to focus on a heading.
     // The tree can change while the list scrolls, so the row is found again by its key, never by its old index.
     const key = treeKey(sessionRows[next]);
     const target = () => members?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
@@ -753,7 +755,9 @@
         return { name: item.name, root: !item.parent, status: state === "idle" ? "" : state === "failed" ? `Failed · ${status(item.session)}` : status(item.session) }; })
       .sort((a, b) => Number(b.root) - Number(a.root) || a.name.localeCompare(b.name));
     // Bare @ + Enter should always pick an individual, never broadcast.
-    options.splice(1, 0, { name: "everyone", root: false, status: size === 1 ? "1 open session" : `All ${size} open sessions` });
+    const members = options.filter(option => option.root).length;
+    options.splice(members, 0, { name: "everyone", root: false, status: size === 1 ? "1 open session" : `All ${size} open sessions` });
+    if (members > 1) options.unshift({ name: "council", root: false, status: "Whichever member is free" });
     return options;
   });
   let title = $derived(lost ? "Not found" : !room ? "Home" : session ? store?.names.get(session) ?? "Session" : roomName);
@@ -959,9 +963,10 @@
         {#snippet row(entry: SessionListRow)}
         {#if entry.kind === "new-session"}<button type="button" class="new-session" data-key={treeKey(entry)} onkeydown={walkTree}
           onclick={() => openNew("session")}><Icon name="plus" size={14} />New session</button>
+        {:else if entry.kind === "heading"}<p class="group">{entry.label}{#if entry.note}<span>{entry.note}</span>{/if}</p>
         {:else if entry.kind === "idle"}<button type="button" class="idle" data-key={treeKey(entry)} aria-expanded={entry.open} style:--depth={entry.depth} style:padding-left="{6 + entry.depth * 20}px" onkeydown={walkTree}
-          onclick={() => { if (!openIdle.delete(entry.key)) openIdle.add(entry.key); }}><Icon name="chevron" size={12} />{count(entry.count, "idle session")}</button>
-        {:else}{@const { session: item, depth, parent, hidden, state, dot, mark } = entry}
+          onclick={() => { if (!openIdle.delete(entry.key)) openIdle.add(entry.key); }}><Icon name="chevron" size={12} />{entry.key === "crew" ? `${entry.count} resting` : count(entry.count, "idle session")}</button>
+        {:else}{@const { session: item, depth, parent, hidden, state, dot, mark, helpers } = entry}
         <div class="row" style:--depth={depth}>{#if parent}<button type="button" class="fold" aria-expanded={!hidden} style:left="{6 + depth * 20}px"
           aria-label={hidden ? `Show ${count(hidden, "session")} under ${item.name}` : `Hide the sessions under ${item.name}`}
           title={hidden ? `${count(hidden, "session")} folded` : "Fold"} onclick={() => { if (!folded.delete(item.session)) folded.add(item.session); }}
@@ -971,7 +976,7 @@
           onclick={openSession} oncontextmenu={event => act(event, item.session, item.parent, new DOMRect(event.clientX, event.clientY), "start")}
           onkeydown={event => { void walkTree(event); if (parent) fold(event, item.session); }}
           aria-current={session === item.session ? "page" : undefined} title={item.profile} style:padding-left="{34 + depth * 20 + (hidden ? String(hidden).length * 7 : 0)}px">
-          <SessionRow name={item.name} root={!item.parent} {state} {dot} line={rowLine(item.session)} {mark} /></a>
+          <SessionRow name={item.name} root={!item.parent} {state} {dot} line={helpers ? `${rowLine(item.session)} · ${count(helpers, "helper")}` : rowLine(item.session)} {mark} /></a>
           {#if jobs(item.session)}<button type="button" class="watch" aria-label={`${item.name}'s background jobs, ${jobs(item.session)} running`}
             title={`${item.name}'s background jobs, ${jobs(item.session)} running`} onclick={async event => { if (!wide.current) await showPanel(false, event.detail > 0); void jobsTool?.show(item.session); }}><Icon name="terminal" /></button>{/if}
           {#if attention.can("computers") && store?.computers.has(item.session)}<button type="button" class="watch" class:open={watching === item.session} data-watch={item.session} aria-label={`Watch ${item.name}'s computer`}
@@ -1110,6 +1115,8 @@
   .pages .count, .pages :global(.count) { position: static; margin-left: auto; }
   a.member[aria-current="page"] { background: var(--selected); }
   .tree { flex: 1; min-height: 0; }
+  .group { display: flex; justify-content: space-between; margin: 0; padding: 12px 16px 6px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+  .group span { font-weight: 400; }
   .new-session { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; height: 48px; padding: 0 16px 0 34px;
     color: var(--muted); font-size: 13px; cursor: pointer; }
   @media (hover: hover) { .new-session:hover { background: var(--hover); color: var(--text); } }

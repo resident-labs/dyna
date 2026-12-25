@@ -188,7 +188,7 @@ func (s *Store) ContextChildren(ctx context.Context, id contract.SessionID) ([]C
 }
 
 // ContextContacts lists the parent and open siblings in creation order.
-// A root's siblings are the open roots of other open rooms.
+// A member's siblings are the other open rooms, each as its root with its first member's profile.
 func (s *Store) ContextContacts(ctx context.Context, id contract.SessionID) (ContextContacts, error) {
 	var out ContextContacts
 	var parentID contract.SessionID
@@ -200,7 +200,8 @@ func (s *Store) ContextContacts(ctx context.Context, id contract.SessionID) (Con
 	query := `SELECT '','',name,profile FROM sessions WHERE parent=? AND id<>? AND closed_at IS NULL ORDER BY created_at,id`
 	args := []any{parentID, id}
 	if err == sql.ErrNoRows {
-		query = `SELECT r.name,r.wants,s.name,s.profile FROM sessions s JOIN rooms r ON r.id=s.room JOIN sessions viewer ON viewer.id=? WHERE viewer.parent IS NULL AND s.parent IS NULL AND s.room<>viewer.room AND s.state='open' AND s.closed_at IS NULL AND r.state='open' ORDER BY s.created_at,s.id`
+		query = `SELECT r.name,r.wants,'root',s.profile FROM sessions s JOIN rooms r ON r.id=s.room JOIN sessions viewer ON viewer.id=? WHERE viewer.parent IS NULL AND s.parent IS NULL AND s.room<>viewer.room AND s.state='open' AND s.closed_at IS NULL AND r.state='open'
+			AND NOT EXISTS (SELECT 1 FROM sessions o WHERE o.room=s.room AND o.parent IS NULL AND o.closed_at IS NULL AND (o.created_at,o.id)<(s.created_at,s.id)) ORDER BY s.created_at,s.id`
 		args = []any{id}
 	} else {
 		out.Parent = &parent

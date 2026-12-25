@@ -127,7 +127,7 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 				return err
 			}
 		}
-		if parent == "" && session.NewRoomName == "" {
+		if session.Perspective != "" {
 			if err := checkCouncilCaller(ctx, tx, event); err != nil {
 				return err
 			}

@@ -165,12 +165,16 @@ func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries [
 			if err != nil {
 				return err
 			}
+			refused := &ChainError{Message: "only a room's root posts to another room: one plain-text post in that room's feed that mentions only its root, with no reply or attachment"}
+			if len(deliveries) != 1 {
+				return refused
+			}
 			var target contract.SessionID
 			if err := tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE room=? AND parent IS NULL AND closed_at IS NULL ORDER BY id=? DESC LIMIT 1`, event.Room, deliveries[0].To.Session).Scan(&target); err != nil {
 				return err
 			}
-			if event.From.Kind != contract.PrincipalSession || parent.Valid || sourceRoom == event.Room || len(deliveries) != 1 || deliveries[0].To.Session != target || deliveries[0].To.Kind != contract.PrincipalSession || deliveries[0].Surface != contract.SurfaceFeed || deliveries[0].Reply.Kind != contract.ReplyPost || len(post.Mentions) != 1 || post.Mentions[0] != deliveries[0].To || post.Home.Kind != contract.ConversationFeed || post.Home.Session != "" || post.ReplyTo != "" || len(post.Attachments) != 0 || strings.TrimSpace(post.Text) == "" {
-				return &ChainError{Message: "only a room's root posts to another room: one plain-text post in that room's feed that mentions only its root, with no reply or attachment"}
+			if event.From.Kind != contract.PrincipalSession || parent.Valid || sourceRoom == event.Room || deliveries[0].To.Session != target || deliveries[0].To.Kind != contract.PrincipalSession || deliveries[0].Surface != contract.SurfaceFeed || deliveries[0].Reply.Kind != contract.ReplyPost || len(post.Mentions) != 1 || post.Mentions[0] != deliveries[0].To || post.Home.Kind != contract.ConversationFeed || post.Home.Session != "" || post.ReplyTo != "" || len(post.Attachments) != 0 || strings.TrimSpace(post.Text) == "" {
+				return refused
 			}
 			var targetName contract.RoomName
 			if err := tx.QueryRowContext(ctx, "SELECT name FROM rooms WHERE id=? AND state='open'", event.Room).Scan(&targetName); err != nil {

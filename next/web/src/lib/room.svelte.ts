@@ -434,6 +434,11 @@ export class RoomStore {
         if (changed) this.sessions.set(event.body.session, { ...changed, profile: event.body.profile });
         break;
       }
+      case "council.changed": {
+        const { session, perspective, parent } = event.body, changed = this.sessions.get(session);
+        if (changed) this.sessions.set(session, { ...changed, parent, perspective });
+        break;
+      }
       case "session.moved": {
         const moved = this.sessions.get(event.body.session);
         if (moved) this.sessions.set(event.body.session, { ...moved, parent: event.body.newParent });

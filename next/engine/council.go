@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strings"
 
@@ -21,7 +20,7 @@ func councilProblem(err error) *contract.Error {
 		return &contract.Error{Code: contract.ErrForbidden, Message: "only the owner and the room's members do that; ask your parent"}
 	case errors.Is(err, store.ErrVoteAnswered):
 		return &contract.Error{Code: contract.ErrConflict, Message: err.Error()}
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, store.ErrNotFound):
 		return &contract.Error{Code: contract.ErrNotFound, Message: "no such vote asked you anything"}
 	}
 	return failure(err)
@@ -33,7 +32,7 @@ func (s *Service) CouncilAdd(ctx context.Context, caller contract.Principal, req
 	if problem := contract.CheckPerspective(req.Perspective); problem != "" {
 		return response, invalid(problem)
 	}
-	if problem := s.requireRoot(ctx, caller, req.Room); problem != nil {
+	if problem := s.roomAdmin(ctx, caller, req.Room); problem != nil {
 		return response, problem
 	}
 	if req.Session == "" {
@@ -98,7 +97,7 @@ func (s *Service) CouncilRemove(ctx context.Context, caller contract.Principal, 
 }
 
 func (s *Service) changeCouncil(ctx context.Context, caller contract.Principal, session store.Session, body contract.CouncilChanged, change func(context.Context, contract.Event) error) *contract.Error {
-	if problem := s.requireRoot(ctx, caller, session.Room); problem != nil {
+	if problem := s.roomAdmin(ctx, caller, session.Room); problem != nil {
 		return problem
 	}
 	event, err := s.event(session.Room, caller, body)
@@ -129,7 +128,7 @@ func (s *Service) CouncilAsk(ctx context.Context, caller contract.Principal, req
 	if strings.TrimSpace(req.Question) == "" {
 		return response, invalid("a question is required")
 	}
-	if problem := s.requireRoot(ctx, caller, req.Room); problem != nil {
+	if problem := s.roomAdmin(ctx, caller, req.Room); problem != nil {
 		return response, problem
 	}
 	now := s.now()

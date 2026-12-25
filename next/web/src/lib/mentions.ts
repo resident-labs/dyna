@@ -5,7 +5,7 @@
 // Each name counts once. The engine resolves a bare name in the post's room. It reads @parent, @children
 // @siblings and @everyone as groups and @root as the room's root, so a session with a group name, or a session
 // named root that is not the room's root, gets no mention.
-const groups = new Set(["parent", "children", "siblings", "everyone"]);
+const groups = new Set(["council", "parent", "children", "siblings", "everyone"]);
 export const mentionable = ({ name, parent }: { name: string; parent?: string }) => !groups.has(name) && !(name === "root" && parent);
 const opensName = (before: string | undefined) => !before || /[\s(]/.test(before);
 // The name an @ opens, given the character before it and the text after it. Empty when it opens none.
@@ -67,6 +67,7 @@ export function parseMentions(draft: string, sessions: Iterable<{ name: string; 
   const open = [...sessions];
   const names = new Set([...oldNames, ...open.filter(mentionable).map(({ name }) => name)]);
   if (open.length) names.add("everyone");
+  if (open.filter(({ parent }) => !parent).length > 1) names.add("council").add("root");
   const { text, hits } = draftMentions(draft, names);
   return { text: text.trim(), mentions: [...new Set(hits.map(hit => hit.name))] };
 }
