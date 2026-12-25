@@ -81,6 +81,10 @@ func (s *Service) SessionRename(ctx context.Context, caller contract.Principal, 
 	if errors.Is(err, store.ErrTreeForbidden) {
 		return response, &contract.Error{Code: contract.ErrForbidden, Message: fmt.Sprintf("session %s is not under you; you manage only sessions below you, so ask your parent", target.Name)}
 	}
+	var tree *store.TreeError
+	if errors.As(err, &tree) {
+		return response, invalid(tree.Error())
+	}
 	if err != nil {
 		return response, failure(err)
 	}

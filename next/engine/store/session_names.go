@@ -127,6 +127,9 @@ func (s *Store) RenameSession(ctx context.Context, event contract.Event) (string
 				return err
 			}
 		}
+		if body.Name != current && current == "root" {
+			return &TreeError{Message: "a room's root keeps its name; only its job line can change"}
+		}
 		if body.Name != current {
 			body.Previous = current
 			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET name=?,old_name=? WHERE id=?", body.Name, current, body.Session); err != nil {
