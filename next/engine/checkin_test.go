@@ -49,7 +49,7 @@ func newGoalRig(t *testing.T) *goalRig {
 		t.Fatal(e)
 	}
 	r.room = created.Room
-	lead, e := r.s.SessionStart(r.ctx, ownerCaller, contract.SessionStartRequest{Room: r.room, Name: "lead", Profile: "test", Brief: "lead the work", Goal: "Do the work"})
+	lead, e := r.s.startSession(r.ctx, ownerCaller, contract.SessionStartRequest{Room: r.room, Name: "lead", Profile: "test", Brief: "lead the work"}, "", 0, 0) // holds no goal yet
 	if e != nil {
 		t.Fatal(e)
 	}

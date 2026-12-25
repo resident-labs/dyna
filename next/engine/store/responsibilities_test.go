@@ -22,7 +22,7 @@ func responsibilityStore(t *testing.T) *Store {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	if _, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('root','r','root',NULL,'p','open','',0),('s','r','s','root','p','open','',0),('other','r','other','root','p','open','',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('root','r','root',NULL,'p','open',0),('s','r','s','root','p','open',0),('other','r','other','root','p','open',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('b','s','','agent','ready','','',0,0,'run');`); err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestHeldSessionsDoNotFillTheCandidateLimit(t *testing.T) {
 	ctx := context.Background()
 	s := responsibilityStore(t)
 	for i := range 300 {
-		if _, err := s.writer.Exec(fmt.Sprintf(`INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('h%d','r','h%d','root','p','open','',0);
+		if _, err := s.writer.Exec(fmt.Sprintf(`INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('h%d','r','h%d','root','p','open',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('bh%d','h%d','','agent','stopped','','',0,1,'stop');
 INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',%d,'h%d','x','y','active',0,0)`, i, i, i, i, 100+i, i)); err != nil {
 			t.Fatal(err)

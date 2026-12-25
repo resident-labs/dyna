@@ -71,7 +71,7 @@ esac
 			if err := st.Write(ctx, func(tx *sql.Tx) error {
 				_, err := tx.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,maintained_at) VALUES('h','','ready',64,137438953472,1099511627776,?,?);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0);
+INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','h','','agent','creating','','',0,0)`, now.UnixMilli(), now.UnixMilli())
 				return err
 			}); err != nil {

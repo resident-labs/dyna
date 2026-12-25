@@ -1,6 +1,6 @@
 <script lang="ts">
   import VoiceWidget from "./lib/voice/VoiceWidget.svelte";
-  import { jobLine, type CommandContext } from "./lib/composer-commands.ts";
+  import { goalLine, type CommandContext } from "./lib/composer-commands.ts";
   import { roomIsLive } from "./lib/source.ts";
   import { railRooms } from "./lib/rooms.ts";
   import { paneCounts, roomRoute, settingsRoute } from "./lib/routes.ts";
@@ -414,7 +414,7 @@
       dm: !!dm,
       start: async (profile, brief) => {
         submitted = capture();
-        const result = await call("session.start", { clientId: crypto.randomUUID(), room: targetRoom, profile, brief, goal: jobLine(brief) });
+        const result = await call("session.start", { clientId: crypto.randomUUID(), room: targetRoom, profile, brief, goal: goalLine(brief) });
         startingBriefs[result.session] = brief;
         openLocation(targetRoom, result.session);
       },
@@ -632,10 +632,11 @@
       default: return reason ? waits[reason] : starting(id) ? store?.startLine(id) ?? "Starting" : store?.boxes.get(id) === "stopped" ? "Asleep" : "";
     }
   };
-  // A row's line: what needs the owner or stops the session, else its job. The dot says that it works.
-  const rowLine = (id: string) => {
-    const job = store?.sessions.get(id)?.goal, state = store?.status(id);
-    return !job || state === "waiting" || state === "failed" || store?.pendingReasons.get(id) ? status(id) : job;
+  // A row's line: what needs the owner or stops the session, else its goal. The dot says that it works. A session that holds
+  // no goal now shows its last one, dimmed.
+  const rowGoal = (id: string) => {
+    const state = store?.status(id);
+    return state === "waiting" || state === "failed" || store?.pendingReasons.get(id) ? undefined : store?.sessions.get(id)?.goal;
   };
   // A DM's header says the status word in every state, as the live line can be scrolled out of view; the live line and
   // About say what the session does. A failed session has no live line, so the header gives its reason.
@@ -971,7 +972,7 @@
           onclick={openSession} oncontextmenu={event => act(event, item.session, item.parent, new DOMRect(event.clientX, event.clientY), "start")}
           onkeydown={event => { void walkTree(event); if (parent) fold(event, item.session); }}
           aria-current={session === item.session ? "page" : undefined} title={item.profile} style:padding-left="{34 + depth * 20 + (hidden ? String(hidden).length * 7 : 0)}px">
-          <SessionRow name={item.name} root={!item.parent} {state} {dot} line={rowLine(item.session)} {mark} /></a>
+          <SessionRow name={item.name} root={!item.parent} {state} {dot} line={rowGoal(item.session) || status(item.session)} dim={!!rowGoal(item.session) && !store?.goals.has(item.session)} {mark} /></a>
           {#if jobs(item.session)}<button type="button" class="watch" aria-label={`${item.name}'s background jobs, ${jobs(item.session)} running`}
             title={`${item.name}'s background jobs, ${jobs(item.session)} running`} onclick={async event => { if (!wide.current) await showPanel(false, event.detail > 0); void jobsTool?.show(item.session); }}><Icon name="terminal" /></button>{/if}
           {#if attention.can("computers") && store?.computers.has(item.session)}<button type="button" class="watch" class:open={watching === item.session} data-watch={item.session} aria-label={`Watch ${item.name}'s computer`}

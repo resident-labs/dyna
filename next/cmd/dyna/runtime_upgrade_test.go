@@ -39,7 +39,7 @@ func TestRuntimeUpgradePreviewAndBootstrapProof(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes,paused_at) VALUES('room','room',0,0,0,1);
- INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('session','room','session','p','open','',0);
+ INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('session','room','session','p','open',0);
  INSERT INTO agents(id,session,turn,name,state,started_at) VALUES('agent','session','','worker','running',1)`)
 	badHost := box.Layout{HostData: t.TempDir()}
 	if err := os.WriteFile(badHost.ProviderScratch(), []byte("occupied"), 0600); err != nil {

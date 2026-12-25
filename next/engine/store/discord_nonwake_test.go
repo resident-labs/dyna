@@ -18,7 +18,7 @@ func TestReviewDiscordNonWakeHead(t *testing.T) {
 	if err := s.CreateRoom(ctx, "room", "room", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','room','s','p','open','',0); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','','agent','ready','','',0,0)`); err != nil {
+	if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','room','s','p','open',0); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','','agent','ready','','',0,0)`); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"old", "new"} {

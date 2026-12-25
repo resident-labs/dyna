@@ -109,7 +109,7 @@ func assertVolumeOwnerFencesUse(t *testing.T, f *restartFixture) {
 
 func admitOtherWhileVolumeOwned(t *testing.T, f *restartFixture) *restartBarrierRepos {
 	t.Helper()
-	f.exec(t, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('other','r','other','p','open','',1);
+	f.exec(t, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('other','r','other','p','open',1);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('other-box','other','','agent','pending','','',0,0);`)
 	repos := &restartBarrierRepos{}
 	f.svc.SetRepositories(repos)

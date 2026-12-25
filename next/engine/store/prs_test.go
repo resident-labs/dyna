@@ -23,7 +23,7 @@ func TestRecordPROpenIsAtomic(t *testing.T) {
 	if err := s.AddRoomRepo(ctx, "room", "owner/repo", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','room','s','p','ready','',0)"); err != nil {
+	if _, err := s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','room','s','p','ready',0)"); err != nil {
 		t.Fatal(err)
 	}
 	from := contract.Principal{Kind: contract.PrincipalSession, Session: "s"}
@@ -78,7 +78,7 @@ func TestCloseHandsPRsThroughSubtree(t *testing.T) {
 	if err := s.AddRoomRepo(ctx, "room", "owner/repo", true); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES ('root','room','root',NULL,'p','ready','',0),('parent','room','parent','root','p','ready','',0),('leaf','room','leaf','parent','p','ready','',0)")
+	_, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES ('root','room','root',NULL,'p','ready',0),('parent','room','parent','root','p','ready',0),('leaf','room','leaf','parent','p','ready',0)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestTrackPRKeepsAnOpenOwnerAndRetakesAFinishedRow(t *testing.T) {
 	if err := s.CreateRoom(ctx, "room", "room", time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES ('a','room','a',NULL,'p','ready','',0),('b','room','b','a','p','ready','',0)"); err != nil {
+	if _, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES ('a','room','a',NULL,'p','ready',0),('b','room','b','a','p','ready',0)"); err != nil {
 		t.Fatal(err)
 	}
 	row := func(session contract.SessionID) TrackedPR {
@@ -167,11 +167,11 @@ func TestOwnsPRUsesRecordedSessionOnly(t *testing.T) {
 	if err := s.CreateRoom(ctx, "room", "room", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES ('lead','room','lead','p','ready','',0),('sibling','room','sibling','p','ready','',0)")
+	_, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES ('lead','room','lead','p','ready',0),('sibling','room','sibling','p','ready',0)")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,parent,name,profile,state,goal,created_at) VALUES ('mid','room','lead','mid','p','ready','',0),('owner','room','mid','owner','p','ready','',0),('child','room','owner','child','p','ready','',0)")
+	_, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,parent,name,profile,state,created_at) VALUES ('mid','room','lead','mid','p','ready',0),('owner','room','mid','owner','p','ready',0),('child','room','owner','child','p','ready',0)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestTrackPRRecordsTheHeadBranchOnlyInItsOwnRepository(t *testing.T) {
 	if err := s.CreateRoom(ctx, "room", "room", time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','room','s','p','ready','',0)`); err != nil {
+	if _, err := s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','room','s','p','ready',0)`); err != nil {
 		t.Fatal(err)
 	}
 	for i, headRepo := range []contract.RepoName{"", "fork/repo", "OWNER/REPO"} {

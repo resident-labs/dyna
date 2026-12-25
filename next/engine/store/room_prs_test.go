@@ -68,7 +68,7 @@ func TestTrackedRoomCIIsNotDuplicated(t *testing.T) {
 	if err := s.AddRoomRepo(ctx, "room", "owner/repo", true, RoomRepoOptions{PREvents: new(true)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','room','s','p','ready','',0)`); err != nil {
+	if _, err := s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','room','s','p','ready',0)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.writer.ExecContext(ctx, `INSERT INTO pr_owners(repo,number,session,goal,approved_head) VALUES('owner/repo',1,'s','','')`); err != nil {

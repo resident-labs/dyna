@@ -25,7 +25,7 @@ func TestWaitingReasonsAndClearing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('root','r','root','p','open','',0,NULL),('a','r','a','p','open','',1,'root'),('b','r','b','p','open','',2,'a'),('c','r','c','p','open','',3,'b'); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) SELECT 'box-'||id,id,'','agent','ready','','',0,0 FROM sessions;`)
+	exec(`INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('root','r','root','p','open',0,NULL),('a','r','a','p','open',1,'root'),('b','r','b','p','open',2,'a'),('c','r','c','p','open',3,'b'); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) SELECT 'box-'||id,id,'','agent','ready','','',0,0 FROM sessions;`)
 	reason := func(id contract.SessionID) *contract.SessionWaiting {
 		t.Helper()
 		list, err := s.SessionList(ctx, contract.SessionListRequest{Room: "r"}, 0)
@@ -104,14 +104,14 @@ func TestWaitingVisualFixture(t *testing.T) {
 	if err = s.CreateRoom(ctx, "r", "Background work", time.Unix(0, 0)); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent,shell_jobs) VALUES
- ('root','r','build-lead','sol','open','',1,NULL,0),
- ('jobs','r','background-builder','sol','open','',2,'root',2),
- ('lead','r','services-lead','sol','open','',3,'root',0),
- ('worker','r','services-core','sol','open','',4,'lead',0),
- ('ask','r','release-check','sol','open','',7,'root',0),
- ('idle','r','finished-reader','sol','open','',8,'root',0),
- ('failed','r','broken-build','sol','open','',9,'root',0);
+	_, err = s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at,parent,shell_jobs) VALUES
+ ('root','r','build-lead','sol','open',1,NULL,0),
+ ('jobs','r','background-builder','sol','open',2,'root',2),
+ ('lead','r','services-lead','sol','open',3,'root',0),
+ ('worker','r','services-core','sol','open',4,'lead',0),
+ ('ask','r','release-check','sol','open',7,'root',0),
+ ('idle','r','finished-reader','sol','open',8,'root',0),
+ ('failed','r','broken-build','sol','open',9,'root',0);
  INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) SELECT 'box-'||id,id,'','agent',CASE WHEN id='failed' THEN 'failed' ELSE 'ready' END,'','',0,0 FROM sessions;
  INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('tr','root',10,'','m',0,0,0,0),('tw','worker',10,'','m',0,0,0,0);
  INSERT INTO operations(id,kind,room,by_kind,by_id,class,state,card,args,args_sha256,created_at,expires_at) VALUES('op','hostexec','r','session','ask','owner','pending','{}','{}','',0,100);`)

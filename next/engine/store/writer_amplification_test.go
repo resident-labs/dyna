@@ -16,7 +16,7 @@ func TestIdleWakeAvoidsWriterTransactions(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0);
+INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','','agent','ready','','',0,0)`)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestStopQuietBatchesCandidates(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s1','r','s1','p','open','',0),('s2','r','s2','p','open','',0);
+INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s1','r','s1','p','open',0),('s2','r','s2','p','open',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b1','s1','','agent','ready','','',0,0),('b2','s2','','agent','ready','','',0,0);
 INSERT INTO turns(id,session,started_at,ended_at,started_seq,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,shell_jobs) VALUES('t1','s1',1,2,0,'','','0','0','0','0',0),('t2','s2',1,2,0,'','','0','0','0','0',0)`)
 	if err != nil {

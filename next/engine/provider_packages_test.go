@@ -17,7 +17,7 @@ var lintPackage = contract.Addon{Kind: contract.AddonPackage, Name: "lint", Sour
 // governed provider serves keeps its box whatever packages it has.
 func TestPiPackagesHoldAPiGSessionFromAGovernedProvider(t *testing.T) {
 	r := newGateRig(t, gateProfiles)
-	sqlExec(t, r.st, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('s5','r','five','opus','open','',5,'s1')`)
+	sqlExec(t, r.st, `INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('s5','r','five','opus','open',5,'s1')`)
 	sqlExec(t, r.st, `INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES('b5','s5','','agent','ready','','',0,0,'pig')`)
 	child, err := r.st.Session(r.ctx, "s5")
 	if err != nil {

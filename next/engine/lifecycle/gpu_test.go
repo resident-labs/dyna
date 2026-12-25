@@ -39,7 +39,7 @@ func TestPassPlacesGPUBoxesOnCardsAndReleaseFreesVRAM(t *testing.T) {
 	if err := st.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(fmt.Sprintf(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,maintained_at) VALUES('h','','ready',64,137438953472,1099511627776,%[1]d,%[1]d);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s1','r','s1','p','open','',%[1]d+1),('s2','r','s2','p','open','',%[1]d+2),('s3','r','s3','p','open','',%[1]d+3),('s4','r','s4','p','open','',%[1]d+4);
+INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s1','r','s1','p','open',%[1]d+1),('s2','r','s2','p','open',%[1]d+2),('s3','r','s3','p','open',%[1]d+3),('s4','r','s4','p','open',%[1]d+4);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,gpu_gib) VALUES('b1','s1',NULL,'','agent','pending','','',%[1]d,%[1]d,8),('b2','s2',NULL,'','agent','pending','','',%[1]d,%[1]d,8),('b3','s3',NULL,'','agent','pending','','',%[1]d,%[1]d,14),('b4','s4',NULL,'','agent','pending','','',%[1]d,%[1]d,0)`, at))
 		return err
 	}); err != nil {

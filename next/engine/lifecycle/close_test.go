@@ -62,8 +62,8 @@ func newClosingRigAt(t *testing.T, dir string, from contract.BoxState, boxes Box
 	if err := st.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(fmt.Sprintf(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,maintained_at) VALUES('h','','ready',64,137438953472,1099511627776,%[1]d,%[1]d);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('root','r','root','p','open','',%[1]d);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at,repo) VALUES('s','r','s','root','p','closing','',%[1]d,'o/r');
+INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('root','r','root','p','open',%[1]d);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at,repo) VALUES('s','r','s','root','p','closing',%[1]d,'o/r');
 INSERT INTO turns(id,session,started_at,ended_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('t','s',%[1]d,%[1]d,'completed','m',0,0,0,0);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want) VALUES('b','s','h','image','agent','%[2]s','create_failed','',%[1]d,%[1]d,'close')`, at, from))
 		return err

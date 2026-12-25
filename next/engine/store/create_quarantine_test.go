@@ -20,7 +20,7 @@ func TestCreateQuarantine(t *testing.T) {
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
  INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('h','','ready',4,10000000000,100000000000,0);
- INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0);
+ INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0);
  INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','h','','agent','creating','','',0,0)`)
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +133,7 @@ func TestQuarantineDetachesWaitingBoxes(t *testing.T) {
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
  INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,create_failures) VALUES('h','','ready',4,10000000000,100000000000,0,2);
- INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0),('w','r','w','p','open','',0),('k','r','k','p','open','',0),('p','r','p','p','open','',0);
+ INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0),('w','r','w','p','open',0),('k','r','k','p','open',0),('p','r','p','p','open',0);
  INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','h','','agent','creating','','',0,0),('wait','w','h','','agent','pending','create_retry','sw',0,0),('built','k','h','img','agent','pending','','sk',0,0),('pin','p','h','','agent','pending','create_retry','sp',0,0)`)
 	if err != nil {
 		t.Fatal(err)

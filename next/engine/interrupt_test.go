@@ -20,7 +20,7 @@ func TestInterruptUsesActualSenderAncestry(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = st.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('root','r','root','p','open','',0,NULL),('parent','r','build-lead','p','open','',1,'root'),('worker','r','worker','p','open','',2,'parent'),('sibling','r','sibling','p','open','',3,'parent'),('child','r','child','p','open','',4,'worker')`)
+		_, err := tx.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('root','r','root','p','open',0,NULL),('parent','r','build-lead','p','open',1,'root'),('worker','r','worker','p','open',2,'parent'),('sibling','r','sibling','p','open',3,'parent'),('child','r','child','p','open',4,'worker')`)
 		return err
 	})
 	if err != nil {

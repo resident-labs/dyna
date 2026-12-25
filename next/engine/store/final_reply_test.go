@@ -65,7 +65,7 @@ func TestEndTurnFinalReply(t *testing.T) {
 			case "unnamed":
 				jobs = 1
 			case "child":
-				if _, err := s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('grand','room','grand','p','open','',0,'child'); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('g','grand','','agent','ready','','',0,0)"); err != nil {
+				if _, err := s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('grand','room','grand','p','open',0,'child'); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('g','grand','','agent','ready','','',0,0)"); err != nil {
 					t.Fatal(err)
 				}
 				brief := contract.Event{ID: "grand-brief", Time: now, Room: "room", From: endTurnChild, Body: contract.PostCreated{Text: "work", Home: endTurnFeed}}
@@ -140,7 +140,7 @@ func TestEndTurnIgnoresPostBeforeTurnStart(t *testing.T) {
 		if err := s.CreateRoom(ctx, "room", "room", now); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('parent','room','parent','p','open','',0,NULL),('child','room','child','p','open','',0,'parent'); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','child','','agent','ready','','',0,0)"); err != nil {
+		if _, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('parent','room','parent','p','open',0,NULL),('child','room','child','p','open',0,'parent'); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','child','','agent','ready','','',0,0)"); err != nil {
 			t.Fatal(err)
 		}
 		parent := contract.Principal{Kind: contract.PrincipalSession, Session: "parent"}
@@ -193,12 +193,12 @@ func TestEndTurnReplyWaitsWhileTheSessionStillWaits(t *testing.T) {
 	}{
 		{"finished", "", 0, contract.TurnCompleted, true},
 		{"job running", "", 1, contract.TurnCompleted, false},
-		{"child at work", "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('grand','room','grand','p','open','',0,'child'); INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('g','grand',1,'','',0,0,0,0)", 0, contract.TurnCompleted, false},
-		{"closed child", "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent,closed_at) VALUES('grand','room','grand','p','closed','',0,'child',1); INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('g','grand',1,'','',0,0,0,0)", 0, contract.TurnCompleted, true},
-		{"child briefed", "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('grand','room','grand','p','open','',0,'child'); INSERT INTO deliveries(to_kind,to_id,seq,surface,reply_kind,reply_target_kind,reply_target_id,reply_home,reply_to,wake,state) VALUES('session','grand',(SELECT seq FROM events WHERE id='start'),'engine','none','','','','',1,'pending')", 0, contract.TurnCompleted, false},
-		{"child's job running", "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent,shell_jobs) VALUES('grand','room','grand','p','open','',0,'child',1)", 0, contract.TurnCompleted, false},
-		{"child still waits itself", "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('grand','room','grand','p','open','',0,'child'); INSERT INTO replies_owed(session,replies) VALUES('grand','[]')", 0, contract.TurnCompleted, false},
-		{"child stopped while it owes", "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent,model_retry_at) VALUES('grand','room','grand','p','open','',0,'child',-1); INSERT INTO replies_owed(session,replies) VALUES('grand','[]')", 0, contract.TurnCompleted, true},
+		{"child at work", "INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('grand','room','grand','p','open',0,'child'); INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('g','grand',1,'','',0,0,0,0)", 0, contract.TurnCompleted, false},
+		{"closed child", "INSERT INTO sessions(id,room,name,profile,state,created_at,parent,closed_at) VALUES('grand','room','grand','p','closed',0,'child',1); INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('g','grand',1,'','',0,0,0,0)", 0, contract.TurnCompleted, true},
+		{"child briefed", "INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('grand','room','grand','p','open',0,'child'); INSERT INTO deliveries(to_kind,to_id,seq,surface,reply_kind,reply_target_kind,reply_target_id,reply_home,reply_to,wake,state) VALUES('session','grand',(SELECT seq FROM events WHERE id='start'),'engine','none','','','','',1,'pending')", 0, contract.TurnCompleted, false},
+		{"child's job running", "INSERT INTO sessions(id,room,name,profile,state,created_at,parent,shell_jobs) VALUES('grand','room','grand','p','open',0,'child',1)", 0, contract.TurnCompleted, false},
+		{"child still waits itself", "INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('grand','room','grand','p','open',0,'child'); INSERT INTO replies_owed(session,replies) VALUES('grand','[]')", 0, contract.TurnCompleted, false},
+		{"child stopped while it owes", "INSERT INTO sessions(id,room,name,profile,state,created_at,parent,model_retry_at) VALUES('grand','room','grand','p','open',0,'child',-1); INSERT INTO replies_owed(session,replies) VALUES('grand','[]')", 0, contract.TurnCompleted, true},
 		{"own input unread", "INSERT INTO deliveries(to_kind,to_id,seq,surface,reply_kind,reply_target_kind,reply_target_id,reply_home,reply_to,wake,state) VALUES('session','child',(SELECT seq FROM events WHERE id='start'),'engine','none','','','','',1,'pending')", 0, contract.TurnCompleted, true},
 		{"failed with a job running", "", 1, contract.TurnFailed, true},
 		{"stopped with a job running", "", 1, contract.TurnStopped, true},
@@ -214,7 +214,7 @@ func TestEndTurnReplyWaitsWhileTheSessionStillWaits(t *testing.T) {
 			if err := s.CreateRoom(ctx, "room", "room", now); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('parent','room','parent','p','open','',0,NULL),('child','room','child','p','open','',0,'parent'); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','child','','agent','ready','','',0,0)"); err != nil {
+			if _, err := s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('parent','room','parent','p','open',0,NULL),('child','room','child','p','open',0,'parent'); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','child','','agent','ready','','',0,0)"); err != nil {
 				t.Fatal(err)
 			}
 			parent := contract.Principal{Kind: contract.PrincipalSession, Session: "parent"}

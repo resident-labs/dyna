@@ -153,7 +153,7 @@ func newGateRig(t *testing.T, profiles string) *gateRig {
 	}
 	if err := st.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,1,1),('other','other',0,1,1);
- INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s1','r','one','opus','open','',1),('s2','other','two','opus','open','',2),('s3','r','three','glm','open','',3);
+ INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s1','r','one','opus','open',1),('s2','other','two','opus','open',2),('s3','r','three','glm','open',3);
  INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES('b1','s1','','agent','ready','','',0,0,'pig'),('b2','s2','','agent','ready','','',0,0,'pig'),('b3','s3','','agent','ready','','',0,0,'pig')`)
 		return err
 	}); err != nil {

@@ -155,7 +155,7 @@ func TestProfileWrites(t *testing.T) {
 		if _, err := tx.Exec("INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,1,1)"); err != nil {
 			return err
 		}
-		_, err := tx.Exec("INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','new','closing','',0)")
+		_, err := tx.Exec("INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','new','closing',0)")
 		return err
 	}); err != nil {
 		t.Fatal(err)

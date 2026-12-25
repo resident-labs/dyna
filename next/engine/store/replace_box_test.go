@@ -33,7 +33,7 @@ func TestReplacementRetainsAllAllocationsAcrossReopen(t *testing.T) {
 	}
 	defer func() { s.Close() }()
 	if _, err := s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
- INSERT INTO sessions(id,room,name,profile,state,goal,created_at,repo,model_retry_at,model_retries) VALUES('s','r','s','p','open','goal',0,'o/repo',123,2);
+ INSERT INTO sessions(id,room,name,profile,state,created_at,repo,model_retry_at,model_retries) VALUES('s','r','s','p','open',0,'o/repo',123,2);
  INSERT INTO session_branches(repo,branch,session,created_at) VALUES('o/repo','work','s',0);
  INSERT INTO turns(id,session,started_at,ended_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('previous','s',1,2,'completed','m',0,0,0,0);
  INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('b','s','','agent','failed','','',0,0,'stop');` + replacementHosts + `UPDATE turns SET harness='agy'; UPDATE boxes SET harness='agy',agy=1`); err != nil {

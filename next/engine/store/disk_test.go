@@ -19,8 +19,8 @@ func diskStore(t *testing.T) *Store {
 	}
 	t.Cleanup(func() { s.Close() })
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r1','r1',0,0,0),('r2','r2',0,0,0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('root1','r1','root',NULL,'p','open','',0),('root2','r2','root',NULL,'p','open','',0),('worker','r1','worker','root1','p','open','',0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at,closed_at) VALUES('gone','r2','gone',NULL,'p','closed','',0,1);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('root1','r1','root',NULL,'p','open',0),('root2','r2','root',NULL,'p','open',0),('worker','r1','worker','root1','p','open',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at,closed_at) VALUES('gone','r2','gone',NULL,'p','closed',0,1);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('b1','root1','','agent','stopped','','',0,0,'stop'),('b2','root2','','agent','stopped','','',0,0,'stop');
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('h','','ready',1,1,0,0)`)
 	if err != nil {

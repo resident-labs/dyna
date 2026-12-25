@@ -10,7 +10,7 @@ import (
 
 const (
 	addPR        = "INSERT INTO repos(repo,default_room) VALUES('repo','r'); INSERT INTO pr_owners(repo,number,session,goal,approved_head) VALUES('repo',1,'s','','')"
-	addChild     = "INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('c','r','c','s','p','open','',0)"
+	addChild     = "INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('c','r','c','s','p','open',0)"
 	addDelivery  = `INSERT INTO events(id,room,at,from_kind,from_id,type,body) VALUES('e','r',0,'engine','','post.created',x'7b7d'); INSERT INTO deliveries(to_kind,to_id,seq,surface,reply_kind,reply_target_kind,reply_target_id,reply_home,reply_to,wake,state) VALUES('session','s',last_insert_rowid(),'session','none','','','','',0,'pending')`
 	addOperation = "INSERT INTO operations(id,kind,room,by_kind,by_id,class,state,card,args,args_sha256,created_at,expires_at) VALUES('o','x','r','session','s','owner','pending',x'00',x'00',x'00',0,1)"
 	addGoal      = "INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',1,'s','x','y','active',0,0)"
@@ -51,7 +51,7 @@ func TestDormantCloseEligibility(t *testing.T) {
 			}
 			defer s.Close()
 			_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('root','r','root',NULL,'p','open','',0),('s','r','s','root','p','open','',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('root','r','root',NULL,'p','open',0),('s','r','s','root','p','open',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('b','s','','agent','stopped','','',0,0,'stop');` + tc.change)
 			if err != nil {
 				t.Fatal(err)
@@ -88,9 +88,9 @@ func TestDormantSweepTakesTwoHundred(t *testing.T) {
 	}
 	defer s.Close()
 	var seed strings.Builder
-	seed.WriteString("INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0); INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('root','r','root',NULL,'p','open','',0);")
+	seed.WriteString("INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0); INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('root','r','root',NULL,'p','open',0);")
 	for i := range 201 {
-		fmt.Fprintf(&seed, "INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('s%d','r','s%d','root','p','open','',0); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('b%d','s%d','','agent','stopped','','',0,0,'stop');", i, i, i, i)
+		fmt.Fprintf(&seed, "INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('s%d','r','s%d','root','p','open',0); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('b%d','s%d','','agent','stopped','','',0,0,'stop');", i, i, i, i)
 	}
 	if _, err := s.writer.Exec(seed.String()); err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func evictStore(t *testing.T) *Store {
 	t.Cleanup(func() { s.Close() })
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,disk_low_since) VALUES('h','','ready',1,1,10737418240,0,1),('fine','','ready',1,1,107374182400,0,0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('root','r','root',NULL,'p','open','',0),('s','r','s','root','p','open','',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('root','r','root',NULL,'p','open',0),('s','r','s','root','p','open',0);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want) VALUES('rb','root','h','','agent','stopped','','',0,0,'stop'),('b','s','h','','agent','stopped','','',0,999999999,'stop');` + addPR)
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestDiskEvictionTakesOldestAndPaces(t *testing.T) {
 		if updated == 50 {
 			host = "fine" // The oldest box of all sits on a host with room.
 		}
-		_, err := s.writer.Exec(fmt.Sprintf("INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('s%d','r','s%d','root','p','open','',0); INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want) VALUES('b%d','s%d','%s','','agent','stopped','','',0,%d,'stop')", i, i, i, i, host, updated))
+		_, err := s.writer.Exec(fmt.Sprintf("INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('s%d','r','s%d','root','p','open',0); INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want) VALUES('b%d','s%d','%s','','agent','stopped','','',0,%d,'stop')", i, i, i, i, host, updated))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,7 +242,7 @@ func TestDiskEvictionStopsWhenClosesKeepFailing(t *testing.T) {
 	ctx := context.Background()
 	s := evictStore(t)
 	for i := range 8 {
-		_, err := s.writer.Exec(fmt.Sprintf("INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('x%d','r','x%d','root','p','closing','',0); INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want) VALUES('xb%d','x%d','h','','agent','closing','','',0,0,'close')", i, i, i, i))
+		_, err := s.writer.Exec(fmt.Sprintf("INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('x%d','r','x%d','root','p','closing',0); INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want) VALUES('xb%d','x%d','h','','agent','closing','','',0,0,'close')", i, i, i, i))
 		if err != nil {
 			t.Fatal(err)
 		}

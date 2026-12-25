@@ -22,7 +22,7 @@ func TestCheckinGoalItemCounts(t *testing.T) {
 	}
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('holder','r','holder','p','open','',1);
+			INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('holder','r','holder','p','open',1);
 			INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('box','holder','','agent','ready','','',0,0);
 			INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',40,'holder','standing work','new input','active',1,1);
 		`)
@@ -87,7 +87,7 @@ func TestCheckinReportsAnIdleHolderUnlessSomethingWillMoveIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := responsibilityStore(t)
-			if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('child','r','child','s','p','open','',1);
+			if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('child','r','child','s','p','open',1);
 				INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('rb','root','','agent','ready','','rb',0,0),('cb','child','','agent','ready','','cb',0,0);
 				INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',1,'s','ship it','shipped','active',1,1);
 				INSERT INTO goal_items(room,goal,number,text,state,created_at,updated_at) VALUES('r',1,1,'step','open',1,1);` + tc.change); err != nil {

@@ -18,7 +18,7 @@ func TestPostReceiptsDerivedWait(t *testing.T) {
 	if err = s.CreateRoom(ctx, "r", "r", now); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','builder','p','open','',0);
+	_, err = s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','builder','p','open',0);
  INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','','agent','ready','','',0,0);
  INSERT INTO turns(id,session,started_at,ended_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('t','s',0,980000,'done','',0,0,0,0)`)
 	if err != nil {

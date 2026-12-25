@@ -15,8 +15,8 @@ func TestStandingUpgradeKeepsFiniteDeadlineAndMembers(t *testing.T) {
  DROP TABLE task_sessions; DROP TABLE task_cycles;
  UPDATE meta SET value='158' WHERE key='schema_version';
  INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',1,1,1);
- INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES
- ('root','r','root',NULL,'p','open','',1), ('a','r','lead','root','p','open','A',1), ('b','r','child','a','p','open','',1);
+ INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES
+ ('root','r','root',NULL,'p','open',1), ('a','r','lead','root','p','open',1), ('b','r','child','a','p','open',1);
  INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',1,'a','A','B','active',1,1)`); err != nil {
 		t.Fatal(err)
 	}

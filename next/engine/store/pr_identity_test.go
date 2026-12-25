@@ -18,7 +18,7 @@ func TestTrackPRCaseVariantKeepsOneOwner(t *testing.T) {
 	if err = s.CreateRoom(ctx, "room", "room", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES ('owner','room','owner','p','ready','',0),('sibling','room','sibling','p','ready','',0)`)
+	_, err = s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES ('owner','room','owner','p','ready',0),('sibling','room','sibling','p','ready',0)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestExistingCaseCollisionFailsClosed(t *testing.T) {
 	if err := s.CreateRoom(ctx, "room", "room", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES ('owner','room','owner','p','ready','',0),('sibling','room','sibling','p','ready','',0);
+	_, err = s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES ('owner','room','owner','p','ready',0),('sibling','room','sibling','p','ready',0);
  INSERT INTO pr_owners(repo,number,session,goal,approved_head) VALUES('acme/app',7,'owner','',''),('Acme/App',7,'sibling','','')`)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestTrackPRCaseVariantRetakesFinishedIdentity(t *testing.T) {
 	if err := s.CreateRoom(ctx, "room", "room", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES ('owner','room','owner','p','ready','',0),('sibling','room','sibling','p','ready','',0)`)
+	_, err = s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES ('owner','room','owner','p','ready',0),('sibling','room','sibling','p','ready',0)`)
 	if err != nil {
 		t.Fatal(err)
 	}

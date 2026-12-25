@@ -10,7 +10,7 @@ import (
 func TestSessionReplaceBoxRootKeepsSessionAndOldWork(t *testing.T) {
 	f := newRestartFixture(t)
 	ctx := context.Background()
-	f.exec(t, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('root','r','root','p','open','',0);
+	f.exec(t, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('root','r','root','p','open',0);
  INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('rootbox','root','old','image','agent','ready','','',0,0);
  UPDATE sessions SET parent='root' WHERE id='s';`)
 	workspace, stack, _, _ := f.priorHost(t)

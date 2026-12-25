@@ -22,7 +22,7 @@ func TestTranscriptSentPosts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err = s.writer.Exec("INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0)")
+	_, err = s.writer.Exec("INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestTranscriptTurnIndex(t *testing.T) {
 	}
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,1,1);
-		INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0)`)
+		INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0)`)
 	if err != nil {
 		t.Fatal(err)
 	}

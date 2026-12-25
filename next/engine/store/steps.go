@@ -14,7 +14,7 @@ const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
-	167: {`ALTER TABLE sessions ADD COLUMN old_name TEXT NOT NULL DEFAULT ''`},
+	167: {`ALTER TABLE sessions ADD COLUMN old_name TEXT NOT NULL DEFAULT ''`, `ALTER TABLE sessions DROP COLUMN goal`},
 	166: {`ALTER TABLE rooms ADD COLUMN wants TEXT NOT NULL DEFAULT ''`},
 	165: {`DROP TABLE IF EXISTS visuals`},
 	164: {

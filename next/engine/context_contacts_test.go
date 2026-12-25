@@ -51,7 +51,7 @@ func TestContextContactsSiblingCap(t *testing.T) {
 				}
 				for i := range n {
 					name := fmt.Sprintf("%02d-%s", i, strings.Repeat("n", 61))
-					if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES(?,?,?,?,'open','',?,?)`, fmt.Sprint("contact-", i), r.room, name, profile, i, r.root.Session); err != nil {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES(?,?,?,?,'open',?,?)`, fmt.Sprint("contact-", i), r.room, name, profile, i, r.root.Session); err != nil {
 						return err
 					}
 					if i < 20 {

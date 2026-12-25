@@ -33,7 +33,7 @@ func (s *Service) startChild(ctx context.Context, caller contract.Principal, req
 		return contract.SessionStartResponse{}, e
 	}
 	if strings.TrimSpace(req.Goal) == "" {
-		return contract.SessionStartResponse{}, invalid("goal is required: one line that says what the job is")
+		return contract.SessionStartResponse{}, invalid("goal is required: say what the session should get done")
 	}
 	if req.Name != "" {
 		if e := checkSessionName(req.Name); e != nil {
@@ -58,7 +58,7 @@ func checkSessionName(name string) *contract.Error {
 	return nil
 }
 
-// SessionRename gives a session another name, another job line or both. Its box, branch and conversation stay.
+// SessionRename gives a session another name. Its box, branch and conversation stay.
 func (s *Service) SessionRename(ctx context.Context, caller contract.Principal, req contract.SessionRenameRequest) (contract.SessionRenameResponse, *contract.Error) {
 	var response contract.SessionRenameResponse
 	target, problem := s.managedSession(ctx, caller, req.Session)
@@ -70,10 +70,7 @@ func (s *Service) SessionRename(ctx context.Context, caller contract.Principal, 
 			return response, e
 		}
 	}
-	if e := checkGoalText("goal", req.Goal, contract.GoalTextLimit, "a post"); e != nil {
-		return response, e
-	}
-	event, err := s.event(target.Room, caller, contract.SessionRenamed{Session: target.ID, Name: req.Name, Goal: req.Goal})
+	event, err := s.event(target.Room, caller, contract.SessionRenamed{Session: target.ID, Name: req.Name})
 	if err != nil {
 		return response, failure(err)
 	}

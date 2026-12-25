@@ -26,7 +26,7 @@ func TestArchivedWorkflowTranscriptAndEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at,closed_at) VALUES('resumed',?1,'resumed','test','closed','',4,5);
+		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at,closed_at) VALUES('resumed',?1,'resumed','test','closed',4,5);
   INSERT INTO workflow_runs(id,room,session,name,description,script,args,profiles,repo,commit_sha,image,state,started_at,resumes)
   VALUES('first',?1,?2,'audit','','','{}','[]','','','','done',1,''),('second',?1,'resumed','audit','','','{}','[]','','','','done',4,'first');
   INSERT INTO workflow_steps(run,key,parent,kind,name,phase,profile,detail,state,transcript,started_at,ended_at)

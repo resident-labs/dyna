@@ -23,7 +23,7 @@ func TestDiscordWaitingEmptyEndPostKeepsEarlierDebt(t *testing.T) {
 	if err := s.CreateRoom(ctx, "room", "room", now); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('root','room','root','p','open','',0,NULL); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','root','','agent','ready','','',0,0)`)
+	_, err = s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('root','room','root','p','open',0,NULL); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','root','','agent','ready','','',0,0)`)
 	if err != nil {
 		t.Fatal(err)
 	}

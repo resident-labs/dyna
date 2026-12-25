@@ -31,7 +31,7 @@ func newFailureRig(t *testing.T) *failureRig {
 	}
 	t.Cleanup(func() { s.Close() })
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('root','r','root',NULL,'p','open','',0),('lead','r','lead','root','p','open','',0),('worker','r','worker','lead','p','open','',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('root','r','root',NULL,'p','open',0),('lead','r','lead','root','p','open',0),('worker','r','worker','lead','p','open',0);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b-root','root',NULL,'','agent','ready','','',0,0),('b-lead','lead',NULL,'','agent','ready','','',0,0),('b-worker','worker',NULL,'','agent','ready','','',0,0);`)
 	if err != nil {
 		t.Fatal(err)

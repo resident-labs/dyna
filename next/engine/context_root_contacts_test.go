@@ -20,7 +20,7 @@ func TestContextRootContacts(t *testing.T) {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO rooms(id,name,created_at,cpus,mem_bytes,state) VALUES(?,?,?,1,1,?)`, room, room, i, "open"); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES(?,?,'root',?,'open','secret goal',?)`, room, room, profile, i); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES(?,?,'root',?,'open',?)`, room, room, profile, i); err != nil {
 				return err
 			}
 			if i < 23 {
@@ -80,7 +80,7 @@ func TestRoomWants(t *testing.T) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO rooms(id,name,created_at,cpus,mem_bytes,state) VALUES('tools','tools',1,1,1,'open')`); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('tools-root','tools','root','test','open','',1)`)
+		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('tools-root','tools','root','test','open',1)`)
 		return err
 	}); err != nil {
 		t.Fatal(err)

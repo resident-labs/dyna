@@ -28,7 +28,7 @@ func TestQuotaReadWarnsOfARefusedSignIn(t *testing.T) {
 	st := quotaStore(t)
 	ctx := context.Background()
 	if err := st.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0); INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('root','r','root',NULL,'p','open','',0)`)
+		_, err := tx.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0); INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('root','r','root',NULL,'p','open',0)`)
 		return err
 	}); err != nil {
 		t.Fatal(err)

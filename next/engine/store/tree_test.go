@@ -18,7 +18,7 @@ func TestClosingLeaf(t *testing.T) {
 	if err := s.CreateRoom(ctx, "room", "room", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at,closed_at) VALUES ('root','room','root',NULL,'p','closing','',0,NULL),('parent','room','parent','root','p','closing','',0,NULL),('leaf','room','leaf','parent','p','closing','',0,NULL),('closed','room','closed','leaf','p','closed','',0,1),('ready','room','ready','root','p','ready','',0,NULL)")
+	_, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,profile,state,created_at,closed_at) VALUES ('root','room','root',NULL,'p','closing',0,NULL),('parent','room','parent','root','p','closing',0,NULL),('leaf','room','leaf','parent','p','closing',0,NULL),('closed','room','closed','leaf','p','closed',0,1),('ready','room','ready','root','p','ready',0,NULL)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestRoomTree(t *testing.T) {
 	if err := s.CreateRoom(ctx, "room", "room", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at,closed_at) VALUES ('root','room','root',NULL,'p','ready','',0,NULL),('child','room','child','root','p','ready','',0,NULL),('closed','room','closed','root','p','closed','',0,1)")
+	_, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,profile,state,created_at,closed_at) VALUES ('root','room','root',NULL,'p','ready',0,NULL),('child','room','child','root','p','ready',0,NULL),('closed','room','closed','root','p','closed',0,1)")
 	if err != nil {
 		t.Fatal(err)
 	}

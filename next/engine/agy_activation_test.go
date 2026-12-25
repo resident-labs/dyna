@@ -40,7 +40,7 @@ func newAgyGateRig(t *testing.T) (*gateRig, contract.AccountID) {
 	if err := r.st.AddHost(r.ctx, box.Host{Name: "node", SSH: "user@node", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 		t.Fatal(err)
 	}
-	sqlExec(t, r.st, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s4','r','four','gem','open','',4)`)
+	sqlExec(t, r.st, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s4','r','four','gem','open',4)`)
 	sqlExec(t, r.st, `INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES('b4','s4','','agent','ready','','',0,0,'agy')`)
 	session, err := r.st.Session(r.ctx, "s4")
 	if err != nil {

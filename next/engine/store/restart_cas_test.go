@@ -21,7 +21,7 @@ func TestRestartCommitRefusesStaleFailedSnapshot(t *testing.T) {
 			if err := st.Write(ctx, func(tx *sql.Tx) error {
 				_, err := tx.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('old','','ready',1,1,1,0),('new','','ready',1,1,1,0);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0);
+INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','old','old-image','agent','failed','failure','',0,0);`)
 				return err
 			}); err != nil {

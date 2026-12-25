@@ -24,7 +24,7 @@ func pinSession(t *testing.T, st *Store, id contract.SessionID) {
 		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('room','room',0,0,0)"); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES(?,'room','worker','test','active','',0)", id)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES(?,'room','worker','test','active',0)", id)
 		return err
 	})
 	if err != nil {

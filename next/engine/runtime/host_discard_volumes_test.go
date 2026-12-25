@@ -41,13 +41,13 @@ func TestExplicitReachableHostDiscardErasesUsedRunWorkWithoutClosingSession(t *t
 	for _, dir := range []string{f.workspace, f.stack} {
 		assertRestartFile(t, dir, "old-work", false)
 	}
-	var state, goal, want string
+	var state, want string
 	var closed sql.NullInt64
-	if err := f.st.Read().QueryRow(`SELECT s.state,s.closed_at,s.goal,b.want FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.id='s'`).Scan(&state, &closed, &goal, &want); err != nil {
+	if err := f.st.Read().QueryRow(`SELECT s.state,s.closed_at,b.want FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.id='s'`).Scan(&state, &closed, &want); err != nil {
 		t.Fatal(err)
 	}
-	if state != "open" || closed.Valid || goal != "retained goal" || want != "run" {
-		t.Fatalf("host discard closed or changed retained session: %s %v %q %s", state, closed, goal, want)
+	if state != "open" || closed.Valid || want != "run" {
+		t.Fatalf("host discard closed or changed retained session: %s %v %s", state, closed, want)
 	}
 	if problem := f.restart(context.Background()); problem != nil {
 		t.Fatalf("retained session could not restart after explicit host discard: %v", problem)

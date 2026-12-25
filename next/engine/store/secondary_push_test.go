@@ -37,8 +37,8 @@ func TestPushToAnotherRoomRepository(t *testing.T) {
 		}
 	}
 	if err := s.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,repo,profile,state,goal,created_at) VALUES
-			('a','r','work','o/primary','p','open','',0),('b','r','other','o/Secondary','p','open','',0)`); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,repo,profile,state,created_at) VALUES
+			('a','r','work','o/primary','p','open',0),('b','r','other','o/Secondary','p','open',0)`); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at)

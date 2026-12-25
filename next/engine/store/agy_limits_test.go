@@ -34,7 +34,7 @@ func newLimitRig(t *testing.T) *limitRig {
 	s.SetWake(func(ids []contract.SessionID, _ []contract.Event) { r.kicked = append(r.kicked, ids...) })
 	t.Cleanup(func() { s.Close() })
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
- INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('a','r','a','p','open','',0),('b','r','b','p','open','',0),('pig','r','pig','p','open','',0);
+ INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('a','r','a','p','open',0),('b','r','b','p','open',0),('pig','r','pig','p','open',0);
  INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES('ba','a','','agent','ready','','',0,0,'agy'),('bb','b','','agent','ready','','',0,0,'agy'),('bp','pig','','agent','ready','','',0,0,'pig')`)
 	if err != nil {
 		t.Fatal(err)
@@ -629,7 +629,7 @@ func TestAgyPublishReleasesRetriesParkedOnTheOldAccount(t *testing.T) {
 	}
 }
 
-const dropRoomWants = `ALTER TABLE rooms DROP COLUMN wants; ALTER TABLE sessions DROP COLUMN old_name;`
+const dropRoomWants = `ALTER TABLE rooms DROP COLUMN wants; ALTER TABLE sessions DROP COLUMN old_name; ALTER TABLE sessions ADD COLUMN goal TEXT NOT NULL DEFAULT '';`
 const dropAgentResults = `ALTER TABLE agents DROP COLUMN result;
  ALTER TABLE agents DROP COLUMN dispatch_digest;`
 

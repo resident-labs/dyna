@@ -30,7 +30,7 @@ INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,engine_hos
  ('new','pip@100.106.214.124','ready',16,101,201,4,0,'[]',1,1),
  ('other','pip@other','unreachable',4,102,202,5,0,'[]',0,0);
 INSERT INTO host_rooms VALUES('old','r'); INSERT INTO host_labels VALUES('old','gpu');
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','session','sol','open','keep history',1);
+INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','session','sol','open',1);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,gpu_gib) VALUES('b','s','old','i','agent','stopped','','slice',1,1,1);
 INSERT INTO events(id,at,room,type,from_kind,from_id,body) VALUES('ev',1,'r','post','owner','',X'010203');
 INSERT INTO meta VALUES('test_secret','fake-secret');

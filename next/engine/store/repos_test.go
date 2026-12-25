@@ -63,7 +63,7 @@ func TestRemoveRoomRepoRefusesDefaultAndOpenUses(t *testing.T) {
 		}
 	}
 	for _, stmt := range []string{
-		`INSERT INTO sessions(id,room,name,profile,state,goal,created_at,repo) VALUES('ses_worker','room','worker','p','open','',0,'owner/work')`,
+		`INSERT INTO sessions(id,room,name,profile,state,created_at,repo) VALUES('ses_worker','room','worker','p','open',0,'owner/work')`,
 		`INSERT INTO pr_owners(repo,number,session,goal,approved_head) VALUES('Owner/Work',4,'ses_worker','','')`,
 		`INSERT INTO pr_owners(repo,number,session,goal,approved_head,head_repo) VALUES('upstream/work',6,'ses_worker','','','owner/work')`,
 		`INSERT INTO issue_owners(repo,number,session,url,title,author,state) VALUES('owner/work',5,'ses_worker','','','','open')`,
@@ -122,8 +122,8 @@ func TestRemoveRoomRepoPreservesSharedStateUntilLastLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		`INSERT INTO sessions(id,room,name,profile,state,goal,created_at,closed_at,repo) VALUES('sa','a','worker','p','closed','',0,1,'owner/shared')`,
-		`INSERT INTO sessions(id,room,name,profile,state,goal,created_at,repo) VALUES('sb','b','worker','p','open','',0,'owner/default')`,
+		`INSERT INTO sessions(id,room,name,profile,state,created_at,closed_at,repo) VALUES('sa','a','worker','p','closed',0,1,'owner/shared')`,
+		`INSERT INTO sessions(id,room,name,profile,state,created_at,repo) VALUES('sb','b','worker','p','open',0,'owner/default')`,
 		`INSERT INTO pr_owners(repo,number,session,goal,approved_head,state) VALUES('owner/shared',4,'sa','','','merged')`,
 		`INSERT INTO issue_owners(repo,number,session,url,title,author,state) VALUES('owner/shared',5,'sb','','','','open')`,
 	} {
@@ -208,7 +208,7 @@ func TestRemoveRoomRepoPreservesFeedForForeignTracker(t *testing.T) {
 	if e := s.CreateRoom(ctx, "other", "other", now); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at,repo) VALUES('other-worker','other','worker','p','open','',0,'')`); e != nil {
+	if _, e := s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at,repo) VALUES('other-worker','other','worker','p','open',0,'')`); e != nil {
 		t.Fatal(e)
 	}
 	if e := s.TrackIssue(ctx, TrackedIssue{IssueSummary: contract.IssueSummary{Repo: auditRepo, Number: 5, Session: "other-worker", State: contract.IssueOpen}}, false); e != nil {

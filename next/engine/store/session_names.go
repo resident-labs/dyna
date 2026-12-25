@@ -99,8 +99,7 @@ func freeName(ctx context.Context, tx *sql.Tx, id contract.RoomID) (string, erro
 	}
 }
 
-// RenameSession stores the name and job line in event's body, picks a name when it has neither, and tells the session
-// without a wake. It returns the name the session has now.
+// RenameSession stores the name in event's body, picks one when it is empty, and tells the session without a wake. It returns the name the session has now.
 func (s *Store) RenameSession(ctx context.Context, event contract.Event) (string, error) {
 	body := event.Body.(contract.SessionRenamed)
 	err := s.Write(ctx, func(tx *sql.Tx) error {
@@ -116,28 +115,20 @@ func (s *Store) RenameSession(ctx context.Context, event contract.Event) (string
 			return err
 		}
 		switch {
-		case body.Name == "" && body.Goal == "":
+		case current == "root":
+			return &TreeError{Message: "a room's root keeps its name"}
+		case body.Name == "":
 			if body.Name, err = freeName(ctx, tx, event.Room); err != nil {
 				return err
 			}
-		case body.Name == "":
-			body.Name = current
 		case !strings.EqualFold(body.Name, current):
 			if err := checkNameFree(ctx, tx, event.Room, body.Name); err != nil {
 				return err
 			}
 		}
-		if body.Name != current && current == "root" {
-			return &TreeError{Message: "a room's root keeps its name; only its job line can change"}
-		}
 		if body.Name != current {
 			body.Previous = current
 			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET name=?,old_name=? WHERE id=?", body.Name, current, body.Session); err != nil {
-				return err
-			}
-		}
-		if body.Goal != "" {
-			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET goal=? WHERE id=?", body.Goal, body.Session); err != nil {
 				return err
 			}
 		}

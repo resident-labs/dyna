@@ -23,7 +23,7 @@ func TestSessionWorkPagesTurns(t *testing.T) {
 	if err := s.CreateRoom(ctx, "other", "other", time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.writer.Exec("INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0)")
+	_, err = s.writer.Exec("INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0)")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,7 +20,7 @@ func TestRestartOnQuarantinedHost(t *testing.T) {
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,create_problem) VALUES('bad','','ready',8,8589934592,107374182400,0,'create_failed'),('good','','ready',8,8589934592,107374182400,0,'');
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('s','r','s',NULL,'p','open','',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('s','r','s',NULL,'p','open',0);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','bad','','agent','failed','create_failed','slice',0,0)`)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +62,7 @@ func TestRestartFailedSessions(t *testing.T) {
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
  INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('h','','ready',1,1,1,0),('down','','unreachable',1,1,1,0);
- INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('root','r','root',NULL,'p','open','root goal',0),('child','r','child','root','p','open','child goal',0);
+ INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('root','r','root',NULL,'p','open',0),('child','r','child','root','p','open',0);
  INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want,due_at,failures) VALUES('br','root','h','image','agent','failed','error','slice',0,0,'stop',100,3),('bc','child','down','image','agent','failed','error','slice',0,0,'stop',100,3)`)
 	if err != nil {
 		t.Fatal(err)
@@ -74,12 +74,12 @@ func TestRestartFailedSessions(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("%s restart: %v %v", id, ok, err)
 		}
-		var state, want, image, slice, reason, goal string
+		var state, want, image, slice, reason string
 		var host sql.NullString
 		var due, failures int
-		err = s.Read().QueryRowContext(ctx, `SELECT b.state,b.want,b.image,b.slice,b.reason,b.host,b.due_at,b.failures,s.goal FROM boxes b JOIN sessions s ON s.id=b.session WHERE s.id=?`, id).Scan(&state, &want, &image, &slice, &reason, &host, &due, &failures, &goal)
-		if err != nil || state != "pending" || want != "run" || image != "" || slice != "" || reason != "" || (id == "root" && (!host.Valid || host.String != "h")) || (id == "child" && host.Valid) || due != 0 || failures != 0 || goal != string(id)+" goal" {
-			t.Fatalf("%s reset: state=%s want=%s image=%q slice=%q reason=%q host=%v due=%d failures=%d goal=%q: %v", id, state, want, image, slice, reason, host, due, failures, goal, err)
+		err = s.Read().QueryRowContext(ctx, `SELECT b.state,b.want,b.image,b.slice,b.reason,b.host,b.due_at,b.failures FROM boxes b WHERE b.session=?`, id).Scan(&state, &want, &image, &slice, &reason, &host, &due, &failures)
+		if err != nil || state != "pending" || want != "run" || image != "" || slice != "" || reason != "" || (id == "root" && (!host.Valid || host.String != "h")) || (id == "child" && host.Valid) || due != 0 || failures != 0 {
+			t.Fatalf("%s reset: state=%s want=%s image=%q slice=%q reason=%q host=%v due=%d failures=%d: %v", id, state, want, image, slice, reason, host, due, failures, err)
 		}
 		dm, err := s.EventsPage(ctx, "r", 0, 0, 10, []contract.EventType{"session.restarted"}, id)
 		if err != nil || len(dm) != 1 {
@@ -117,7 +117,7 @@ func TestShareDownQuarantinesTheHostForABoxThatBuiltNothing(t *testing.T) {
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('bad','','ready',8,8589934592,107374182400,0),('good','','ready',8,8589934592,107374182400,0),('other','','ready',8,8589934592,107374182400,0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('s','r','s',NULL,'p','open','',0),('w','r','w',NULL,'p','open','',0),('f','r','f',NULL,'p','open','',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('s','r','s',NULL,'p','open',0),('w','r','w',NULL,'p','open',0),('f','r','f',NULL,'p','open',0);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','bad','','agent','failed','create_failed','slice',0,0),('waiting','w','bad','','agent','pending','create_retry','',0,0),('built','f','other','image','agent','failed','create_failed','slice',0,0)`)
 	if err != nil {
 		t.Fatal(err)
@@ -172,7 +172,7 @@ func TestASuccessfulCreateKeepsShareUnavailable(t *testing.T) {
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,create_problem) VALUES('h','','ready',8,8589934592,107374182400,0,'share_unavailable');
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('s','r','s',NULL,'p','open','',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('s','r','s',NULL,'p','open',0);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','h','','agent','creating','','slice',0,0)`)
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +198,7 @@ func TestRestartWakesOnlyForAnOpenGoal(t *testing.T) {
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('h','','ready',1,1,1,0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('work','r','work',NULL,'p','open','',0),('idle','r','idle',NULL,'p','open','',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('work','r','work',NULL,'p','open',0),('idle','r','idle',NULL,'p','open',0);
 INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',1,'work','g','d','active',0,0),('r',2,'idle','g','d','done',0,0);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want,due_at,failures) VALUES('bw','work','h','image','agent','failed','error','slice',0,0,'stop',100,3),('bi','idle','h','image','agent','failed','error','slice',0,0,'stop',100,3)`)
 	if err != nil {
@@ -252,7 +252,7 @@ func TestRefreshedNoticeWakesAndRecordsTheGoal(t *testing.T) {
 	}
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at,closed_at) VALUES('work','r','work',NULL,'p','open','',0,NULL),('idle','r','idle',NULL,'p','open','',0,NULL),('gone','r','gone',NULL,'p','open','',0,1);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at,closed_at) VALUES('work','r','work',NULL,'p','open',0,NULL),('idle','r','idle',NULL,'p','open',0,NULL),('gone','r','gone',NULL,'p','open',0,1);
 INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',1,'work','g','d','active',0,0),('r',2,'gone','g','d','active',0,0)`)
 	if err != nil {
 		t.Fatal(err)

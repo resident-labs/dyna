@@ -100,7 +100,7 @@ esac
 	if err := st.Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,maintained_at) VALUES('old','','ready',64,137438953472,1099511627776,?,?),('new','user@new-host','ready',64,137438953472,1099511627776,?,?);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','retained goal',0);
+INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want,due_at,failures,create_retry_host) VALUES('b','s','old','used-image','agent','failed','original failure','',10,20,'stop',30,3,'old');
 INSERT INTO turns(id,session,started_at,ended_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('used','s',1,2,'completed','p',0,0,0,0);
 INSERT INTO room_leftovers(host,room,box,slice) VALUES('old','r','b','');`, f.now.UnixMilli(), f.now.UnixMilli(), f.now.UnixMilli(), f.now.UnixMilli())
@@ -180,9 +180,9 @@ func TestSessionRestartDeletesBeforeSameRowReset(t *testing.T) {
 			if b.ID != "b" || b.Session != "s" || b.State != contract.BoxPending || b.Image != "" || b.Host != wantHost {
 				t.Fatalf("reset: %+v", b)
 			}
-			var state, goal string
-			if err := f.st.Read().QueryRow(`SELECT state,goal FROM sessions WHERE id='s'`).Scan(&state, &goal); err != nil || state != "open" || goal != "retained goal" {
-				t.Fatalf("retained session: %s %q %v", state, goal, err)
+			var state string
+			if err := f.st.Read().QueryRow(`SELECT state FROM sessions WHERE id='s'`).Scan(&state); err != nil || state != "open" {
+				t.Fatalf("retained session: %s %v", state, err)
 			}
 			debts, err := f.st.Leftovers(ctx, "old")
 			if err != nil || len(debts) != 0 {
@@ -291,7 +291,7 @@ func TestSessionRestartBlockedCleanupDoesNotResetOrBlockOtherBoxes(t *testing.T)
 	if problem := f.restart(context.Background()); problem == nil || problem.Code != contract.ErrConflict {
 		t.Fatalf("duplicate restart: %v", problem)
 	}
-	f.exec(t, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('other','r','other','p','open','',1);
+	f.exec(t, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('other','r','other','p','open',1);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('other-box','other','','agent','pending','','',0,0);`)
 	// Stop at repository lookup, independently proving admission/worker progress.
 	repos := &restartBarrierRepos{}

@@ -17,7 +17,7 @@ func TestDispatchRechecksLifecycle(t *testing.T) {
 	}
 	defer func() { _ = s.Close() }()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0);
+INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','','agent','ready','','',0,0)`)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestCloseRetryDoesNotDelayDiscard(t *testing.T) {
 	}
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','closing','',0);
+INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','closing',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want,due_at) VALUES('b','s','','agent','closing','','',0,0,'close',0)`)
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +121,7 @@ func TestLifecycleBoxesSkipsCompletedClosures(t *testing.T) {
 	}
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at,closed_at) VALUES('closed','r','closed','p','closed','',0,1),('closing','r','closing','p','closing','',0,NULL);
+INSERT INTO sessions(id,room,name,profile,state,created_at,closed_at) VALUES('closed','r','closed','p','closed',0,1),('closing','r','closing','p','closing',0,NULL);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('old','closed','','agent','deleted','','',0,0,'discard'),('pending','closing','','agent','deleted','','',0,0,'discard')`)
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +149,7 @@ func TestCloseIntentAndRemovalRequest(t *testing.T) {
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO repos(repo,default_room) VALUES('repo','r');
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('p','r','p',NULL,'p','open','',0),('c','r','c','p','p','open','',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('p','r','p',NULL,'p','open',0),('c','r','c','p','p','open',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('bp','p','','agent','closing','','',0,0),('bc','c','','agent','closing','','',0,0)`)
 	if err != nil {
 		t.Fatal(err)

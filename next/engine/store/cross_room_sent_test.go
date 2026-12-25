@@ -21,7 +21,7 @@ func TestCrossRoomSentDoesNotReplaceOwnerReply(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err = s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('src','source','root','p','open','',0,NULL),('dst','target','root','p','open','',0,NULL); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('bs','src','','agent','ready','','',0,0),('bt','dst','','agent','ready','','',0,0)`)
+	_, err = s.writer.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('src','source','root','p','open',0,NULL),('dst','target','root','p','open',0,NULL); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('bs','src','','agent','ready','','',0,0),('bt','dst','','agent','ready','','',0,0)`)
 	if err != nil {
 		t.Fatal(err)
 	}

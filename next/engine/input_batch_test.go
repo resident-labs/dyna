@@ -90,15 +90,15 @@ func TestInputBatchFramedDeadline(t *testing.T) {
 				err = s.store.Write(ctx, func(tx *sql.Tx) error {
 					if mode == "peer-sibling" {
 						donor = "peer"
-						_, err = tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('peer',?,'peer','test','open','',0,?)", room, parent)
+						_, err = tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('peer',?,'peer','test','open',0,?)", room, parent)
 					} else if mode == "peer-ancestor" {
-						_, err = tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('middle',?,'middle','test','open','',0,?)", room, parent)
+						_, err = tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('middle',?,'middle','test','open',0,?)", room, parent)
 						if err == nil {
 							_, err = tx.ExecContext(ctx, "UPDATE sessions SET parent='middle' WHERE id=?", worker)
 						}
 					} else if mode == "peer-cross-root" {
 						donor = "peer"
-						_, err = tx.ExecContext(ctx, "INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('other-room','other',0,0,0); INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('peer','other-room','root','test','open','',0)")
+						_, err = tx.ExecContext(ctx, "INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('other-room','other',0,0,0); INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('peer','other-room','root','test','open',0)")
 						if err == nil {
 							_, err = tx.ExecContext(ctx, "UPDATE sessions SET parent=NULL WHERE id=?", worker)
 						}

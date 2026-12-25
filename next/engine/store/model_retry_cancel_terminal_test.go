@@ -38,7 +38,7 @@ func TestCancelledModelRetryIsNotTerminal(t *testing.T) {
 				if err := s.CreateRoom(ctx, "r", "r", now); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('parent','r','parent','p','open','',0,NULL),('s','r','s','p','open','',0,'parent');
+				if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('parent','r','parent','p','open',0,NULL),('s','r','s','p','open',0,'parent');
      INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('a','parent','','agent','ready','','',0,0),('b','s','','agent','ready','','',0,0)`); err != nil {
 					t.Fatal(err)
 				}

@@ -46,7 +46,7 @@ func setup(t *testing.T) *fixture {
 			if v.parent != "" {
 				parent = &v.parent
 			}
-			if _, err := tx.Exec("INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES(?,?,?,?,?,?,?,?)", v.id, "room", v.id, parent, "test", "pending", "", 1000); err != nil {
+			if _, err := tx.Exec("INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES(?,?,?,?,?,?,?)", v.id, "room", v.id, parent, "test", "pending", 1000); err != nil {
 				return err
 			}
 			if _, err := tx.Exec("INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)", "box_"+v.id, v.id, "", "small", "ready", "", "", 1000, 1000); err != nil {

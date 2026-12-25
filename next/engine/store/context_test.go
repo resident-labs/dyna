@@ -44,7 +44,7 @@ func TestContextQueryBudget(t *testing.T) {
 	if err := s.CreateRoom(context.Background(), "r", "r", time.Unix(0, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0);
+	if _, err = s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0);
 		INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','','agent','ready','','',0,0)`); err != nil {
 		t.Fatal(err)
 	}
@@ -77,18 +77,18 @@ func TestContextContacts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent,closed_at) VALUES
-		('root','r','root','sol','open','',0,NULL,NULL),
-		('other-root','other','other-root','grok','open','',0,NULL,NULL),
-		('parent','r','build-lead','sol','open','',1,'root',NULL),
-		('uncle','r','uncle','grok','open','',2,'root',NULL),
-		('self','r','self','sol','open','',5,'parent',NULL),
-		('closed','r','closed','sol','closed','',1,'parent',10),
-		('first','r','first','grok','open','',2,'parent',NULL),
-		('tie-b','r','tie-b','sol','open','',3,'parent',NULL),
-		('tie-a','r','tie-a','terra','open','',3,'parent',NULL),
-		('niece','r','niece','sol','open','',4,'first',NULL),
-		('child','r','child','sol','open','',6,'self',NULL);
+	if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at,parent,closed_at) VALUES
+		('root','r','root','sol','open',0,NULL,NULL),
+		('other-root','other','other-root','grok','open',0,NULL,NULL),
+		('parent','r','build-lead','sol','open',1,'root',NULL),
+		('uncle','r','uncle','grok','open',2,'root',NULL),
+		('self','r','self','sol','open',5,'parent',NULL),
+		('closed','r','closed','sol','closed',1,'parent',10),
+		('first','r','first','grok','open',2,'parent',NULL),
+		('tie-b','r','tie-b','sol','open',3,'parent',NULL),
+		('tie-a','r','tie-a','terra','open',3,'parent',NULL),
+		('niece','r','niece','sol','open',4,'first',NULL),
+		('child','r','child','sol','open',6,'self',NULL);
 		INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','self','','agent','ready','','',0,0)`); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestContextContacts(t *testing.T) {
 	want.Parent.Profile = "terra"
 	want.Siblings = []ContextContact{{Name: "tie-a", Profile: "terra"}, {Name: "tie-b", Profile: "grok"}}
 	check(want)
-	if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('new','r','new','sol','open','',7,'parent')`); err != nil {
+	if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('new','r','new','sol','open',7,'parent')`); err != nil {
 		t.Fatal(err)
 	}
 	want.Siblings = append(want.Siblings, ContextContact{Name: "new", Profile: "sol"})
@@ -157,8 +157,8 @@ func TestContextChildrenOrderIgnoresActivity(t *testing.T) {
 	if err := s.CreateRoom(context.Background(), "r", "r", time.Unix(0, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('root','r','root','p','open','',0);
-		INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('a','r','a','p','open','',1,'root'),('b','r','b','p','open','',2,'root');
+	if _, err = s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('root','r','root','p','open',0);
+		INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('a','r','a','p','open',1,'root'),('b','r','b','p','open',2,'root');
 		INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('ba','a','','agent','ready','','',0,0),('bb','b','','agent','ready','','',0,0)`); err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestWaitingListUsesThreeQueriesForOneHundredSessions(t *testing.T) {
 	if err = s.CreateRoom(ctx, "r", "r", time.Unix(0, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.writer.Exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100) INSERT INTO sessions(id,room,name,profile,state,goal,created_at,shell_jobs) SELECT 's'||x,'r','session-'||x,'p','open','',x,1 FROM n`); err != nil {
+	if _, err = s.writer.Exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100) INSERT INTO sessions(id,room,name,profile,state,created_at,shell_jobs) SELECT 's'||x,'r','session-'||x,'p','open',x,1 FROM n`); err != nil {
 		t.Fatal(err)
 	}
 	db, err := sql.Open("context-count", filepath.Join(dir, "store.db"))

@@ -25,7 +25,7 @@ func TestReceiptHistoricalRecipients(t *testing.T) {
 					id   string
 					room contract.RoomID
 				}{{"own", room}, {"foreign", other.Room}, {"deleted", room}, {"missing", room}} {
-					if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES(?,?,?,'test','open','',0)`, pair.id, pair.room, pair.id); err != nil {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES(?,?,?,'test','open',0)`, pair.id, pair.room, pair.id); err != nil {
 						return err
 					}
 				}

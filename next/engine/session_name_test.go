@@ -22,11 +22,11 @@ func TestStartingASecondOpenSessionWithANameSaysSo(t *testing.T) {
 	}
 }
 
-func TestDynaNamesAnAgentAndItsJobLineIsOnlyALabel(t *testing.T) {
+func TestDynaNamesAnAgentAndItHoldsItsGoal(t *testing.T) {
 	s, id, root, ctx := setupRoot(t)
 	caller := contract.Principal{Kind: contract.PrincipalSession, Session: root}
 	if _, e := s.SessionStart(ctx, caller, contract.SessionStartRequest{Room: id, Profile: "test", Goal: " "}); e == nil || !strings.Contains(e.Message, "goal is required") {
-		t.Fatalf("a start without a job line: %+v", e)
+		t.Fatalf("a start without a goal: %+v", e)
 	}
 	goals := func() (n int) {
 		if err := s.store.Read().QueryRowContext(ctx, "SELECT count(*) FROM goals").Scan(&n); err != nil {
@@ -37,7 +37,8 @@ func TestDynaNamesAnAgentAndItsJobLineIsOnlyALabel(t *testing.T) {
 	before := goals()
 	names := map[string]bool{}
 	for range 3 {
-		started, e := s.SessionStart(ctx, caller, contract.SessionStartRequest{Room: id, Profile: "test", Goal: "Fix the web build"})
+		// An older CLI still sends a name.
+		started, e := s.SessionStart(ctx, caller, contract.SessionStartRequest{Room: id, OldCLI: "fix-web-3", Profile: "test", Goal: "Fix the web build"})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -55,14 +56,8 @@ func TestDynaNamesAnAgentAndItsJobLineIsOnlyALabel(t *testing.T) {
 			t.Fatalf("%+v", session)
 		}
 	}
-	if n := goals() - before; n != 0 {
-		t.Fatalf("a job line made %d goals", n)
-	}
-	if _, e := s.SessionStart(ctx, caller, contract.SessionStartRequest{Room: id, Profile: "test", Goal: "Ship it", DoneWhen: "It is merged"}); e != nil {
-		t.Fatal(e)
-	}
-	if n := goals() - before; n != 1 {
-		t.Fatalf("doneWhen made %d goals", n)
+	if n := goals() - before; n != 3 {
+		t.Fatalf("3 starts made %d goals", n)
 	}
 }
 
@@ -76,9 +71,6 @@ func TestARenamedSessionStillAnswersToItsOldName(t *testing.T) {
 	renamed, e := s.SessionRename(ctx, caller, contract.SessionRenameRequest{Session: "fix-ci-2"})
 	if e != nil || !slices.Contains(room.FirstNames, renamed.Name) {
 		t.Fatalf("%+v %+v", renamed, e)
-	}
-	if kept, e := s.SessionRename(ctx, caller, contract.SessionRenameRequest{Session: started.Session, Goal: "Fix the web build"}); e != nil || kept.Name != renamed.Name {
-		t.Fatalf("a new job line changed the name: %+v %+v", kept, e)
 	}
 	for _, name := range []string{"fix-ci-2", renamed.Name, strings.ToLower(renamed.Name)} {
 		post, e := s.Post(ctx, caller, contract.PostRequest{Room: id, Text: "hi", Mentions: []string{name}})
@@ -110,16 +102,13 @@ func TestARenamedSessionStillAnswersToItsOldName(t *testing.T) {
 	}
 }
 
-func TestRootKeepsItsNameAndTakesAJobLine(t *testing.T) {
+func TestRootKeepsItsName(t *testing.T) {
 	s, id, root, ctx := setupRoot(t)
 	owner := contract.Principal{Kind: contract.PrincipalOwner}
 	for _, name := range []string{"Maeve", ""} {
 		if _, e := s.SessionRename(ctx, owner, contract.SessionRenameRequest{Session: root, Name: name}); e == nil || e.Code != contract.ErrInvalid {
 			t.Fatalf("renamed root to %q: %+v", name, e)
 		}
-	}
-	if _, e := s.SessionRename(ctx, owner, contract.SessionRenameRequest{Session: root, Goal: "Run the room"}); e != nil {
-		t.Fatal(e)
 	}
 	if got, err := s.store.SessionByName(ctx, id, "root"); err != nil || got.ID != root {
 		t.Fatalf("%+v %v", got, err)

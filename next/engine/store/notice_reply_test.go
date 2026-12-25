@@ -23,7 +23,7 @@ func TestNoticeTurnAnswersTheParent(t *testing.T) {
 			if err := s.CreateRoom(ctx, "room", "room", now); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('parent','room','parent','p','open','',0,NULL),('child','room','child','p','open','',0,'parent'); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('a','parent','','agent','ready','','',0,0),('b','child','','agent','ready','','',0,0)"); err != nil {
+			if _, err = s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('parent','room','parent','p','open',0,NULL),('child','room','child','p','open',0,'parent'); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('a','parent','','agent','ready','','',0,0),('b','child','','agent','ready','','',0,0)"); err != nil {
 				t.Fatal(err)
 			}
 			session := contract.SessionID("child")

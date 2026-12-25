@@ -24,7 +24,7 @@ func TestDiscordDMTakesATurnAlone(t *testing.T) {
 			if err := s.CreateRoom(ctx, "room", "room", now); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','room','s','p','open','',0); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','','agent','ready','','',0,0)`); err != nil {
+			if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','room','s','p','open',0); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','','agent','ready','','',0,0)`); err != nil {
 				t.Fatal(err)
 			}
 			input := func(id, channel string, direct bool) {
@@ -284,7 +284,7 @@ func TestDeferredDMDoesNotReportOrMaskAnOwnerFailure(t *testing.T) {
 	for _, upgrade := range []bool{false, true} {
 		t.Run(fmt.Sprintf("upgrade=%t", upgrade), func(t *testing.T) {
 			r := newHandoffRig(t)
-			if _, err := r.s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('parent','r','parent','p','open','',0);
+			if _, err := r.s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('parent','r','parent','p','open',0);
  INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('parent-box','parent','','agent','ready','','',0,0);
  UPDATE sessions SET parent='parent' WHERE id='s'`); err != nil {
 				t.Fatal(err)

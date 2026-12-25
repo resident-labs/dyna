@@ -8,8 +8,8 @@
   // color in that line, and the failure's reason truncates first. mark names the dot when it stands for more than
   // the row, such as a failure in a folded subtree: then dot is that subtree's status, while state and the line stay
   // the row's own.
-  let { name, root, state = "idle", dot = state, line, mark }: {
-    name: string; root: boolean; state?: Status; dot?: Status; line: string; mark?: string;
+  let { name, root, state = "idle", dot = state, line, dim = false, mark }: {
+    name: string; root: boolean; state?: Status; dot?: Status; line: string; dim?: boolean; mark?: string;
   } = $props();
   // A name whose hue sits next to its status color would read as status, so it shows in the text color instead.
   const statusHues = { waiting: 70, failed: 25, working: 150 };
@@ -18,13 +18,14 @@
 
 <SessionFace {name} {root} {dot} {mark} />
 <span class="who"><span class="name" class:quiet style:--hue={hue(name)}>{name}</span>
-  {#if line || state === "failed"}<span class="line" title={line} class:split={state === "failed"} class:ask={state === "waiting"}>{#if state === "failed"}<StatusPill tone="failed" word label="Failed" />{#if line}<span class="reason">{` · ${line}`}</span>{/if}{:else}{line}{/if}</span>{/if}</span>
+  {#if line || state === "failed"}<span class="line" class:dim title={line} class:split={state === "failed"} class:ask={state === "waiting"}>{#if state === "failed"}<StatusPill tone="failed" word label="Failed" />{#if line}<span class="reason">{` · ${line}`}</span>{/if}{:else}{line}{/if}</span>{/if}</span>
 
 <style>
   .who { flex: 1; min-width: 0; display: grid; line-height: 1.3; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; color: oklch(var(--id-name) var(--hue)); }
   .name.quiet { color: var(--text); }
   .line { min-width: 0; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dim { opacity: .65; }
   .split { display: flex; }
   /* This status needs the owner, so it wraps and never cuts. */
   .ask { white-space: normal; }

@@ -132,7 +132,7 @@ func (s *Store) SessionList(ctx context.Context, req contract.SessionListRequest
 	if limit > 0 {
 		fetch = limit + 1
 	}
-	rows, err := s.Read().QueryContext(ctx, `SELECT s.id,s.name,s.old_name,COALESCE(s.parent,''),s.profile,COALESCE(b.id,''),COALESCE(b.state,''),COALESCE(b.reason,''),CASE WHEN b.state='deleted' THEN '' ELSE COALESCE(b.host,'') END,s.goal,
+	rows, err := s.Read().QueryContext(ctx, `SELECT s.id,s.name,s.old_name,COALESCE(s.parent,''),s.profile,COALESCE(b.id,''),COALESCE(b.state,''),COALESCE(b.reason,''),CASE WHEN b.state='deleted' THEN '' ELSE COALESCE(b.host,'') END,COALESCE((SELECT g.text FROM goals g WHERE g.session=s.id ORDER BY g.state='active' DESC,g.updated_at DESC,g.number DESC LIMIT 1),''),
 		COALESCE((SELECT id FROM turns WHERE session=s.id AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1),''),
 		COALESCE((SELECT outcome FROM turns WHERE session=s.id AND ended_at IS NOT NULL AND outcome!='stopped' ORDER BY ended_at DESC LIMIT 1),''),
 		s.shell_jobs, COALESCE(c.seq,0), s.created_at,

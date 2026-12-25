@@ -37,8 +37,8 @@ func TestQuotaReadReleasesRetriesOnlyOnRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := st.Write(ctx, func(tx *sql.Tx) error {
-				_, err := tx.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES
-('pig','r','pig','fable','open','',0),('agy','r','agy','neon','open','',0);
+				_, err := tx.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES
+('pig','r','pig','fable','open',0),('agy','r','agy','neon','open',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES
 ('box-pig','pig','','agent','ready','','',0,0,'pig'),('box-agy','agy','','agent','ready','','',0,0,'')`)
 				return err

@@ -112,7 +112,7 @@ func TestDiscordToolScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.s.store.Write(f.ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(f.ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('otherroot','other','root','p','open','',0,NULL); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('otherbox','otherroot','','agent','ready','','',0,0)`)
+		_, err := tx.ExecContext(f.ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('otherroot','other','root','p','open',0,NULL); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('otherbox','otherroot','','agent','ready','','',0,0)`)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -253,7 +253,7 @@ func TestDiscordHistoryAndDM(t *testing.T) {
 func TestDiscordAnsweringPathAndInstructions(t *testing.T) {
 	f := discordFixture(t)
 	if err := f.s.store.Write(f.ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(f.ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('front',?,'front','p','open','',0,?); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('frontbox','front','','agent','ready','','',0,0)`, f.room, f.root)
+		_, err := tx.ExecContext(f.ctx, `INSERT INTO sessions(id,room,name,profile,state,created_at,parent) VALUES('front',?,'front','p','open',0,?); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('frontbox','front','','agent','ready','','',0,0)`, f.room, f.root)
 		return err
 	}); err != nil {
 		t.Fatal(err)

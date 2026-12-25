@@ -550,8 +550,8 @@ func TestSessionSetProfileMapsArgs(t *testing.T) {
 }
 func TestSessionRenameMapsArgsAndPrintsTheName(t *testing.T) {
 	f := &fakeClient{}
-	out := runCLI(t, f, "session", "rename", "fix-ci-2", "--goal", "Fix the web build")
-	if f.rename != (contract.SessionRenameRequest{Session: "fix-ci-2", Goal: "Fix the web build"}) || out != "Maeve\n" {
+	out := runCLI(t, f, "session", "rename", "fix-ci-2", "--name", "Maeve")
+	if f.rename != (contract.SessionRenameRequest{Session: "fix-ci-2", Name: "Maeve"}) || out != "Maeve\n" {
 		t.Fatalf("%+v %q", f.rename, out)
 	}
 }

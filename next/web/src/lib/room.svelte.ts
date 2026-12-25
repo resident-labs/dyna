@@ -414,8 +414,8 @@ export class RoomStore {
         void this.readGoals(); // Its goals moved to its parent.
         break;
       case "session.renamed": {
-        const { session, name, previous, goal } = event.body, renamed = this.sessions.get(session);
-        if (renamed) this.sessions.set(session, { ...renamed, name, goal: goal || renamed.goal });
+        const { session, name, previous } = event.body, renamed = this.sessions.get(session);
+        if (renamed) this.sessions.set(session, { ...renamed, name });
         this.names.set(session, name);
         if (previous) this.oldNames.set(session, previous);
         break;

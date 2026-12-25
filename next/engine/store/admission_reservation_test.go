@@ -18,7 +18,7 @@ func TestPinnedWaitersReserveDiskOnAdmission(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('h','ssh','ready',8,34359738368,32212254720,100000);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s1','r','s1','p','open','',1000),('s2','r','s2','p','open','',2000);
+INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s1','r','s1','p','open',1000),('s2','r','s2','p','open',2000);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b1','s1','h','','small','pending','','',1000,1000),('b2','s2','h','','small','pending','','',2000,2000)`)
 	if err != nil {
 		t.Fatal(err)

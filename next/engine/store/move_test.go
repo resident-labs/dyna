@@ -18,7 +18,7 @@ func TestMoveRejectsDescendant(t *testing.T) {
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
  INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('h','','ready',1,1,1,0);
- INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('p','r','p',NULL,'p','open','',0),('c','r','c','p','p','open','',0);
+ INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('p','r','p',NULL,'p','open',0),('c','r','c','p','p','open',0);
  INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('bp','p','h','image','agent','ready','','',0,0),('bc','c','h','image','agent','ready','','',0,0)`)
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +43,7 @@ func TestMovePastTheDepthLimitNamesTheMove(t *testing.T) {
 	defer s.Close()
 	// root r0 > a > b, and root r0 > c > d: moving c under b puts d at depth 4.
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
- INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('r0','r','r0',NULL,'p','open','',0),('a','r','a','r0','p','open','',0),('b','r','b','a','p','open','',0),('c','r','c','r0','p','open','',0),('d','r','d','c','p','open','',0)`)
+ INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('r0','r','r0',NULL,'p','open',0),('a','r','a','r0','p','open',0),('b','r','b','a','p','open',0),('c','r','c','r0','p','open',0),('d','r','d','c','p','open',0)`)
 	if err != nil {
 		t.Fatal(err)
 	}

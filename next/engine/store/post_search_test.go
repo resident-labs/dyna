@@ -22,7 +22,7 @@ func TestSearchPostsLabelsEachPostBySource(t *testing.T) {
 		}
 	}
 	if err := s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO sessions (id,room,name,profile,state,goal,created_at) VALUES ('s','r','worker','p','open','',1)`)
+		_, err := tx.Exec(`INSERT INTO sessions (id,room,name,profile,state,created_at) VALUES ('s','r','worker','p','open',1)`)
 		return err
 	}); err != nil {
 		t.Fatal(err)

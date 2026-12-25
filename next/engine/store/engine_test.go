@@ -33,8 +33,8 @@ func TestEngineRestartNotifiesOpenRoots(t *testing.T) {
 			}
 			defer s.Close()
 			_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r1','r1',0,0,0),('r2','r2',0,0,0),('r3','r3',0,0,0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('root1','r1','root',NULL,'p','open','',0),('root2','r2','root',NULL,'p','open','',0),('worker','r1','worker','root1','p','open','',0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at,closed_at) VALUES('gone','r3','root',NULL,'p','closed','',0,1)`)
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('root1','r1','root',NULL,'p','open',0),('root2','r2','root',NULL,'p','open',0),('worker','r1','worker','root1','p','open',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at,closed_at) VALUES('gone','r3','root',NULL,'p','closed',0,1)`)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -129,7 +129,7 @@ func TestEngineRestartRollsBackStateWithNotice(t *testing.T) {
 	}
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('root','r','root',NULL,'p','open','',0);
+INSERT INTO sessions(id,room,name,parent,profile,state,created_at) VALUES('root','r','root',NULL,'p','open',0);
 CREATE TRIGGER reject_notice BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABORT,'reject notice'); END`)
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestDispatchKeepsNewestRestartAndDiskNoticePerHost(t *testing.T) {
 	if err := s.CreateRoom(ctx, "room", "room", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('root','room','root','p','open','',0); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','root','','agent','ready','','',0,0)`); err != nil {
+	if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('root','room','root','p','open',0); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','root','','agent','ready','','',0,0)`); err != nil {
 		t.Fatal(err)
 	}
 	var bodies []contract.EventBody

@@ -392,7 +392,7 @@ func activeQuotas(t *testing.T, status string, pins ...contract.AccountID) []con
 		}
 		for i, pin := range pins {
 			id := fmt.Sprintf("session-%d", i)
-			if _, err := tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES(?,'room',?,'test','active','',0)", id, id); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES(?,'room',?,'test','active',0)", id, id); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO session_accounts(session,account) VALUES(?,?)", id, pin); err != nil {

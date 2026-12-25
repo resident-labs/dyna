@@ -22,7 +22,7 @@ func TestDeliveryReplyRoundTrip(t *testing.T) {
 	if err := s.CreateRoom(ctx, "room", "room", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','room','s','p','open','',0); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','','agent','ready','','',0,0)"); err != nil {
+	if _, err := s.writer.ExecContext(ctx, "INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','room','s','p','open',0); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','','agent','ready','','',0,0)"); err != nil {
 		t.Fatal(err)
 	}
 	reply := contract.ReplyChannel{Kind: contract.ReplyFinal, Target: contract.Principal{Kind: contract.PrincipalOwner}, Home: contract.Conversation{Kind: contract.ConversationDM, Session: "s"}, ReplyTo: "post"}
@@ -70,7 +70,7 @@ func TestAdmissionRechecksIntentAndDeadline(t *testing.T) {
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
  INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('h','','ready',4,10000000000,100000000000,0);
- INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0);
+ INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0);
  INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want,due_at) VALUES('b','s','','agent','pending','','',0,0,'stop',0)`)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestHelloRejectsExpiredDeadline(t *testing.T) {
 	}
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
- INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0);
+ INSERT INTO sessions(id,room,name,profile,state,created_at) VALUES('s','r','s','p','open',0);
  INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,due_at,failures) VALUES('b','s','','agent','starting','','',0,0,100,2)`)
 	if err != nil {
 		t.Fatal(err)
