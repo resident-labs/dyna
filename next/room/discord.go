@@ -1,60 +1,76 @@
 package room
 
 import (
+	"regexp"
 	"strings"
 	"unicode/utf16"
 )
 
-// Split respects Discord's UTF-16 limit and preserves fenced blocks across messages.
+// discordCode finds code blocks as Discord does: any three backticks open one and the next three close it, wherever they
+// stand. Without a closing fence there is no block. Escaped characters and inline code match too, so that backticks in them
+// open nothing. The groups are the language and the code.
+var discordCode = regexp.MustCompile("(?is)\\\\[^0-9a-z\\s]|```(?:([a-z0-9_+.#-]+)\n+)?\n*(.+?)\n*```|``.*?[^`]``(?:[^`]|$)|`.*?[^`]`(?:[^`]|$)")
+
+// SplitDiscord respects Discord's UTF-16 limit and preserves code blocks across messages.
 func SplitDiscord(text string) []string {
+	const closing = 8 // kept free for a closing fence
+	text = string([]rune(text))
+	units := func(s string) int { return len(utf16.Encode([]rune(s))) }
+	blocks := discordCode.FindAllStringSubmatchIndex(text, -1)
 	var chunks []string
-	fence := ""
 	prefix := ""
-	for text != "" {
-		capacity := 2000 - len(utf16.Encode([]rune(prefix))) - 8
-		runes := []rune(text)
-		units, end, lastLine := 0, 0, 0
-		for end < len(runes) {
-			n := 1
-			if runes[end] > 0xffff {
-				n = 2
-			}
-			if units+n > capacity {
+	for at := 0; at < len(text); {
+		capacity := 2000 - units(prefix) - closing
+		end, lastLine := len(text), at
+		for i, r := range text[at:] {
+			if capacity -= utf16.RuneLen(r); capacity < 0 {
+				end = at + i
 				break
 			}
-			units += n
-			end++
-			if runes[end-1] == '\n' {
-				lastLine = end
+			if r == '\n' {
+				lastLine = at + i + 1
 			}
 		}
-		if end < len(runes) && lastLine > 0 {
+		limit := end
+		if end < len(text) && lastLine > at {
 			end = lastLine
 		}
-		piece := string(runes[:end])
-		text = string(runes[end:])
-		for _, line := range strings.Split(piece, "\n") {
-			if strings.HasPrefix(line, "```") {
-				if fence != "" {
-					fence = ""
+		// The first block that ends after the cut is the only one it can fall into.
+		for len(blocks) > 0 && (blocks[0][1] <= end || blocks[0][4] < 0) {
+			blocks = blocks[1:]
+		}
+		chunk, next := prefix, ""
+		if len(blocks) > 0 && blocks[0][0] < end {
+			block := blocks[0]
+			start, stop, code := block[0], block[1], block[4]
+			// A cut right after the opening fence would leave an empty block.
+			if end <= code {
+				if strings.TrimSpace(text[at:max(at, start)]) != "" {
+					end = start
 				} else {
-					fence = strings.TrimSpace(strings.TrimPrefix(line, "```"))
-					if len([]rune(fence)) > 32 {
-						fence = " "
-					}
-					if fence == "" {
-						fence = " "
-					}
+					end = min(limit, stop)
 				}
 			}
+			if end >= len(strings.TrimRight(text[:block[5]], " \t\n")) && units(text[end:stop]) <= closing {
+				// Only the closing fence is left, and it fits into the space kept for one.
+				end = stop
+			} else if end > start {
+				language := ""
+				if block[2] >= 0 && block[3]-block[2] <= 32 {
+					language = text[block[2]:block[3]]
+				}
+				next = "```" + language + "\n"
+			}
 		}
-		chunk := prefix + piece
-		prefix = ""
-		if fence != "" && text != "" {
+		chunk += text[at:end]
+		if next != "" {
 			chunk += "\n```"
-			prefix = "```" + strings.TrimSpace(fence) + "\n"
 		}
-		chunks = append(chunks, chunk)
+		// Discord refuses a blank message.
+		if len(chunks) == 0 || strings.TrimSpace(chunk) != "" {
+			chunks = append(chunks, chunk)
+		}
+		at, prefix = end, next
 	}
 	return chunks
 }
