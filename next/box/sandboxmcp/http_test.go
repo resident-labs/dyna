@@ -410,3 +410,24 @@ func TestAnAgentsServerDeclaresItsGrant(t *testing.T) {
 		t.Fatalf("declared %v", names)
 	}
 }
+
+// The transcript shows a call the server refused for its arguments, as a failed one.
+func TestARefusedCallIsInTheTranscript(t *testing.T) {
+	_, _, srv := newTestServer(t)
+	var started, finished []string
+	capture := func() acp.Sandbox {
+		return acp.Sandbox{
+			Start: func(req contract.ToolRequest) bool { started = append(started, string(req.Args)); return true },
+			Finish: func(_ contract.ToolRequest, result contract.ToolResult) {
+				if result.IsError && len(result.Content) == 1 {
+					finished = append(finished, result.Content[0].Text)
+				}
+			},
+		}
+	}
+	srv.capture.Store(&capture)
+	out := callTool(t, srv, "bash", map[string]any{"cmd": "ls"})
+	if !out.IsError || !slices.Equal(started, []string{`{"cmd":"ls"}`}) || len(finished) != 1 || finished[0] != out.Content[0].Text {
+		t.Fatalf("answer %+v, started %q, finished %q", out, started, finished)
+	}
+}

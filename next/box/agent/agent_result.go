@@ -113,7 +113,8 @@ func structuredOutput(schema *jsonschema.Schema) compute.Tool {
 		Name:        resultTool,
 		Exposure:    extension.ToolExposureModelOnly, // a nested call can't end the worker's turn
 		Description: "Return your final answer in result, matching the workflow step's schema. A valid call ends the step; if the call reports a validation error, fix it and call again.",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"result":` + resultType + `},"required":["result"],"additionalProperties":false}`),
+		// Antigravity adds toolSummary to a call's arguments, so unknown fields are allowed.
+		Parameters: json.RawMessage(`{"type":"object","properties":{"result":` + resultType + `},"required":["result"]}`),
 		// Unwrap a string-encoded JSON result before the server validates against Parameters.
 		PrepareArguments: func(raw json.RawMessage) (json.RawMessage, error) {
 			var obj map[string]json.RawMessage

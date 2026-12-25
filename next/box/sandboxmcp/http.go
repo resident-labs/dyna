@@ -114,7 +114,14 @@ func (s *Server) call(ctx context.Context, tool compute.Tool, req contract.ToolR
 	if req.Turn == "" || sandbox.Start != nil && !sandbox.Start(req) {
 		return errResult(harness.ErrNoTurn.Error()), nil
 	}
-	result := tool.Run(ctx, req)
+	// A call refused for its arguments is still in the transcript.
+	var result contract.ToolResult
+	if args, err := arguments(tool, req.Args); err != nil {
+		result.Error = err.Error()
+	} else {
+		req.Args = args
+		result = tool.Run(ctx, req)
+	}
 	details := result.Details
 	wire := response(ctx, req.Tool, result, sandbox)
 	if sandbox.Finish != nil {
@@ -215,11 +222,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return func(ctx context.Context) Result {
 				id := cmp.Or(p.Meta.CallID, "mcp_"+rand.Text())
-				args, err := arguments(s.tools[i], p.Arguments)
-				if err != nil {
-					return errResult(withEditShapeHint(p.Name, err.Error()))
-				}
-				result, details := s.call(ctx, s.tools[i], contract.ToolRequest{Turn: turn, Call: id, Root: id, Tool: p.Name, Args: args}, sandbox)
+				result, details := s.call(ctx, s.tools[i], contract.ToolRequest{Turn: turn, Call: id, Root: id, Tool: p.Name, Args: p.Arguments}, sandbox)
 				if p.Meta.CallID != "" && details != nil {
 					result.Meta = map[string]any{"details": details}
 				}

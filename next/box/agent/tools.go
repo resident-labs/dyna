@@ -76,7 +76,7 @@ func (a *postingAgent) postTool(turn context.Context, send sendAgentPost) comput
 		Label:         "post",
 		Description:   "Wake your parent with text and optional individual file paths. Your final answer goes to the script. If blocked on a decision, call post alone with waitForSteer: true to wait up to two minutes for the next steer, including a broadcast. Otherwise post returns immediately.",
 		PromptSnippet: "Post to your parent",
-		Parameters:    json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"waitForSteer":{"type":"boolean"}},"required":["text"],"additionalProperties":false}`),
+		Parameters:    json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"waitForSteer":{"type":"boolean"}},"required":["text"]}`),
 	}, Run: func(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
 		var input struct {
 			Text         string   `json:"text"`

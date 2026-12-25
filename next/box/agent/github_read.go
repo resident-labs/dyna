@@ -100,7 +100,7 @@ func githubRead(client *http.Client, turn contract.AgentTurn) compute.Tool {
 	return compute.Tool{ToolDefinition: extension.ToolDefinition{
 		Name: "github_read", Label: "GitHub read",
 		Description: `Read GitHub. Omit tool to list available read names. Pass tool alone for its argument schema. Pass tool and arguments to run it ({} for no arguments), e.g. {"tool":"list_branches","arguments":{"owner":"org","repo":"project"}}.`,
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"tool":{"type":"string"},"arguments":{"type":"object"}},"additionalProperties":false}`),
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"tool":{"type":"string"},"arguments":{"type":"object"}}}`),
 	}, Run: func(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
 		text, err := read(ctx, req.Args)
 		if err != nil {
