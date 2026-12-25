@@ -717,12 +717,11 @@ type PostRequest struct {
 	ClientID       string       `json:"clientId,omitempty"`   // at most 64 characters; a repeat from the same author in a room returns the first post
 	ToolCallID     string       `json:"toolCallId,omitempty"` // Pi transcript call that sent this post
 	Forward        EventID      `json:"forward,omitempty"`    // a post to quote under "Forwarded from"; Text is the sender's note
-	EndTurn        bool         `json:"endTurn,omitempty"`    // session asks for engine-verified turn completion on this post
+	EndTurn        bool         `json:"endTurn,omitempty"`    // ignored: older CLIs still send it with --end-turn
 }
 type PostResponse struct {
-	Event     EventID `json:"event"`
-	Seq       int64   `json:"seq"`
-	EndedTurn TurnID  `json:"endedTurn,omitempty"` // set by the engine when a session's endTurn post succeeded on its active turn
+	Event EventID `json:"event"`
+	Seq   int64   `json:"seq"`
 }
 type SessionSearchRequest struct {
 	Query string `json:"query"`
@@ -995,7 +994,7 @@ type TurnOutputRequest struct {
 	Turn           TurnID       `json:"turn"`
 	Outcome        TurnOutcome  `json:"outcome"`
 	Final          string       `json:"final,omitempty"`
-	EndPosts       []EventID    `json:"endPosts,omitempty"` // the posts that ended the turn; a completed turn with these has no final text
+	EndPosts       []EventID    `json:"endPosts,omitempty"` // ignored: older box agents still send it
 	Model          string       `json:"model"`
 	Usage          Usage        `json:"usage"`
 	// Unread names inputs the turn ended without giving to Pi, because their files were still on the way. The next turn takes them.

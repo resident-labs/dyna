@@ -13,7 +13,6 @@ import (
 
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/harness/pig"
 )
 
 // Config binds a tool list to a session or workflow agent.
@@ -130,8 +129,7 @@ func workspaceCall(tool compute.Tool, turn func() contract.TurnID, roots *callRo
 		if ctx.Err() != nil {
 			return extension.AgentToolResult{}, errors.New(compute.NotRun)
 		}
-		root := roots.root(id)
-		req := contract.ToolRequest{Turn: turn(), Call: id, Root: root, Tool: tool.Name, Args: params, CanEndTurn: tool.Name == "bash" && root == id}
+		req := contract.ToolRequest{Turn: turn(), Call: id, Root: roots.root(id), Tool: tool.Name, Args: params}
 		// Read fits an image to the model the session runs.
 		if env, ok := agent.ToolEnvironmentFrom(ctx); ok {
 			if env.InputLimits != nil && env.InputLimits.Images != nil && env.InputLimits.Images.Resize != nil {
@@ -150,11 +148,6 @@ func workspaceCall(tool compute.Tool, turn func() contract.TurnID, roots *callRo
 		out := extension.AgentToolResult{StructuredContent: result.Structured, IsError: result.IsError}
 		if len(result.Details) > 0 {
 			out.Details = result.Details
-		}
-		// Only a direct model call can finish a turn with engine-verified posts.
-		if len(result.EndPosts) > 0 && !result.IsError && roots.root(id) == id {
-			out.Details = pig.EndPost{EndPost: result.EndPosts[len(result.EndPosts)-1], EndPosts: result.EndPosts}
-			out.Terminate = true
 		}
 		for _, block := range result.Content {
 			if block.Type == "image" {

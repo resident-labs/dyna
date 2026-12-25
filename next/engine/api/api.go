@@ -171,14 +171,7 @@ func (a *API) runHandler(sub contract.SubscriptionID, room contract.RoomID) http
 
 type callerKey struct{}
 
-type computeAnswerSignals struct {
-	endPosts      []contract.EventID
-	taskCompleted contract.TurnID
-}
-
-type computeAnswerSignalsKey struct{}
-
-type canEndTurnKey struct{}
+type taskCompletedKey struct{}
 
 func requestCaller(ctx context.Context, fallback Caller) Caller {
 	if c, ok := ctx.Value(callerKey{}).(Caller); ok {
@@ -197,13 +190,7 @@ func (a *API) handler(c Caller) http.Handler {
 		mux.HandleFunc("POST /v1/"+string(m), func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
 			if m == contract.MethodComputeAnswer {
-				endPosts := contract.ParseEndPosts(r.Header.Get(contract.EndPostsHeader))
-				taskCompleted := contract.TurnID(r.Header.Get(contract.TaskCompletedHeader))
-				if len(endPosts) > 0 || taskCompleted != "" {
-					ctx = context.WithValue(ctx, computeAnswerSignalsKey{}, computeAnswerSignals{endPosts: endPosts, taskCompleted: taskCompleted})
-				}
-			} else if m == contract.MethodPost && r.Header.Get(contract.CanEndTurnHeader) == "1" {
-				ctx = context.WithValue(ctx, canEndTurnKey{}, true)
+				ctx = context.WithValue(ctx, taskCompletedKey{}, contract.TurnID(r.Header.Get(contract.TaskCompletedHeader)))
 			}
 			result, problem := a.invoke(ctx, requestCaller(ctx, c), m, http.MaxBytesReader(w, r.Body, bodyLimit(m)))
 			// A dispatch interrupted by shutdown must lose its socket. Even a
@@ -1004,20 +991,14 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodIssueStatus, a.service.IssueStatus)
 	call(t, contract.MethodIssueTrack, a.service.IssueTrack)
 	call(t, contract.MethodIssueUntrack, a.service.IssueUntrack)
-	call(t, contract.MethodPost, func(ctx context.Context, p contract.Principal, req contract.PostRequest) (contract.PostResponse, *contract.Error) {
-		if req.EndTurn && ctx.Value(canEndTurnKey{}) != true {
-			return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "post --end-turn requires a turn-capable foreground shell; send a normal post without --end-turn"}
-		}
-		return a.service.Post(ctx, p, req)
-	})
+	call(t, contract.MethodPost, a.service.Post)
 	call(t, contract.MethodEventsList, a.service.EventsList)
 	call(t, contract.MethodShellOutput, a.service.ShellOutput)
 	call(t, contract.MethodBoxStats, a.service.BoxStats)
 	call(t, contract.MethodBoxStatsReport, a.service.BoxStatsReport)
 	call(t, contract.MethodComputeAnswer, func(ctx context.Context, p contract.Principal, req contract.ComputeAnswerRequest) (contract.ComputeAnswerResponse, *contract.Error) {
-		if sig, ok := ctx.Value(computeAnswerSignalsKey{}).(computeAnswerSignals); ok && req.Tool != nil {
-			req.Tool.EndPosts = sig.endPosts
-			req.Tool.TaskCompleted = sig.taskCompleted
+		if req.Tool != nil {
+			req.Tool.TaskCompleted, _ = ctx.Value(taskCompletedKey{}).(contract.TurnID)
 		}
 		return a.service.ComputeAnswer(ctx, p, req)
 	})

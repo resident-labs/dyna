@@ -164,9 +164,7 @@ Use dyna pr to open, track and inspect PRs; describe every commit. On owner-owne
 
 Use gh (pass -R owner/repo for repository commands) to read GitHub and write comments, reviews and issues on the repositories dyna_room's GitHub writes line names. Merges, approving reviews, tags, pushes to the default branch and deleting branches that are not yours go through root and host exec.`
 
-	promptRepliesPiG = `- **Replies.** Final text goes where [Dyna] says; if no reply is delivered, act and end with one line. The last job's completion inherits the initiating turn's reply target. Use dyna post --end-turn to reply with attachments or mentions or to change the destination. A final reply says only what is new since your last post to the same reader; if a post already said it, end with one line.`
-
-	promptRepliesACP = `- **Replies.** Final text goes where [Dyna] says; if no reply is delivered, act and end with one line. The last job's completion inherits the initiating turn's reply target. Use dyna post (without --end-turn) to reply with attachments or mentions or to change the destination, then end with one short line. A final reply says only what is new since your last post to the same reader; if a post already said it, end with one line.`
+	promptReplies = `- **Replies.** Final text goes where [Dyna] says; if no reply is delivered, act and end with one line. The last job's completion inherits the initiating turn's reply target. Use dyna post to reply with attachments or mentions or to change the destination, then end with one short line. A final reply says only what is new since your last post to the same reader; if a post already said it, end with one line.`
 
 	promptCompaction = `- **Compaction.** Context sections carry forward. The brief and conversation may survive only in summary. Save exact details in files or goal items, and reread originals before quoting; say when they're unavailable.`
 
@@ -221,7 +219,7 @@ type Vars struct {
 	// CPUs and MemBytes are the box's size, which the prompt names; 0 CPUs says nothing.
 	CPUs     int
 	MemBytes int64
-	// Harness distinguishes PiG (--end-turn supported) from ACP harnesses in reply guidance.
+	// Harness adds the guidance for Antigravity's own web search.
 	Harness contract.Harness
 }
 
@@ -235,11 +233,7 @@ func Session(v Vars) string {
 	case Lead:
 		role = promptRoleLead
 	}
-	replies := promptRepliesPiG
-	if v.Harness == contract.HarnessAgy || v.Harness == contract.HarnessVibe {
-		replies = promptRepliesACP
-	}
-	communication := promptCommunicationHeading + "\n" + strings.Join([]string{inputs, replies, mentions, promptWhenToPost, promptWhatToWrite, promptOutsideText}, "\n")
+	communication := promptCommunicationHeading + "\n" + strings.Join([]string{inputs, promptReplies, mentions, promptWhenToPost, promptWhatToWrite, promptOutsideText}, "\n")
 	across := []string{promptContext, promptCompaction, promptNotices}
 	var session []string
 	if v.Role == Root {

@@ -159,7 +159,7 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 	if boxPRTrack := helpOf(scopeBox, "pr", "track"); strings.Contains(boxPRTrack, "--session") || strings.Contains(boxPRTrack, "--room") {
 		t.Fatalf("box pr track help should hide owner-only flags:\n%s", boxPRTrack)
 	}
-	if boxPost := helpOf(scopeBox, "post"); strings.Contains(boxPost, "(paths)") || !strings.Contains(boxPost, "--file") || !strings.Contains(boxPost, "--html") || !strings.Contains(boxPost, "--end-turn") {
+	if boxPost := helpOf(scopeBox, "post"); strings.Contains(boxPost, "(paths)") || !strings.Contains(boxPost, "--file") || !strings.Contains(boxPost, "--html") || strings.Contains(boxPost, "--end-turn") {
 		t.Fatalf("box post help should use CLI flags:\n%s", boxPost)
 	}
 	if boxGrant := helpOf(scopeBox, "hostexec", "grant"); !strings.Contains(boxGrant, "--to") || strings.Contains(boxGrant, "--room") || strings.Contains(boxGrant, "owner only") {
@@ -343,19 +343,19 @@ func TestHiddenWebSearchCLICompatibilityStillWorks(t *testing.T) {
 }
 
 func TestPostParityFlagsStdinAndJSON(t *testing.T) {
-	p := &parityClient{postResp: contract.PostResponse{Event: "ev_42", Seq: 9, EndedTurn: "turn_1"}}
+	p := &parityClient{postResp: contract.PostResponse{Event: "ev_42", Seq: 9}}
 	out, err := execParityCLI(p, "from stdin\n", "post", "-", "--end-turn", "--reply-to", "ev_1", "--home", "dm", "--client-id", "cid_1", "--mention", "alice", "--json")
 	if err != nil {
 		t.Fatalf("post: %v (%s)", err, out)
 	}
-	if p.post.Text != "from stdin" || !p.post.EndTurn || p.post.ReplyTo != "ev_1" || p.post.Home != (contract.Conversation{Kind: contract.ConversationDM}) || p.post.ClientID != "cid_1" || !reflect.DeepEqual(p.post.Mentions, []string{"alice"}) {
+	if p.post.Text != "from stdin" || p.post.EndTurn || p.post.ReplyTo != "ev_1" || p.post.Home != (contract.Conversation{Kind: contract.ConversationDM}) || p.post.ClientID != "cid_1" || !reflect.DeepEqual(p.post.Mentions, []string{"alice"}) {
 		t.Fatalf("unexpected post request: %+v", p.post)
 	}
 	var got contract.PostResponse
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("invalid json %q: %v", out, err)
 	}
-	if got.Event != "ev_42" || got.Seq != 9 || got.EndedTurn != "turn_1" {
+	if got.Event != "ev_42" || got.Seq != 9 {
 		t.Fatalf("unexpected post json: %+v", got)
 	}
 

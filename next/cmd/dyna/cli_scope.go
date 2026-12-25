@@ -171,7 +171,7 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 		hiddenFlags = append(hiddenFlags, struct {
 			path  []string
 			flags []string
-		}{[]string{"post"}, []string{"end-turn", "client-id", "mention", "home", "reply-to", "forward", "room"}})
+		}{[]string{"post"}, []string{"client-id", "mention", "home", "reply-to", "forward", "room"}})
 	}
 	for _, spec := range hiddenFlags {
 		cmd, rest, err := root.Find(spec.path)
@@ -182,7 +182,7 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 		}
 	}
 	// Replace MCP-only parameter names in shared tool descriptions with CLI flag wording for box/agent help.
-	postShort := "Post text or attach files (--file, --html). Use --mention NAME to notify a session; --end-turn ends a PiG turn."
+	postShort := "Post text or attach files (--file, --html). Use --mention NAME to notify a session."
 	if cmd, rest, err := root.Find([]string{"post"}); err == nil && len(rest) == 0 && cmd != root {
 		if scope == scopeAgent {
 			postShort = "Post text or attach files (--file, --html) to your parent session."

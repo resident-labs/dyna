@@ -115,9 +115,7 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 				if call.Tool.Tool == "post" && scope.Agent != "" {
 					result = s.post(runCtx, scope, *call.Tool)
 				} else {
-					toolReq := *call.Tool
-					toolReq.CanEndTurn = call.CanEndTurn
-					result = s.Executor.Call(runCtx, scope, toolReq)
+					result = s.Executor.Call(runCtx, scope, *call.Tool)
 				}
 				data, _ := json.Marshal(result)
 				s.mu.Lock()

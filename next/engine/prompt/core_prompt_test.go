@@ -9,13 +9,12 @@ import (
 
 func TestCoreToolsPromptOmitsLegacyMCPAndGuidesCLIAndMCPFS(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		harness   contract.Harness
-		wantReply string
+		name    string
+		harness contract.Harness
 	}{
-		{"pig", contract.HarnessPig, "dyna post --end-turn"},
-		{"agy", contract.HarnessAgy, "dyna post (without --end-turn)"},
-		{"vibe", contract.HarnessVibe, "dyna post (without --end-turn)"},
+		{"pig", contract.HarnessPig},
+		{"agy", contract.HarnessAgy},
+		{"vibe", contract.HarnessVibe},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := Session(Vars{
@@ -27,12 +26,12 @@ func TestCoreToolsPromptOmitsLegacyMCPAndGuidesCLIAndMCPFS(t *testing.T) {
 				Parent:  "root",
 				Harness: tc.harness,
 			})
-			for _, forbidden := range []string{"Boxes have no gh", "mcp__github__", "tool_search", "Use loaded tools while available", "dyna web search"} {
+			for _, forbidden := range []string{"Boxes have no gh", "mcp__github__", "tool_search", "Use loaded tools while available", "dyna web search", "--end-turn"} {
 				if strings.Contains(text, forbidden) {
 					t.Fatalf("%s core prompt leaked legacy text %q", tc.name, forbidden)
 				}
 			}
-			for _, want := range []string{"dyna --help", "dyna commands", "dyna search", "/box/mcp/dyna/tools/web_search", "gh -R owner/repo", "/box/mcp/search", tc.wantReply} {
+			for _, want := range []string{"dyna --help", "dyna commands", "dyna search", "/box/mcp/dyna/tools/web_search", "gh -R owner/repo", "/box/mcp/search", "Use dyna post to reply with attachments"} {
 				if !strings.Contains(text, want) {
 					t.Fatalf("%s core prompt missing %q", tc.name, want)
 				}

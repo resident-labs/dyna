@@ -404,7 +404,7 @@ func (c *Client) TranscriptAppend(ctx context.Context, req contract.TranscriptAp
 
 func (c *Client) TurnOutput(ctx context.Context, result contract.TurnEnded) error {
 	jobs, hostJobs := c.shellJobs()
-	body, err := json.Marshal(contract.TurnOutputRequest{ShellJobs: len(jobs), Jobs: jobs, HostJobs: hostJobs, Turn: result.Turn, Outcome: result.Outcome, Error: result.Error, Cause: result.Cause, Final: result.Final, Data: result.Data, EndPosts: result.EndPosts, Model: result.Usage.Model, Usage: result.Usage, Unread: result.Unread, ModelRetryAfterSeconds: result.ModelRetryAfterSeconds, AgyModelQuotaUntil: result.AgyModelQuotaUntil})
+	body, err := json.Marshal(contract.TurnOutputRequest{ShellJobs: len(jobs), Jobs: jobs, HostJobs: hostJobs, Turn: result.Turn, Outcome: result.Outcome, Error: result.Error, Cause: result.Cause, Final: result.Final, Data: result.Data, Model: result.Usage.Model, Usage: result.Usage, Unread: result.Unread, ModelRetryAfterSeconds: result.ModelRetryAfterSeconds, AgyModelQuotaUntil: result.AgyModelQuotaUntil})
 	if err != nil {
 		return err
 	}
@@ -446,14 +446,8 @@ func (c *Client) ComputeAnswer(ctx context.Context, answer contract.ComputeAnswe
 		return err
 	}
 	var headers map[string]string
-	if answer.Tool != nil && (len(answer.Tool.EndPosts) > 0 || answer.Tool.TaskCompleted != "") {
-		headers = map[string]string{}
-		if encoded := contract.FormatEndPosts(answer.Tool.EndPosts); encoded != "" {
-			headers[contract.EndPostsHeader] = encoded
-		}
-		if answer.Tool.TaskCompleted != "" {
-			headers[contract.TaskCompletedHeader] = string(answer.Tool.TaskCompleted)
-		}
+	if answer.Tool != nil && answer.Tool.TaskCompleted != "" {
+		headers = map[string]string{contract.TaskCompletedHeader: string(answer.Tool.TaskCompleted)}
 	}
 	_, err = c.postUntilAnsweredHeaders(ctx, contract.MethodComputeAnswer, body, headers)
 	return err

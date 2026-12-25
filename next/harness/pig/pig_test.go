@@ -120,19 +120,6 @@ func TestEachInputOfABatchIsItsOwnMessageInTheFirstRequest(t *testing.T) {
 	}
 }
 
-// A tool whose result terminates the batch ends the turn with its post as the reply, and no further request is made.
-func TestAPostThatEndsTheTurn(t *testing.T) {
-	model := pigtest.NewModel([]pigtest.Block{{Text: "Posting."}, {Tool: "post_test", Input: `{}`}})
-	h := open(t, model, testTool("post_test", extension.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "posted"}}, Details: EndPost{EndPost: "ev_1"}, Terminate: true}))
-	result := start(t, h, "post it")
-	if result.Final != "" || !reflect.DeepEqual(result.EndPosts, []contract.EventID{"ev_1"}) {
-		t.Fatalf("result %+v", result)
-	}
-	if n := len(model.Requests()); n != 1 {
-		t.Fatalf("%d requests after the turn ended", n)
-	}
-}
-
 // A large batch must not stall on its unread event channel.
 func TestALargeBatchDoesNotStallTheSession(t *testing.T) {
 	var calls atomic.Int32

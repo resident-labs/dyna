@@ -21,7 +21,7 @@ type Upload func(context.Context, string) (contract.Attachment, error)
 
 // Prepare uploads local attachments, embedding images in HTML files before upload.
 func Prepare(ctx context.Context, in tools.PostInput, upload Upload) (contract.PostRequest, error) {
-	req := contract.PostRequest{Room: in.Room, Text: in.Text, Mentions: in.Mentions, Home: in.Home, ReplyTo: in.ReplyTo, ClientID: in.ClientID, Forward: in.Forward, EndTurn: in.EndTurn}
+	req := contract.PostRequest{Room: in.Room, Text: in.Text, Mentions: in.Mentions, Home: in.Home, ReplyTo: in.ReplyTo, ClientID: in.ClientID, Forward: in.Forward}
 	paths := in.Paths
 	if in.HTML != "" {
 		paths = append(paths, in.HTML)

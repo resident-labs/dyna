@@ -15,7 +15,7 @@ import (
 
 func postCommand(getClient func() client) *cobra.Command {
 	var postRoom, htmlPath, replyTo, clientID, homeFlag, forward string
-	var endTurn, asJSON bool
+	var asJSON bool
 	var mentions, paths []string
 	postCmd := &cobra.Command{
 		Use:     "post [TEXT]",
@@ -45,7 +45,6 @@ func postCommand(getClient func() client) *cobra.Command {
 				Paths:    paths,
 				HTML:     htmlPath,
 				Forward:  contract.EventID(forward),
-				EndTurn:  endTurn,
 			}, upload)
 			if err != nil {
 				return err
@@ -81,7 +80,9 @@ func postCommand(getClient func() client) *cobra.Command {
 	postCmd.Flags().StringVar(&homeFlag, "home", "", "Conversation target: feed, dm, dm:<session>, or JSON {\"kind\":\"dm\"}")
 	postCmd.Flags().StringVar(&replyTo, "reply-to", "", "Post event ID this post replies to")
 	postCmd.Flags().StringVar(&clientID, "client-id", "", "Retry key (at most 64 characters)")
-	postCmd.Flags().BoolVar(&endTurn, "end-turn", false, "End the turn on this post; unavailable for cross-room posts")
+	// Agents started before its removal still pass --end-turn. It does nothing.
+	postCmd.Flags().Bool("end-turn", false, "")
+	_ = postCmd.Flags().MarkHidden("end-turn")
 	postCmd.Flags().BoolVar(&asJSON, "json", false, "Print the full response as JSON")
 	return postCmd
 }

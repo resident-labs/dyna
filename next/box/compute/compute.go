@@ -33,8 +33,8 @@ type Dispatcher interface {
 // SessionCallSocket is a per-bash-invocation CLI socket bound to (turn, call, root) outside the shell process.
 type SessionCallSocket struct {
 	Socket string
-	// Seal ends foreground signal eligibility and returns any engine-verified signals recorded during the call.
-	Seal func() (endPosts []contract.EventID, taskCompleted contract.TurnID)
+	// Seal ends foreground signal eligibility and returns the engine-verified task completion recorded during the call.
+	Seal func() (taskCompleted contract.TurnID)
 	// Close closes and removes the socket once the spawned process exits.
 	Close func()
 }
@@ -44,9 +44,9 @@ type Executor struct {
 	// AgentShell is what runs ahead of each of a workflow agent's commands: its CLI socket, bound to the agent and closed
 	// when ctx ends, and the build lock's shims. Nil runs no agent's command.
 	AgentShell func(ctx context.Context, agent contract.AgentID) (string, error)
-	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so turn signals and tool call
+	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so task completion and tool call
 	// attribution are bound outside the shell environment and stdout.
-	SessionShell func(turn contract.TurnID, call, root string, canEndTurn bool) (*SessionCallSocket, error)
+	SessionShell func(turn contract.TurnID, call, root string) (*SessionCallSocket, error)
 	// MCPMount is the box's public read-only mcpfs path (default "/box/mcp"), checked on workflow-agent file calls.
 	MCPMount string
 	// MCPRunDir is the resolved recursive-bind mount root (default "/run/dyna/mcpfs"), also checked on workflow-agent file calls.
@@ -134,7 +134,7 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		var callSock *SessionCallSocket
 		if run.Host == "" && e.SessionShell != nil {
 			var err error
-			callSock, err = e.SessionShell(req.Turn, req.Call, req.Root, req.CanEndTurn)
+			callSock, err = e.SessionShell(req.Turn, req.Call, req.Root)
 			if err != nil {
 				return contract.ToolResult{Error: "the CLI call socket did not start, so the command did not run: " + err.Error()}
 			}
@@ -142,10 +142,9 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 			run.OnExit = callSock.Close
 		}
 		answer, err := e.shell.Run(ctx, run)
-		var endPosts []contract.EventID
 		var taskCompleted contract.TurnID
 		if callSock != nil {
-			endPosts, taskCompleted = callSock.Seal()
+			taskCompleted = callSock.Seal()
 		}
 		if err != nil && ctx.Err() != nil {
 			return contract.ToolResult{Error: shell.AbortedNote}
@@ -155,7 +154,6 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		}
 		answer.Waits = scope.Worker
 		out := jobResult(answer, true)
-		out.EndPosts = endPosts
 		out.TaskCompleted = taskCompleted
 		return out
 	case "job":

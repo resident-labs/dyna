@@ -490,7 +490,7 @@ func TestConcurrentShellRootAndWorkflowAgentsLiveAuth(t *testing.T) {
 
 	wireBoxMCPHandlers(client, ctx, activeWorkspace, comp, cat)
 
-	rootSock, err := client.sessionShell(filepath.Join(dir, "calls"), nil)(activeTurn, "call-1", "call-1", true)
+	rootSock, err := client.sessionShell(filepath.Join(dir, "calls"), nil)(activeTurn, "call-1", "call-1")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -222,12 +222,6 @@ func (m *toolUpstream) firstBody() string {
 	return m.bodies[0]
 }
 
-func (m *toolUpstream) count() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.bodies)
-}
-
 func (m *toolUpstream) lastOf(results []toolResult) toolResult { return results[len(results)-1] }
 
 func (m *toolUpstream) lastBody() string {

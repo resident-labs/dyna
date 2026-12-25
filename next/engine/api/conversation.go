@@ -477,9 +477,6 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			}
 			w.Header().Set("Content-Type", "application/json")
 			if result.Tool != nil {
-				if encoded := contract.FormatEndPosts(result.Tool.EndPosts); encoded != "" {
-					w.Header().Set(contract.EndPostsHeader, encoded)
-				}
 				if result.Tool.TaskCompleted != "" {
 					w.Header().Set(contract.TaskCompletedHeader, string(result.Tool.TaskCompleted))
 				}
@@ -529,9 +526,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		} else if req.Tool != "post" && !slices.Contains(contract.AgentTools, req.Tool) {
 			return forbidden()
 		}
-		if r.Header.Get(contract.CanEndTurnHeader) == "1" {
-			call.CanEndTurn = true
-		}
+		call.CanEndTurn = c.Agent == ""
 		call.Tool = req
 		return nil
 	}, func(answer contract.ComputeAnswerRequest) any { return answer.Tool })
