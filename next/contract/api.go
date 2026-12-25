@@ -721,6 +721,7 @@ type SessionRefreshResponse struct {
 	Marked []SessionID `json:"marked"`
 }
 type PostRequest struct {
+	Said           bool         `json:"-"` // a message from the transcript, whose names the engine has read
 	Spoken         bool         `json:"-"` // set only by the voice dispatch boundary
 	Context        string       `json:"-"` // voice context the recipient reads before Text, not shown in the feed
 	DataAttachment *int         `json:"-"` // filled by the owning post boundary, never trusted from a caller
@@ -1024,6 +1025,8 @@ type TurnOutputRequest struct {
 	// OneWake is set by the engine, not the box, for a session whose failed turn gets at most one retry: at the stated reset, and none
 	// without one. It stands outside the eight-attempt ladder that other profiles use.
 	OneWake bool `json:"-"`
+	// Named are the replies that take Final also to whom it names. Set only by the engine.
+	Named []FinalReply `json:"-"`
 }
 type TurnOutputResponse struct{}
 

@@ -19,7 +19,7 @@ func postCommand(getClient func() client) *cobra.Command {
 	var mentions, paths []string
 	postCmd := &cobra.Command{
 		Use:     "post [TEXT]",
-		Long:    "Post text or attach files. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted. Pass --mention NAME to deliver to a session; writing @name in TEXT only links the name and does not notify a session.",
+		Long:    "Post text or attach files. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted. An @name in TEXT or --mention NAME delivers it to that session.",
 		Example: `  dyna post --room myroom --mention reviewer "Please review this branch"`,
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -60,9 +60,6 @@ func postCommand(getClient func() client) *cobra.Command {
 			if _, err = fmt.Fprintln(cmd.OutOrStdout(), r.Event); err != nil {
 				return err
 			}
-			if len(request.Mentions) == 0 && request.Room == "" && postScope(cmd) == scopeBox && looksLikeMention(request.Text) {
-				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), postNoMentionNote)
-			}
 			return nil
 		},
 	}
@@ -76,7 +73,7 @@ func postCommand(getClient func() client) *cobra.Command {
 	postCmd.Flags().StringArrayVar(&paths, "file", nil, "Attach a file (alias --attach, repeatable). HTML files embed local img sources.")
 	postCmd.Flags().StringVar(&forward, "forward", "", "Forward a post by ID, with TEXT as your note (may be empty)")
 	postCmd.Flags().StringVar(&postRoom, "room", "", "Room ID or name (default: yours)")
-	postCmd.Flags().StringSliceVar(&mentions, "mention", nil, "Session recipients to notify (repeatable or comma-separated; @name in TEXT alone does not notify)")
+	postCmd.Flags().StringSliceVar(&mentions, "mention", nil, "Session recipients to notify (repeatable or comma-separated), like an @name in TEXT")
 	postCmd.Flags().StringVar(&homeFlag, "home", "", "Conversation target: feed, dm, dm:<session>, or JSON {\"kind\":\"dm\"}")
 	postCmd.Flags().StringVar(&replyTo, "reply-to", "", "Post event ID this post replies to")
 	postCmd.Flags().StringVar(&clientID, "client-id", "", "Retry key (at most 64 characters)")
@@ -85,74 +82,4 @@ func postCommand(getClient func() client) *cobra.Command {
 	_ = postCmd.Flags().MarkHidden("end-turn")
 	postCmd.Flags().BoolVar(&asJSON, "json", false, "Print the full response as JSON")
 	return postCmd
-}
-
-const postNoMentionNote = `Note: --mention was omitted on this command. @name in text does not notify a session. Use dyna post --mention NAME "..." to address a session.`
-
-func postScope(cmd *cobra.Command) cliScope {
-	socket := defaultSocket()
-	if f := cmd.Flags().Lookup("socket"); f != nil && f.Changed {
-		socket = f.Value.String()
-	}
-	return detectCLIScope(socket)
-}
-
-// looksLikeMention reports whether text contains an unescaped @name outside backtick code spans,
-// matching web/src/lib/mentions.ts token boundaries and skipping scoped package names like @scope/pkg.
-func looksLikeMention(text string) bool {
-	code := 0
-	for i := 0; i < len(text); i++ {
-		if text[i] == '`' {
-			end := i
-			for end < len(text) && text[end] == '`' {
-				end++
-			}
-			n := end - i
-			switch code {
-			case 0:
-				code = n
-			case n:
-				code = 0
-			}
-			i = end - 1
-			continue
-		}
-		if code != 0 {
-			continue
-		}
-		if text[i] == '\\' && i+1 < len(text) && text[i+1] == '@' {
-			i++
-			continue
-		}
-		if text[i] != '@' {
-			continue
-		}
-		if i > 0 {
-			switch text[i-1] {
-			case ' ', '\t', '\n', '\r', '(':
-			default:
-				continue
-			}
-		}
-		if i+1 >= len(text) || !isMentionStart(text[i+1]) {
-			continue
-		}
-		end := i + 1
-		for end < len(text) && isMentionChar(text[end]) {
-			end++
-		}
-		if end < len(text) && (text[end] == '/' || text[end] == '@') {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-func isMentionStart(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
-}
-
-func isMentionChar(b byte) bool {
-	return isMentionStart(b) || b == '.' || b == '_' || b == ':' || b == '-'
 }

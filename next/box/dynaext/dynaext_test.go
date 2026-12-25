@@ -164,7 +164,7 @@ func TestReadCapsLeaveContinuation(t *testing.T) {
 				t.Fatalf("missing %q at end of result: %s", tc.notice, got[max(0, len(got)-160):])
 			}
 			for _, tool := range b.model.Requests()[0].Tools {
-				if strings.Contains(string(tool), `"name":"read"`) && !strings.Contains(string(tool), "1000 lines or 25.0KB") {
+				if strings.Contains(string(tool), `"name":"read"`) && !strings.Contains(string(tool), "1,000 lines or 25 KB") {
 					t.Fatalf("incorrect read description: %s", tool)
 				}
 			}

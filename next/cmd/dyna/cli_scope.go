@@ -182,14 +182,14 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 		}
 	}
 	// Replace MCP-only parameter names in shared tool descriptions with CLI flag wording for box/agent help.
-	postShort := "Post text or attach files (--file, --html). Use --mention NAME to notify a session."
+	postShort := "Post text or attach files (--file, --html). Write @name or use --mention NAME to notify a session."
 	if cmd, rest, err := root.Find([]string{"post"}); err == nil && len(rest) == 0 && cmd != root {
 		if scope == scopeAgent {
 			postShort = "Post text or attach files (--file, --html) to your parent session."
 			cmd.Long = "Post text or attach files to your parent session. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted."
 			cmd.Example = `  dyna post "Need input before continuing"`
 		} else {
-			cmd.Long = "Post text or attach files. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted. Pass --mention NAME to deliver to a session; writing @name in TEXT only links the name and does not notify a session. Without --mention, a post in your room goes to the owner."
+			cmd.Long = "Post text or attach files. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted. An @name in TEXT or --mention NAME delivers it to that session. A post in your room that names no session goes to the user."
 			cmd.Example = `  dyna post --mention reviewer "Please review this branch"`
 		}
 	}

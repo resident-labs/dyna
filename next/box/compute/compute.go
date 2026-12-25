@@ -462,11 +462,21 @@ func Tools(d Dispatcher, worker bool, names []string) []Tool {
 	return tools
 }
 
+// fileDescriptions are what Dyna tells an agent about the file tools, in place of PiG's own text.
+var fileDescriptions = map[string]string{
+	"read":  "Reads a file from your box.\n- Shows up to 1,000 lines or 25 KB, whichever comes first. Use offset and limit to continue, or to read only the part you need.\n- Shows images (jpg, png, gif, webp, bmp) as pictures.\n- Read a file before you change it. You don't need to read it again afterwards, because a failed edit gives an error.",
+	"write": "Creates a file or replaces all of it, and creates missing folders. Read an existing file before you replace it. For partial changes, use edit.",
+	"edit":  "Replaces exact text in one file.\n- Each oldText must match the file exactly, including indentation, and appear only once. Include a neighboring line if it doesn't.\n- Put all changes to a file in one call. Each is matched against the file as it was before the call, so they can't overlap. Merge changes to the same or neighboring lines into one.\n- Keep oldText as short as you can while it's still unique.",
+}
+
 // fileTools are PiG's file tools rooted at dir, read capped as a PiG session caps it. grep and find take rg and fd from PATH.
 func fileTools(dir string) map[string]extension.ToolDefinition {
 	definitions := []extension.ToolDefinition{coding.CreateReadToolDefinition(dir, &coding.ReadToolOptions{MaxLines: pig.ReadMaxLines, MaxBytes: pig.ReadMaxBytes}), coding.CreateWriteToolDefinition(dir, nil), coding.CreateEditToolDefinition(dir, nil), coding.CreateGrepToolDefinition(dir, nil), coding.CreateFindToolDefinition(dir, nil), coding.CreateLsToolDefinition(dir, nil)}
 	tools := map[string]extension.ToolDefinition{}
 	for _, definition := range definitions {
+		if text := fileDescriptions[definition.Name]; text != "" {
+			definition.Description = text
+		}
 		tools[definition.Name] = definition
 	}
 	return tools

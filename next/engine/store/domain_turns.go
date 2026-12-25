@@ -296,7 +296,14 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 			return err
 		}
 		body := event.Body.(contract.TurnEnded)
-		replyPosts := room.PostsForReplies(inputs, posts, session)
+		replied := posts
+		if output.Final != "" {
+			// What a turn said on the way does not stand for its answer.
+			replied = slices.DeleteFunc(slices.Clone(posts), func(post contract.Event) bool {
+				return strings.HasPrefix(post.Body.(contract.PostCreated).ClientID, SaidPrefix)
+			})
+		}
+		replyPosts := room.PostsForReplies(inputs, replied, session)
 		body.Replies = room.FinalReplies(inputs, replyPosts)
 		// A channel is one destination; reply to its newest input in this turn.
 		for i := range body.Replies {
@@ -404,6 +411,13 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 			}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO replies_owed(session,replies) SELECT ?1,?2 WHERE ?3 ON CONFLICT(session) DO UPDATE SET replies=excluded.replies; DELETE FROM replies_owed WHERE session=?1 AND NOT ?3", session, kept, len(later) > 0); err != nil {
 				return err
+			}
+		}
+		if !deferred {
+			for _, named := range output.Named {
+				if !slices.ContainsFunc(body.Replies, func(r contract.FinalReply) bool { return r.Reply.Target == named.Reply.Target }) {
+					body.Replies = append(body.Replies, named)
+				}
 			}
 		}
 		owed := slices.ContainsFunc(inputs, func(d contract.Delivery) bool { return d.Reply.Kind == contract.ReplyFinal })

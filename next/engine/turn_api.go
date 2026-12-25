@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -342,6 +343,13 @@ func (s *Service) TurnOutput(ctx context.Context, caller contract.Principal, req
 		}
 	}
 	req.OneWake = served == contract.HarnessAgy || served == contract.HarnessVibe && req.OneWake
+	last, err := s.finishSaid(ctx, session, req.Turn)
+	if err == nil && req.Outcome == contract.TurnCompleted {
+		req.Named, err = s.namedReplies(ctx, session, req.Turn, last)
+	}
+	if err != nil {
+		log.Printf("turn %s: messages to agents: %v", req.Turn, err)
+	}
 	if len(req.Data) > 0 {
 		return contract.TurnOutputResponse{}, invalid("turn output does not accept structured result data")
 	}

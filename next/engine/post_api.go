@@ -102,6 +102,24 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	} else if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}
+	if caller.Kind == contract.PrincipalSession && source == nil {
+		// An @name in the text works like a mention, but a DM names no one.
+		if !req.Said && req.Home.Kind != contract.ConversationDM {
+			session, err := s.store.Session(ctx, caller.Session)
+			if err != nil {
+				return contract.PostResponse{}, failure(err)
+			}
+			mentions, _, err := s.named(ctx, session, req.Text)
+			if err != nil {
+				return contract.PostResponse{}, failure(err)
+			}
+			for _, to := range mentions {
+				req.Mentions = append(req.Mentions, to.name)
+			}
+		}
+		// A post that names no session goes to the user.
+		req.Mentions = slices.DeleteFunc(req.Mentions, func(name string) bool { return strings.TrimPrefix(name, "@") == "user" })
+	}
 	if len(req.ToolCallID) > 4096 || (req.ToolCallID != "" && caller.Kind != contract.PrincipalSession) {
 		return contract.PostResponse{}, invalid("invalid tool call ID")
 	}

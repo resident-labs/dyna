@@ -231,10 +231,30 @@ func (s *Store) TranscriptSentPosts(ctx context.Context, session contract.Sessio
 	return posts, rows.Err()
 }
 
-// TranscriptSentPostsNewest returns a bounded newest-first page.
+// SaidPrefix starts the client ID of a post the engine made from a message in the transcript. The message's turn and ID follow.
+const SaidPrefix = "said:"
+
+// OpenTurn is the turn a session runs now, or "".
+func (s *Store) OpenTurn(ctx context.Context, session contract.SessionID) (turn contract.TurnID, err error) {
+	err = s.Read().QueryRowContext(ctx, "SELECT COALESCE((SELECT id FROM turns WHERE session=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1),'')", session).Scan(&turn)
+	return turn, err
+}
+
+// TranscriptSaidPosts returns the posts made from a turn's messages, by message ID.
+func (s *Store) TranscriptSaidPosts(ctx context.Context, room contract.RoomID, session contract.SessionID, turn contract.TurnID) (map[string]contract.Event, error) {
+	prefix := SaidPrefix + string(turn) + ":"
+	posts, err := queryAll(ctx, s.Read(), func(row scanner) (contract.Event, error) { return scanEvent(row) }, `SELECT e.seq,e.id,e.at,e.room,e.type,e.from_kind,e.from_id,e.body FROM events e WHERE e.room=? AND e.from_kind='session' AND e.from_id=? AND e.client_id>=? AND e.client_id<?`, room, session, prefix, SaidPrefix+string(turn)+";")
+	said := make(map[string]contract.Event, len(posts))
+	for _, post := range posts {
+		said[strings.TrimPrefix(post.Body.(contract.PostCreated).ClientID, prefix)] = post
+	}
+	return said, err
+}
+
+// TranscriptSentPostsNewest returns a bounded newest-first page, without the posts whose text is a message of the transcript.
 func (s *Store) TranscriptSentPostsNewest(ctx context.Context, session contract.SessionID, turn contract.TurnID, limit, offset int) ([]contract.Event, error) {
 	query := `SELECT e.seq,e.id,e.at,e.room,e.type,e.from_kind,e.from_id,e.body` + transcriptPostsQuery
-	return queryAll(ctx, s.Read(), func(row scanner) (contract.Event, error) { return scanEvent(row) }, query+` AND (?=0 OR e.seq<=?) ORDER BY e.seq DESC LIMIT ?`, session, turn, offset, offset, limit)
+	return queryAll(ctx, s.Read(), func(row scanner) (contract.Event, error) { return scanEvent(row) }, query+` AND coalesce(e.client_id,'') NOT LIKE '`+SaidPrefix+`%' AND (?=0 OR e.seq<=?) ORDER BY e.seq DESC LIMIT ?`, session, turn, offset, offset, limit)
 }
 
 type TranscriptFile struct {
