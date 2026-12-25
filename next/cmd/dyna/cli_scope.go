@@ -45,7 +45,7 @@ const ownerSocketHint = "dyna-owner-socket"
 // Not every command omitted from the box tool bindings needs the owner socket.
 func outsideOwnerCLI(path string) bool {
 	switch strings.TrimPrefix(path, "dyna ") {
-	case "box-agent", "agy-hook", "engine", "proxy", "provider", "mcpfs", "build-cache", "stage-binary", "stage-host-binaries", "runtime-upgrade", "ci-egress", "share", "web",
+	case "box-agent", "agy-hook", "engine", "proxy", "provider", "build-cache", "stage-binary", "stage-host-binaries", "runtime-upgrade", "ci-egress", "share", "web",
 		"computer start", "computer stream", "host relocate-engine", "subscription events":
 		return true
 	case "workflow node", "op list": // UserAccess methods without CLI bindings
@@ -132,11 +132,6 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 				}
 			}
 		}
-	}
-	// Hide web (owner login + hidden compatibility web search) in box and agent help:
-	// /box/mcp/dyna/tools/web_search is the canonical web search tool for boxes and workflow agents.
-	if cmd, rest, err := root.Find([]string{"web"}); err == nil && len(rest) == 0 && cmd != root {
-		delete(allowed, cmd)
 	}
 	var walk func(cmd *cobra.Command)
 	walk = func(cmd *cobra.Command) {

@@ -144,7 +144,6 @@ func (b *Boxes) RemoveLeftoverBox(ctx context.Context, name contract.HostName, i
 	if err != nil {
 		return lifecycle.LeftoverDeferred, err
 	}
-	b.unregisterMCPFS(ctx, h, id)
 	if removed {
 		return lifecycle.LeftoverComplete, nil
 	}
@@ -201,9 +200,6 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 			return
 		}
 		cleanupCreate(ctx, h, spec, forward, stacked, created, forwarded, sliced)
-		cleanup, stop := startCleanupContext(ctx)
-		b.unregisterMCPFS(cleanup, h, spec.Box)
-		stop()
 		_ = b.Sockets.RemoveBox(spec.Box)
 	}()
 	if err = run(contract.StartBinary, "binary", func(ctx context.Context) error { return b.installBinary(ctx, h) }); err != nil {
@@ -213,13 +209,9 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 		return "", err
 	}
 	var shared box.Mount
-	var mcpMounts []box.Mount
 	err = run(contract.StartShared, "shared folder", func(ctx context.Context) error {
 		var e error
-		if shared, e = b.sharedMount(ctx, spec.Host, spec.Room); e != nil {
-			return e
-		}
-		mcpMounts, e = b.mcpfsMounts(ctx, spec.Host, spec.Box)
+		shared, e = b.sharedMount(ctx, spec.Host, spec.Room)
 		return e
 	})
 	if err != nil {
@@ -235,7 +227,7 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 		return "", err
 	}
 	spec.Needs, spec.Stack = image.Needs, image.Stack
-	slice, c := b.container(spec, image.Tag, shared, mcpMounts...)
+	slice, c := b.container(spec, image.Tag, shared)
 	// Mark attempts before the step: a failed or timed-out host call may
 	// already have created resources and must still be cleaned up.
 	sliced = true
@@ -388,10 +380,8 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 			return err
 		}
 		if err := run(contract.StartShared, func(ctx context.Context) error {
-			if _, e := b.shareReady(ctx, record.Host); e != nil {
-				return e
-			}
-			return b.mcpfsReady(ctx, record.Host, id)
+			_, e := b.shareReady(ctx, record.Host)
+			return e
 		}); err != nil {
 			return err
 		}
@@ -464,7 +454,6 @@ func (b *Boxes) Remove(ctx context.Context, id contract.BoxID) error {
 		}
 		return err
 	}
-	b.unregisterMCPFS(ctx, h, id)
 	return b.Sockets.RemoveBox(id)
 }
 
@@ -507,7 +496,6 @@ func (b *Boxes) DiscardHostBox(ctx context.Context, old box.Box) error {
 		}
 		return err
 	}
-	b.unregisterMCPFS(ctx, h, old.ID)
 	return b.Sockets.RemoveBoxAtGeneration(old.ID, generation)
 }
 
@@ -552,13 +540,9 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 	}
 	steps.Done("build cache")
 	var shared box.Mount
-	var mcpMounts []box.Mount
 	err = run(contract.StartShared, func(ctx context.Context) error {
 		var e error
-		if shared, e = b.sharedMount(ctx, spec.Host, spec.Room); e != nil {
-			return e
-		}
-		mcpMounts, e = b.mcpfsMounts(ctx, spec.Host, spec.Box)
+		shared, e = b.sharedMount(ctx, spec.Host, spec.Room)
 		return e
 	})
 	if err != nil {
@@ -571,7 +555,7 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 	}
 	spec.Root = session.Root
 	spec.Handoff = session.HandoffGen
-	slice, c := b.container(spec, image, shared, mcpMounts...)
+	slice, c := b.container(spec, image, shared)
 	ok := false
 	defer func() {
 		if !ok {
@@ -614,9 +598,9 @@ func sizeSlice(name string, size contract.BoxSize) box.Slice {
 	return box.Slice{Name: name, CPUs: size.CPUs, MemHigh: size.MemBytes, MemMax: size.MemBytes * 3 / 2, Pids: size.Pids}
 }
 
-func (b *Boxes) container(spec lifecycle.BoxSpec, image string, shared box.Mount, extraMounts ...box.Mount) (box.Slice, box.ContainerSpec) {
+func (b *Boxes) container(spec lifecycle.BoxSpec, image string, shared box.Mount) (box.Slice, box.ContainerSpec) {
 	slice := sizeSlice(spec.Slice, spec.Size)
-	c := box.ContainerSpec{Box: spec.Box, Image: image, Slice: spec.Slice, CPUs: slice.CPUs, MemBytes: slice.MemMax, Needs: spec.Needs, GPUCard: spec.GPUCard, Labels: []box.Label{{Key: "dyna.layout", Value: box.ContainerLayout}, {Key: "dyna.binary", Value: b.binSum}}, Mounts: append([]box.Mount{
+	c := box.ContainerSpec{Box: spec.Box, Image: image, Slice: spec.Slice, CPUs: slice.CPUs, MemBytes: slice.MemMax, Needs: spec.Needs, GPUCard: spec.GPUCard, Labels: []box.Label{{Key: "dyna.layout", Value: box.ContainerLayout}, {Key: "dyna.binary", Value: b.binSum}}, Mounts: []box.Mount{
 		{HostPath: b.Layout.HostSocketFolder(spec.Box), BoxPath: "/run/dyna/engine", ReadOnly: true},
 		{HostPath: filepath.Join(b.Layout.HostBin(), b.binSum), BoxPath: "/opt/dyna/bin/current", ReadOnly: true},
 		{HostPath: b.Layout.HostCache(), BoxPath: "/box/cache"},
@@ -624,7 +608,7 @@ func (b *Boxes) container(spec lifecycle.BoxSpec, image string, shared box.Mount
 		shared,
 		{HostPath: filepath.Dir(b.Layout.HostInstructions("")), BoxPath: "/run/dyna/instructions/global", ReadOnly: true, MakeDir: true},
 		{HostPath: filepath.Dir(b.Layout.HostInstructions(spec.Room)), BoxPath: "/run/dyna/instructions/room", ReadOnly: true, MakeDir: true},
-	}, extraMounts...), Env: []box.EnvVar{{Name: "GOMODCACHE", Value: "/box/cache/gomod"}, {Name: "GOCACHE", Value: "/box/cache/gocache"}, {Name: "CARGO_HOME", Value: box.CargoHome}, {Name: "npm_config_store_dir", Value: "/box/cache/pnpm"}}}
+	}, Env: []box.EnvVar{{Name: "GOMODCACHE", Value: "/box/cache/gomod"}, {Name: "GOCACHE", Value: "/box/cache/gocache"}, {Name: "CARGO_HOME", Value: box.CargoHome}, {Name: "npm_config_store_dir", Value: "/box/cache/pnpm"}}}
 	// nproc reads this, and not cpu.max, so make -j$(nproc) matches the cap.
 	if slice.CPUs > 0 {
 		c.Env = append(c.Env, box.EnvVar{Name: "OMP_THREAD_LIMIT", Value: strconv.Itoa(slice.CPUs)})

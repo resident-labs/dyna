@@ -51,5 +51,5 @@ func roomToolsText(tools []string) string {
 	if n := len(tools) - roomToolsShown; n > 0 {
 		tools, more = tools[:roomToolsShown], fmt.Sprintf(", and %d more", n)
 	}
-	return "This room also has these tools in /box/mcp/tools: " + strings.Join(tools, ", ") + more + "."
+	return "Use `dyna mcp invoke --server SERVER --tool TOOL '{}'` for these SERVER/TOOL pairs: " + strings.Join(tools, ", ") + more + "."
 }

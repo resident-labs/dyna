@@ -7,60 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"os/signal"
-	"syscall"
+	"strings"
 
-	"github.com/resident-labs/dyna/box/agent"
-	"github.com/resident-labs/dyna/box/mcpfs"
+	"github.com/resident-labs/dyna/box/mcpcatalog"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/spf13/cobra"
 )
-
-// mcpfsCommand manages the host-side dyna-mcpfs.service daemon and per-box scope registrations.
-func mcpfsCommand() *cobra.Command {
-	cmd := &cobra.Command{Use: "mcpfs", Hidden: true}
-	var control, sockets string
-	mount := &cobra.Command{Use: "mount", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-		defer cancel()
-		d := mcpfs.NewDaemon(mcpfs.DaemonConfig{
-			ControlSocket: control,
-			SocketsDir:    sockets,
-		})
-		return d.Serve(ctx)
-	}}
-	mount.Flags().StringVar(&control, "control", "", "Host-only control Unix socket path")
-	mount.Flags().StringVar(&sockets, "sockets", "", "Host directory for per-box isolated folders")
-
-	var regControl, regScope string
-	register := &cobra.Command{Use: "register", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		sock, err := mcpfs.Register(cmd.Context(), regControl, regScope)
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), sock)
-		return err
-	}}
-	register.Flags().StringVar(&regControl, "control", "", "Host-only control Unix socket path")
-	register.Flags().StringVar(&regScope, "scope", "", "Box scope ID to register")
-
-	var unregControl, unregScope string
-	unregister := &cobra.Command{Use: "unregister", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		return mcpfs.Unregister(cmd.Context(), unregControl, unregScope)
-	}}
-	unregister.Flags().StringVar(&unregControl, "control", "", "Host-only control Unix socket path")
-	unregister.Flags().StringVar(&unregScope, "scope", "", "Box scope ID to unregister")
-
-	var healthControl string
-	health := &cobra.Command{Use: "health", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		return mcpfs.Health(cmd.Context(), healthControl)
-	}}
-	health.Flags().StringVar(&healthControl, "control", "", "Host-only control Unix socket path")
-
-	cmd.AddCommand(mount, health, register, unregister)
-	return cmd
-}
 
 func postBoxMCP(ctx context.Context, client *socketClient, path string, reqBody any, out any) error {
 	payload, err := json.Marshal(reqBody)
@@ -84,7 +36,7 @@ func postBoxMCP(ctx context.Context, client *socketClient, path string, reqBody 
 		}
 		return fmt.Errorf("mcp request failed: %s", resp.Status)
 	}
-	// Base64-encoded 16 MiB FUSE resource responses reach ~21.4 MiB JSON; cap at 24 MiB and fail explicitly on overflow.
+	// Base64-encoded 16 MiB resource responses reach ~21.4 MiB JSON; cap at 24 MiB and fail explicitly on overflow.
 	const maxBoxMCPResponse = 24 << 20
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBoxMCPResponse+1))
 	if err != nil {
@@ -96,7 +48,7 @@ func postBoxMCP(ctx context.Context, client *socketClient, path string, reqBody 
 	return json.Unmarshal(data, out)
 }
 
-// formatMCPToolResult selects tool output matching openai/mcpfs:
+// formatMCPToolResult selects CLI output from an MCP tool result:
 //  1. If structuredContent is present (even explicit JSON null), print it as JSON + newline.
 //  2. Else if content is a single unannotated text block, print its text verbatim with no added newline.
 //  3. Else if content is present, print the JSON content array + newline.
@@ -178,25 +130,11 @@ func mcpInvokeCommand(get func() *socketClient) *cobra.Command {
 			if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 				return cmd.Help()
 			}
-			inv, err := mcpfs.ParseInvoke(args, cmd.InOrStdin())
+			inv, err := mcpcatalog.ParseInvoke(args, cmd.InOrStdin())
 			if err != nil {
 				cmd.SilenceErrors = true
 				fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
 				return commandExit(2)
-			}
-			if inv.Server == agent.BuiltinMCPServer && inv.Tool == agent.BuiltinWebSearchTool && inv.Binding == "" {
-				var req contract.WebSearchRequest
-				dec := json.NewDecoder(bytes.NewReader(inv.Arguments))
-				dec.DisallowUnknownFields()
-				if err := dec.Decode(&req); err != nil {
-					return err
-				}
-				raw, err := call[contract.WebSearchRequest, json.RawMessage](cmd.Context(), get(), contract.MethodWebSearch, req)
-				if err != nil {
-					return err
-				}
-				_, err = cmd.OutOrStdout().Write(formatMCPToolResult(raw, inv.Pretty))
-				return err
 			}
 			var out contract.MCPInvokeResponse
 			if err := postBoxMCP(cmd.Context(), get(), contract.MCPInvokePath, contract.MCPInvokeRequest{
@@ -280,7 +218,7 @@ func mcpShowCommand(get func() *socketClient) *cobra.Command {
 			}, &out); err != nil {
 				return err
 			}
-			var servers []mcpfs.Server
+			var servers []mcpcatalog.Server
 			if len(bytes.TrimSpace(out.Servers)) > 0 {
 				if err := json.Unmarshal(out.Servers, &servers); err != nil {
 					return err
@@ -358,40 +296,41 @@ func mcpShowCommand(get func() *socketClient) *cobra.Command {
 }
 
 func mcpSearchCommand(get func() *socketClient) *cobra.Command {
-	return &cobra.Command{
-		Use:                "search [--index FILE] [--tools] [--resources] [--skills] [--] QUERY",
-		Short:              "Search authorized MCP tools, resources, and skills (shared /box/mcp or engine-authorized scope)",
-		DisableFlagParsing: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			// Explicit index mode (`--index FILE ...`, emitted by /box/mcp/search) runs locally
-			// without an engine roundtrip. Direct queries always query /v1/mcp.catalog.
-			if len(args) >= 1 && args[0] == "--index" {
-				if err := mcpfs.Search(args, cmd.OutOrStdout()); err != nil {
-					cmd.SilenceErrors = true
-					fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
-					return commandExit(2)
-				}
-				return nil
-			}
-			if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-				return mcpfs.SearchServers(nil, args, cmd.OutOrStdout())
-			}
-			var out contract.MCPCatalogResponse
-			if err := postBoxMCP(cmd.Context(), get(), contract.MCPCatalogPath, contract.MCPCatalogRequest{}, &out); err != nil {
-				return err
-			}
-			var servers []mcpfs.Server
-			if len(bytes.TrimSpace(out.Servers)) > 0 {
-				if err := json.Unmarshal(out.Servers, &servers); err != nil {
-					return err
+	var tools, resources, skills bool
+	cmd := &cobra.Command{Use: "search [--tools] [--resources] [--skills] QUERY", Short: "Search authorized MCP tools, resources and skills by name or description", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		var out contract.MCPCatalogResponse
+		if err := postBoxMCP(cmd.Context(), get(), contract.MCPCatalogPath, contract.MCPCatalogRequest{}, &out); err != nil {
+			return err
+		}
+		var servers []mcpcatalog.Server
+		if err := json.Unmarshal(out.Servers, &servers); err != nil {
+			return err
+		}
+		all := !tools && !resources && !skills
+		query := strings.ToLower(args[0])
+		for _, server := range servers {
+			match := func(kind, name, description string) {
+				if strings.Contains(strings.ToLower(strings.Join([]string{server.Name, name, description}, "\x00")), query) {
+					fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", kind, server.Name, name, description)
 				}
 			}
-			if err := mcpfs.SearchServers(servers, args, cmd.OutOrStdout()); err != nil {
-				cmd.SilenceErrors = true
-				fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
-				return commandExit(2)
+			if all || tools {
+				for _, t := range server.Tools {
+					match("tool", t.Name, t.Description)
+				}
 			}
-			return nil
-		},
-	}
+			for _, r := range server.Resources {
+				if r.Skill && (all || skills) {
+					match("skill", r.URI, strings.TrimSpace(r.SkillName+" "+r.SkillDescription))
+				} else if !r.Skill && (all || resources) {
+					match("resource", r.URI, strings.TrimSpace(r.Name+" "+r.Description))
+				}
+			}
+		}
+		return nil
+	}}
+	cmd.Flags().BoolVar(&tools, "tools", false, "Include tools")
+	cmd.Flags().BoolVar(&resources, "resources", false, "Include resources")
+	cmd.Flags().BoolVar(&skills, "skills", false, "Include skills")
+	return cmd
 }

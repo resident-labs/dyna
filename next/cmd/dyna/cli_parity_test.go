@@ -99,7 +99,7 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 	}{
 		{[]string{"", "room", "room repo", "host", "session", "service", "pool"}, parentNote},
 		{[]string{"room repo add", "room set", "account", "account list", "profile", "profile set", "session set-branch", "host set", "owner", "device", "connect", "agy", "vibe", "websearch", "addon", "room signing", "signing", "signing key"}, directNote},
-		{[]string{"goal", "post", "pr", "room repo list", "engine", "proxy", "proxy reset", "web", "web search", "agy seed", "computer start", "subscription events"}, ""},
+		{[]string{"goal", "post", "pr", "room repo list", "engine", "proxy", "proxy reset", "web", "agy seed", "computer start", "subscription events"}, ""},
 		{[]string{"host relocate-engine", "workflow", "workflow node", "op", "op list"}, ""},
 	} {
 		for _, path := range tc.paths {
@@ -130,7 +130,12 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 		}
 	}
 	boxTop := helpOf(scopeBox)
-	for _, hidden := range []string{"\n  engine ", "\n  proxy ", "\n  account ", "\n  profile ", "\n  device ", "\n  owner ", "\n  provider ", "\n  web "} {
+	for _, scope := range []cliScope{scopeBox, scopeAgent} {
+		if help := helpOf(scope); !strings.Contains(help, "\n  web ") || strings.Contains(help, "Open the web UI") {
+			t.Fatalf("wrong web help for %s: %s", scope, help)
+		}
+	}
+	for _, hidden := range []string{"\n  engine ", "\n  proxy ", "\n  account ", "\n  profile ", "\n  device ", "\n  owner ", "\n  provider "} {
 		if strings.Contains(boxTop, hidden) {
 			t.Fatalf("box help should hide %q:\n%s", strings.TrimSpace(hidden), boxTop)
 		}
@@ -175,7 +180,7 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 			t.Fatalf("agent help missing read/post command %q:\n%s", visible, agentTop)
 		}
 	}
-	for _, hidden := range []string{"\n  bash ", "\n  op ", "\n  engine ", "\n  web "} {
+	for _, hidden := range []string{"\n  bash ", "\n  op ", "\n  engine "} {
 		if strings.Contains(agentTop, hidden) {
 			t.Fatalf("agent help should hide non-read command %q:\n%s", strings.TrimSpace(hidden), agentTop)
 		}
@@ -242,7 +247,7 @@ func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
 		}
 	}
 
-	// Owner sees owner-only subtrees (engine, web, session set-branch).
+	// Owner sees administrative subtrees and web search.
 	ownerSession, err := run(scopeOwner, "SESSION")
 	if err != nil {
 		t.Fatalf("owner commands SESSION: %v", err)
@@ -252,7 +257,7 @@ func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
 			t.Fatalf("owner commands SESSION missing %q:\n%s", want, ownerSession)
 		}
 	}
-	if ownerWeb, err := run(scopeOwner, "web"); err != nil || !strings.Contains(ownerWeb, "dyna web\t") || !strings.Contains(ownerWeb, "dyna web search\t") {
+	if ownerWeb, err := run(scopeOwner, "web"); err != nil || !strings.Contains(ownerWeb, "dyna web\t") {
 		t.Fatalf("owner commands web: err=%v out=%q", err, ownerWeb)
 	}
 
@@ -269,7 +274,7 @@ func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
 			t.Fatalf("box commands session leaked %q:\n%s", forbidden, boxSession)
 		}
 	}
-	for _, hiddenQuery := range []string{"engine", "proxy", "account", "web"} {
+	for _, hiddenQuery := range []string{"engine", "proxy", "account"} {
 		if out, err := run(scopeBox, hiddenQuery); err != nil || strings.Contains(out, "dyna "+hiddenQuery) {
 			t.Fatalf("box commands %s leaked hidden subtree: err=%v out=%q", hiddenQuery, err, out)
 		}
@@ -300,15 +305,15 @@ func TestCommandsSearchRespectsScopeLocally(t *testing.T) {
 			t.Fatalf("agent commands session leaked %q:\n%s", forbidden, agentSession)
 		}
 	}
-	if out, err := run(scopeAgent, "web"); err != nil || strings.Contains(out, "dyna web") {
-		t.Fatalf("agent commands web leaked hidden subtree: err=%v out=%q", err, out)
+	if out, err := run(scopeAgent, "web"); err != nil || !strings.Contains(out, "dyna web\t") {
+		t.Fatalf("agent commands missing web: err=%v out=%q", err, out)
 	}
 	if _, err := run(scopeBox, "   "); err == nil {
 		t.Fatal("blank query should fail")
 	}
 }
 
-func TestHiddenWebSearchCLICompatibilityStillWorks(t *testing.T) {
+func TestWebSearchCLICompatibilityStillWorks(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "compat.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -334,7 +339,7 @@ func TestHiddenWebSearchCLICompatibilityStillWorks(t *testing.T) {
 		root.SetErr(&out)
 		root.SetArgs([]string{"--socket", sock, "web", "search", "compat query", "--limit", "2"})
 		if err := root.Execute(); err != nil {
-			t.Fatalf("scope %s hidden dyna web search failed: %v (%s)", sc, err, out.String())
+			t.Fatalf("scope %s legacy dyna web search failed: %v (%s)", sc, err, out.String())
 		}
 		if got.Query != "compat query" || got.Limit != 2 || !strings.Contains(out.String(), `"provider":"brave"`) {
 			t.Fatalf("scope %s unexpected result: req=%+v out=%q", sc, got, out.String())

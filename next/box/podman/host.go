@@ -682,8 +682,36 @@ func (h *Host) executeFrame(ctx context.Context, ssh []string, input []byte, arg
 	return body, nil
 }
 
+// A pre-upgrade agent still checks its mount on reconnect. Wait until the last
+// one exits, then let the old daemon unmount its trees. A crash may have left
+// disconnected FUSE mounts behind. Never walk them or touch workspace volumes.
+const retireCatalogScript = `
+legacy=$1/mcp
+[ -d "$legacy" ] || exit 0
+using=$(podman ps -q --filter volume=/run/dyna/mcpfs) || exit 1
+[ -z "$using" ] || exit 0
+state=$(systemctl --user show -p ActiveState --value dyna-mcpfs.service) || exit 1
+case "$state" in
+  inactive|failed) ;;
+  *) systemctl --user stop dyna-mcpfs.service || exit 1 ;;
+esac
+shopt -s nullglob
+for scope in "$legacy"/sockets/*; do
+  [ -d "$scope" ] && [ ! -L "$scope" ] || continue
+  fusermount3 -uz -- "$scope/tree" 2>/dev/null || :
+  rmdir --ignore-fail-on-non-empty -- "$scope/tree" 2>/dev/null || :
+  rm -f -- "$scope/mcpfs.sock"
+  rmdir --ignore-fail-on-non-empty -- "$scope" || exit 1
+done
+rm -f -- "$legacy/control.sock"
+rmdir --ignore-fail-on-non-empty -- "$legacy/sockets" "$legacy" 2>/dev/null || :
+`
+
 // Maintain removes dangling images and compacts caches without deleting borrowed objects.
 func (h *Host) Maintain(ctx context.Context, layout box.Layout, wanted string) error {
+	if _, err := h.runUnbounded(ctx, nil, "bash", "-c", retireCatalogScript, "dyna-retire-catalog", layout.HostData); err != nil {
+		return err
+	}
 	_, err := h.runUnbounded(ctx, nil, "bash", "-c", `podman image prune -f >/dev/null || exit; for repo in "$1"/*/*.git; do [ -d "$repo" ] || continue; git -C "$repo" gc --no-prune >/dev/null || exit; done`, "dyna-maintain", layout.HostGitRoot())
 	if err != nil {
 		return err
@@ -772,13 +800,8 @@ func (h *Host) containerCommand(ctx context.Context, c box.ContainerSpec) ([]str
 			return nil, err
 		}
 		v := m.HostPath + ":" + m.BoxPath
-		switch {
-		case m.ReadOnly && m.RecursiveBind:
-			v += ":ro,rbind"
-		case m.ReadOnly:
+		if m.ReadOnly {
 			v += ":ro"
-		case m.RecursiveBind:
-			v += ":rbind"
 		}
 		args = append(args, "--volume", v)
 	}

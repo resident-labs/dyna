@@ -407,7 +407,7 @@ var methodTable = []MethodEntry{
 	method(contract.MethodTurnActivity, contract.ScopeRead, LegacyHarnessAccess),
 	method(contract.MethodTurnOutput, contract.ScopeRead, LegacyHarnessAccess),
 	method(contract.MethodWebLogin, contract.ScopeAdmin, OwnerLocalAccess),
-	method(contract.MethodWebSearch, contract.ScopeRead, UserAccess, act("web", "search", typ[contract.WebSearchRequest](), contract.WebSearchHelp, "web search")),
+	method(contract.MethodWebSearch, contract.ScopeRead, UserAccess, act("web", "search", typ[contract.WebSearchRequest](), contract.WebSearchHelp, "web")),
 	method(contract.MethodGitSign, contract.ScopeOperate, BoxAccess),
 	method(contract.MethodSigningKey, contract.ScopeAdmin, OwnerAccess),
 	method(contract.MethodWebsearchSetKey, contract.ScopeAdmin, OwnerAccess),

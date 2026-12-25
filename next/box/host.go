@@ -16,7 +16,6 @@ type Slice struct {
 type Mount struct {
 	HostPath, BoxPath string
 	ReadOnly          bool
-	RecursiveBind     bool
 	MakeDir           bool
 	// Present is what a box cannot start without: the host stats HostPath, never reads it, and the create is refused with this text
 	// if it is missing, since Podman would make an empty folder there.

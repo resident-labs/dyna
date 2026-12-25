@@ -20,7 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/resident-labs/dyna/box/mcpfs"
+	"github.com/resident-labs/dyna/box/mcpcatalog"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -350,13 +350,13 @@ const maxDirectoryDepth = 8
 
 // DiscoverServer queries one box-local room MCP server for its tools, resources, and skills
 // (including MCP Skills extension skills/list and resources/directory/read) and projects them
-// into a URI-deduplicated mcpfs.Server catalog snapshot.
-func (s *Server) DiscoverServer(ctx, box context.Context, name, binding string) (mcpfs.Server, error) {
+// into a URI-deduplicated mcpcatalog.Server catalog snapshot.
+func (s *Server) DiscoverServer(ctx, box context.Context, name, binding string) (mcpcatalog.Server, error) {
 	session, raw, err := s.upstreamBound(ctx, box, name, false, true, binding)
 	if err != nil {
-		return mcpfs.Server{}, err
+		return mcpcatalog.Server{}, err
 	}
-	out := mcpfs.Server{Binding: binding, Name: name}
+	out := mcpcatalog.Server{Binding: binding, Name: name}
 	initRes := session.InitializeResult()
 
 	if initRes == nil || initRes.Capabilities == nil || initRes.Capabilities.Tools != nil {
@@ -368,7 +368,7 @@ func (s *Server) DiscoverServer(ctx, box context.Context, name, binding string) 
 				if errors.As(err, &refused) && refused.Code == jsonrpc.CodeMethodNotFound {
 					break
 				}
-				return mcpfs.Server{}, err
+				return mcpcatalog.Server{}, err
 			}
 			for _, t := range res.Tools {
 				var inSchema, outSchema json.RawMessage
@@ -382,7 +382,7 @@ func (s *Server) DiscoverServer(ctx, box context.Context, name, binding string) 
 						outSchema = data
 					}
 				}
-				out.Tools = append(out.Tools, mcpfs.Tool{
+				out.Tools = append(out.Tools, mcpcatalog.Tool{
 					Name:         t.Name,
 					Description:  t.Description,
 					InputSchema:  inSchema,
@@ -397,7 +397,7 @@ func (s *Server) DiscoverServer(ctx, box context.Context, name, binding string) 
 	}
 
 	byURI := map[string]int{}
-	addResource := func(item mcpfs.Resource) {
+	addResource := func(item mcpcatalog.Resource) {
 		if item.URI == "" {
 			return
 		}
@@ -440,10 +440,10 @@ func (s *Server) DiscoverServer(ctx, box context.Context, name, binding string) 
 				if errors.As(err, &refused) && refused.Code == jsonrpc.CodeMethodNotFound {
 					break
 				}
-				return mcpfs.Server{}, err
+				return mcpcatalog.Server{}, err
 			}
 			for _, r := range res.Resources {
-				item := mcpfs.Resource{
+				item := mcpcatalog.Resource{
 					URI:         r.URI,
 					Name:        r.Name,
 					Description: r.Description,
@@ -509,7 +509,7 @@ type extResourceItem struct {
 	Type        string `json:"type"`
 }
 
-func discoverExtensionSkills(ctx context.Context, raw *rawRPCConn, add func(mcpfs.Resource)) {
+func discoverExtensionSkills(ctx context.Context, raw *rawRPCConn, add func(mcpcatalog.Resource)) {
 	var cursor string
 	visitedDirs := map[string]bool{}
 	var walkDir func(uri, skillName, skillDesc string, depth int)
@@ -549,7 +549,7 @@ func discoverExtensionSkills(ctx context.Context, raw *rawRPCConn, add func(mcpf
 					walkDir(childURI, skillName, skillDesc, depth+1)
 					continue
 				}
-				add(mcpfs.Resource{
+				add(mcpcatalog.Resource{
 					URI:              childURI,
 					Name:             entry.Name,
 					Description:      entry.Description,
@@ -598,7 +598,7 @@ func discoverExtensionSkills(ctx context.Context, raw *rawRPCConn, add func(mcpf
 						walkDir(fURI, sk.Name, sk.Description, 1)
 						continue
 					}
-					add(mcpfs.Resource{
+					add(mcpcatalog.Resource{
 						URI:              fURI,
 						Name:             f.Name,
 						Description:      f.Description,
@@ -611,7 +611,7 @@ func discoverExtensionSkills(ctx context.Context, raw *rawRPCConn, add func(mcpf
 				}
 			} else if sk.URI != "" {
 				if strings.HasSuffix(sk.URI, "/SKILL.md") {
-					add(mcpfs.Resource{
+					add(mcpcatalog.Resource{
 						URI:              sk.URI,
 						Name:             "SKILL.md",
 						Description:      sk.Description,
@@ -632,7 +632,7 @@ func discoverExtensionSkills(ctx context.Context, raw *rawRPCConn, add func(mcpf
 	}
 }
 
-func extractSkillMeta(meta mcp.Meta, item *mcpfs.Resource) {
+func extractSkillMeta(meta mcp.Meta, item *mcpcatalog.Resource) {
 	if len(meta) == 0 {
 		return
 	}
@@ -726,7 +726,7 @@ func (s *Server) CallTool(ctx, box context.Context, serverName, toolName string,
 
 // ReadResource lazily reads one authorized resource URI from a box-local room MCP server.
 // Single text/blob replies return raw UTF-8/decoded bytes; multipart replies (>1 content block)
-// return a JSON array preserving the individual content blocks (matching openai/mcpfs).
+// return a JSON array preserving the individual content blocks.
 func (s *Server) ReadResource(ctx, box context.Context, serverName, uri string, allowRootOnly bool, expectedBinding string) ([]byte, error) {
 	session, raw, err := s.upstreamBound(ctx, box, serverName, true, allowRootOnly, expectedBinding)
 	if err != nil {

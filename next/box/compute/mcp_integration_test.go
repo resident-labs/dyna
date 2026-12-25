@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	osexec "os/exec"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -147,7 +145,7 @@ func TestServerDiscoverCallReadAndLiveSetMCP(t *testing.T) {
 	}
 }
 
-// TestDiscoverSkillsListDirectoryReadAndStructuredNull exercises openai/mcpfs reference cases:
+// TestDiscoverSkillsListDirectoryReadAndStructuredNull exercises server discovery:
 // paginated skills/list, recursive resources/directory/read, URI dedup, and explicit structuredContent: null.
 func TestDiscoverSkillsListDirectoryReadAndStructuredNull(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -254,105 +252,6 @@ func TestDiscoverSkillsListDirectoryReadAndStructuredNull(t *testing.T) {
 	res, problem := s.CallTool(t.Context(), t.Context(), "ref", "null_struct", json.RawMessage(`{}`), false, "bind-ref-1")
 	if problem != nil || !strings.Contains(string(res.Result), `"structuredContent":null`) {
 		t.Fatalf("explicit structuredContent:null lost: res=%s problem=%v", string(res.Result), problem)
-	}
-}
-
-func TestWorkflowAgentMCPFileScopeEnforcement(t *testing.T) {
-	dir := t.TempDir()
-	work := filepath.Join(dir, "work")
-	runDir := filepath.Join(dir, "run", "mcpfs")
-	tree := filepath.Join(runDir, "tree")
-	mount := filepath.Join(dir, "mcp")
-	if err := os.MkdirAll(filepath.Join(tree, "public", "resources"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(work, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(tree, mount); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(tree, "public", "resources", "ok.txt"), []byte("public-secret-token"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(work, "readme.txt"), []byte("checkout-content"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(work, " note.txt "), []byte("spaced-content"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(mount, "public", "resources", "ok.txt"), filepath.Join(work, "link.txt")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(mount, "public", "resources", "ok.txt"), filepath.Join(work, "bad link.txt")); err != nil {
-		t.Fatal(err)
-	}
-
-	exec := New(nil)
-	exec.MCPMount = mount
-	exec.MCPRunDir = runDir
-
-	marshal := func(m map[string]any) json.RawMessage {
-		b, _ := json.Marshal(m)
-		return b
-	}
-
-	// Read-only workflow agent cannot read public alias (/box/mcp), resolved tree (/run/dyna/mcpfs/tree),
-	// symlink (including Unicode-space normalized names), PiG @/file:// path variants, OR traverse parent dirs!
-	roScope := contract.ToolScope{Dir: work, Agent: "ag_ro", Tools: contract.AgentReadOnlyTools}
-	for _, blocked := range []string{
-		filepath.Join(mount, "public", "resources", "ok.txt"),
-		filepath.Join(tree, "public", "resources", "ok.txt"),
-		"@" + filepath.Join(mount, "public", "resources", "ok.txt"),
-		"file://" + filepath.Join(mount, "public", "resources", "ok.txt"),
-		"@" + filepath.Join(tree, "public", "resources", "ok.txt"),
-		"link.txt",
-		"@link.txt",
-		"bad\u00A0link.txt",
-		"@bad\u202Flink.txt",
-	} {
-		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "read", Args: marshal(map[string]any{"path": blocked})}); res.Error == "" {
-			t.Fatalf("read-only agent read %s: %+v", blocked, res)
-		}
-	}
-	// Normal checkout file with leading/trailing spaces is NOT trimmed and still reads cleanly!
-	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "read", Args: marshal(map[string]any{"path": " note.txt "})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "spaced-content") {
-		t.Fatalf("read-only agent failed to read spaced checkout file: %+v", res)
-	}
-	for _, parent := range []string{dir, filepath.Dir(runDir)} {
-		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "grep", Args: marshal(map[string]any{"pattern": "public-secret-token", "path": parent})}); res.Error == "" {
-			t.Fatalf("read-only agent grepped parent dir %s: %+v", parent, res)
-		}
-		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "find", Args: marshal(map[string]any{"pattern": "*ok*", "path": parent})}); res.Error == "" {
-			t.Fatalf("read-only agent ran find on parent dir %s: %+v", parent, res)
-		}
-		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "ls", Args: marshal(map[string]any{"path": parent})}); res.Error == "" {
-			t.Fatalf("read-only agent ran ls on parent dir %s: %+v", parent, res)
-		}
-	}
-
-	// Read-only workflow agent STILL works normally inside its checkout (read, grep, find, ls).
-	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "read", Args: marshal(map[string]any{"path": "readme.txt"})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "checkout-content") {
-		t.Fatalf("read-only agent failed to read checkout file: %+v", res)
-	}
-	if _, err := osexec.LookPath("rg"); err == nil {
-		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "grep", Args: marshal(map[string]any{"pattern": "checkout-content", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "checkout-content") {
-			t.Fatalf("read-only agent failed to grep checkout dir: %+v", res)
-		}
-	}
-	if _, fdErr := osexec.LookPath("fd"); fdErr == nil {
-		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "find", Args: marshal(map[string]any{"pattern": "readme.txt", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "readme.txt") {
-			t.Fatalf("read-only agent failed to find in checkout dir: %+v", res)
-		}
-	}
-	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "ls", Args: marshal(map[string]any{"path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "readme.txt") {
-		t.Fatalf("read-only agent failed to ls checkout dir: %+v", res)
-	}
-
-	// Writable workflow agent can read shared /box/mcp files normally (via alias or resolved tree).
-	rwScope := contract.ToolScope{Dir: work, Agent: "ag_rw", Tools: contract.AgentTools}
-	if res := exec.Call(t.Context(), rwScope, contract.ToolRequest{Tool: "read", Args: marshal(map[string]any{"path": filepath.Join(mount, "public", "resources", "ok.txt")})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "public-secret-token") {
-		t.Fatalf("writable agent failed to read shared /box/mcp file: %+v", res)
 	}
 }
 

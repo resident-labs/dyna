@@ -25,7 +25,6 @@ import (
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/computer"
 	"github.com/resident-labs/dyna/box/dynaext"
-	"github.com/resident-labs/dyna/box/mcpfs"
 	"github.com/resident-labs/dyna/box/post"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
@@ -151,11 +150,10 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			return err
 		}
 	}
-	// Link /box/mcp to the container's read-only per-box FUSE submount (/run/dyna/mcpfs/tree)
-	// without ever deleting a pre-existing regular file or non-empty directory at /box/mcp.
-	linkNotice, linkErr := ensureMCPSymlink(filepath.Join(b.Home, "mcp"), filepath.Join(b.RunDir, "mcpfs", "tree"))
-	if linkNotice != "" {
-		linkErr = errors.New(linkNotice)
+	// Retire only the exact symlink left in an older workspace.
+	link := filepath.Join(b.Home, "mcp")
+	if target, err := os.Readlink(link); err == nil && target == filepath.Join(b.RunDir, "mcpfs", "tree") {
+		_ = os.Remove(link)
 	}
 	roomMCP, problems, err := roomAddons(hello.Root, b.WorkspaceLayout).apply(ctx)
 	if err != nil {
@@ -192,9 +190,6 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	agentPost := func(ctx context.Context, id contract.AgentID, dir, text string, paths []string) error {
 		req := contract.AgentPostRequest{ID: id, Text: text}
 		for _, path := range paths {
-			if err := checkAgentAttachmentPath(path, dir, tools.MCPMount, tools.MCPRunDir); err != nil {
-				return err
-			}
 			if !filepath.IsAbs(path) {
 				path = filepath.Join(dir, path)
 			}
@@ -208,23 +203,15 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	}
 	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Answer: client.ComputeAnswer, MCP: roomMCP}
 	defer computeCalls.CloseMCP()
-	mcpSockPath := filepath.Join(b.RunDir, "mcpfs", mcpfs.SocketName)
-	// Always run the bridge, including when the socket is late on a reconnect.
-	mcpCat := newMCPCatalog(ctx, computeCalls, mcpSockPath, b.AddonBundles(hello.Root))
-	mcpCat.workspace = workspace
+	mcpCat := newMCPCatalog(ctx, computeCalls, b.AddonBundles(hello.Root))
 	computeCalls.RoomTools = mcpCat.roomToolNames
-	mcpCat.authFn = client.MCPAuthorize
 	mcpCat.notice = func(text string) { go notice(text) }
 	defer mcpCat.Close()
 	wireBoxMCPHandlers(client, ctx, workspace, computeCalls, mcpCat)
 	client.computeReady = func() error {
-		if err := probeComputeCoreReady(b.Home, b.RunDir, isReadOnlyFUSEMount); err != nil {
-			return cmp.Or(linkErr, err)
-		}
 		return verifyComputeCoreCLIs(ctx)
 	}
-	_ = mcpCat.Apply(ctx, roomMCP)
-	go mcpCat.Run(ctx)
+	mcpCat.Apply(roomMCP)
 
 	mux := http.NewServeMux()
 	// The checkout's git remote and sccache use these routes in both modes.
@@ -411,8 +398,8 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 				return nil
 			case contract.MCPRefresh:
 				go func() {
-					if err := mcpCat.Refresh(ctx); err != nil && ctx.Err() == nil {
-						log.Printf("mcpfs refresh: %v", err)
+					if err := mcpCat.Refresh(); err != nil && ctx.Err() == nil {
+						log.Printf("MCP refresh: %v", err)
 					}
 				}()
 				return nil
@@ -468,8 +455,8 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 					}
 				}
 				go func() {
-					if err := mcpCat.Refresh(ctx); err != nil && ctx.Err() == nil {
-						log.Printf("mcpfs connect refresh: %v", err)
+					if err := mcpCat.Refresh(); err != nil && ctx.Err() == nil {
+						log.Printf("MCP connect refresh: %v", err)
 					}
 				}()
 				select {

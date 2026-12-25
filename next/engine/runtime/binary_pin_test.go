@@ -40,11 +40,6 @@ func (r *nativePinnedRunner) Run(ctx context.Context, in []byte, args ...string)
 		}
 	}
 	command := args[len(args)-1]
-	// This fixture exercises real namespace and binary-pin scripts with a
-	// simulated container host. It has no FUSE device or host services.
-	if fakeMCPHostCommand(command) {
-		return []byte("DYNA-END 00000000000000000000 000\n"), nil
-	}
 	if strings.Contains(command, "dyna-cancel") && r.failCancel {
 		return nil, errors.New("independent cancellation unavailable")
 	}
