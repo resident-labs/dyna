@@ -103,7 +103,7 @@ func likeAll(words []string, columns ...string) (string, []any) {
 	return strings.Join(clauses, " AND "), args
 }
 
-// SearchSessionHits finds sessions of one room, or of every room when room is empty, whose name or latest goal has each word.
+// SearchSessionHits finds sessions of one room, or of every room when room is empty, whose name or goal has each word.
 // Open ones come first. Total counts every match.
 func (s *Store) SearchSessionHits(ctx context.Context, words []string, room contract.RoomID, offset, limit int) ([]contract.SessionHit, int, error) {
 	clause, args := likeAll(words, "s.name", "goal")

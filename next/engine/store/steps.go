@@ -7,7 +7,7 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 170
+const schemaVersion = 168
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
@@ -19,8 +19,12 @@ const todosTable = `CREATE TABLE todos (session TEXT PRIMARY KEY REFERENCES sess
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
-	// An active goal's open items become its holder's list. The goal tables stay, so the version before this one still runs.
-	169: {
+	167: {
+		`ALTER TABLE sessions ADD COLUMN old_name TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE sessions ADD COLUMN soul TEXT NOT NULL DEFAULT ''`,
+		`CREATE TABLE votes (id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), by_kind TEXT NOT NULL, by_id TEXT NOT NULL, question TEXT NOT NULL, closes_at INTEGER NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE vote_answers (vote TEXT NOT NULL REFERENCES votes(id) ON DELETE CASCADE, session TEXT NOT NULL REFERENCES sessions(id), answer TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, PRIMARY KEY(vote, session))`,
+		// An active goal's open items become its holder's list. The goal tables stay, so the version before this one still runs.
 		todosTable,
 		`INSERT INTO todos(session,steps,changed_at) SELECT session,json_group_array(json_object('text',text,'state','open','since',strftime('%Y-%m-%dT%H:%M:%SZ',at/1000,'unixepoch'))),MAX(at) FROM (
 			SELECT g.session session,i.text text,i.updated_at at,ROW_NUMBER() OVER (PARTITION BY g.session ORDER BY g.number,i.number) place
@@ -28,12 +32,6 @@ var steps = map[int][]string{
 			WHERE g.state='active' AND i.state='open' AND s.closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM goal_items c WHERE c.room=i.room AND c.goal=i.goal AND c.parent=i.number AND c.state='open')
 			ORDER BY g.session,place) WHERE place<=12 GROUP BY session`,
 	},
-	168: {
-		`ALTER TABLE sessions ADD COLUMN soul TEXT NOT NULL DEFAULT ''`,
-		`CREATE TABLE votes (id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), by_kind TEXT NOT NULL, by_id TEXT NOT NULL, question TEXT NOT NULL, closes_at INTEGER NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0)`,
-		`CREATE TABLE vote_answers (vote TEXT NOT NULL REFERENCES votes(id) ON DELETE CASCADE, session TEXT NOT NULL REFERENCES sessions(id), answer TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, PRIMARY KEY(vote, session))`,
-	},
-	167: {`ALTER TABLE sessions ADD COLUMN old_name TEXT NOT NULL DEFAULT ''`},
 	166: {`ALTER TABLE rooms ADD COLUMN wants TEXT NOT NULL DEFAULT ''`},
 	165: {`DROP TABLE IF EXISTS visuals`},
 	164: {

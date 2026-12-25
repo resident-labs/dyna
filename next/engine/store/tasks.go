@@ -123,7 +123,7 @@ func (s *Store) ExpireTasks(ctx context.Context, at time.Time) error {
 }
 
 // finishTask closes admission, requests cooperative stops, preserves the
-// goal journal and sends one report in the same transaction. It does not
+// result and sends one report in the same transaction. It does not
 // close sessions, kill processes or depend on a final model call.
 func (s *Store) finishTask(ctx context.Context, tx *sql.Tx, lead contract.SessionID, state contract.TaskState, summary string, now time.Time) error {
 	var id contract.RoomID

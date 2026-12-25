@@ -4,7 +4,7 @@
 
 Dyna is a self-hosted control plane for fleets of long-running coding agents. A single Go engine, backed by a SQLite store that holds an append-only event log, schedules each agent session into its own rootless Podman container ("box") on SSH-attached hosts, placed by CPU and memory headroom, with pools for elastic nodes. Inside each box a Go box agent supervises an agent harness (Pi), feeds it turns, steers and context diffs over a socket tunnelled to the engine, and reports transcripts and activity back.
 
-Sessions form a tree inside rooms: a root per room delegates to child sessions, which hold goals. All communication is engine-routed posts and mentions with sender-authenticated frames. The engine also runs the cross-cutting services agents share:
+Sessions form a tree inside rooms: a root per room delegates to child sessions. All communication is engine-routed posts and mentions with sender-authenticated frames. The engine also runs the cross-cutting services agents share:
 
 - a model proxy that pools subscription accounts by quota;
 - a git mirror and route for repos;

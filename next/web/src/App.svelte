@@ -639,7 +639,7 @@
   // A step that waits for the user also comes before what an agent waits for on the side.
   const rowLine = (id: string) => {
     const steps = store?.todos.get(id), asks = steps?.find(forUser), now = store?.status(id);
-    if (asks && (now === "idle" || now === "background")) return `${waitingFor(asks)} · ${asks.text}`;
+    if (asks && (now === "idle" || now === "background")) return waitingFor(asks) === "Waiting for you" ? `Waiting for you · ${asks.text}` : waitingFor(asks);
     return status(id) || currentStep(steps) || store?.sessions.get(id)?.goal || "";
   };
   // A DM's header says the status word in every state, as the live line can be scrolled out of view; the live line and
