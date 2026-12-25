@@ -6,19 +6,6 @@ func typeOf(v any) reflect.Type { return reflect.TypeOf(v) }
 
 // The computer's actions are v1's, one to a call (spec 5.14). The box handles every action itself (box/computer).
 
-// computerHelp opens the tool's description, for every action.
-const computerHelp = "The box desktop is X11 on TigerVNC Xvnc, 1280x800, with JWM (no compositor), Chromium and a taskbar. GL (llvmpipe) and Vulkan (lavapipe) use Mesa software rendering by default; GPU boxes can use their installed Vulkan ICD. check reports renderers and tests whether pixels reach screenshots; any action but stop starts it. Computer tool actions in a box run one at a time, so parallel calls queue; stop bypasses the queue to recover a stalled desktop. Chromium page actions time out after 30 s; if a page screenshot times out, take a desktop screenshot or use the visual tool. In a room with a shared browser profile, the browser starts with the owner's logins and shares new logins with the room's other sessions within about 30 seconds, and stopping it is never needed to share them."
-
-// computerFields describes the fields several actions take, once, so the tool's flat schema reads the same for each.
-var computerFields = map[string]string{
-	"status": "A few words on what this is for, shown to the owner watching the computer.",
-	"x":      "Desktop pixels from the top left of the 1280x800 desktop.",
-	"y":      "Desktop pixels from the top left of the 1280x800 desktop.",
-	"keys":   "Key names: a character such as l, an alias (CTRL, SHIFT, ALT, SUPER, ENTER, ESC, TAB, SPACE, BACKSPACE, UP, PAGEDOWN) or an X keysym name such as F5 or Page_Down; a name such as ctrl+l is a chord. key presses them; click, drag and scroll hold them down meanwhile.",
-	"width":  "A region's width, with x, y and height.",
-	"height": "A region's height, with x, y and width.",
-}
-
 type ComputerPoint struct {
 	X int `json:"x"`
 	Y int `json:"y"`
