@@ -668,7 +668,7 @@ test("a box that returns reads back the open turn session.list left out", async 
 });
 
 test("a SOUL.md loads with its session and follows a change", async () => {
-  const server = engine(0, [{ id: "s", ...listed, boxState: "ready", soul: "You test." }]);
+  const server = engine(0, [{ id: "s", lastRead: 0, name: "Agent", parent: "", profile: "p", box: "b", computer: "stopped", goal: "", startedAt: "", hadJobs: false, boxState: "ready", soul: "You test." }]);
   try {
     const room = new RoomStore("r", () => () => {});
     await room.open();
