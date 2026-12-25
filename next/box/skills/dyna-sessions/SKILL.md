@@ -5,7 +5,7 @@ description: Use when briefing or reviewing child sessions, opening PRs, or trou
 
 # Brief a child
 
-A child session suits a stream of work that needs its own branch, asks questions, or keeps context across wakes. For many coordinated agents in your own box, use `dyna-workflows`.
+A child session suits a stream of work that needs its own context or box, asks questions, or keeps context across wakes. Children building something together share one branch. For many coordinated agents in your own box, use `dyna-workflows`.
 
 For an investigation, give the question. For a lookup, give the exact command. For a search, specify breadth and whether you need locations or a review. Finding excerpts locates code without proving it is right or that a bug is absent.
 
@@ -15,7 +15,7 @@ Taste is design, wording and UI judgment, diagnostics is root-causing failures, 
 
 Open a reviewed branch directly with `dyna pr open --head BRANCH --title "TITLE" --body-file FILE`. Pass `--repo OWNER/REPO` for another room repository and `--base BRANCH` if the target isn't `main`. The room needs `pulls` on that repository. PR events go to the opener.
 
-To combine work, start a fresh topic branch per PR from the target and merge the reviewed SHA (`git fetch origin BRANCH` first) or apply an attached patch with `git am`. Reusing a branch updates its existing PR. The approval that counts is on the integrated head.
+To combine work from separate branches, start a fresh topic branch per PR from the target and merge the reviewed SHA (`git fetch origin BRANCH` first) or apply an attached patch with `git am`. Reusing a branch updates its existing PR. The approval that counts is on the integrated head.
 
 # Delivery and troubleshooting
 
