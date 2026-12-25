@@ -114,7 +114,7 @@ func TestHostJobReattachesAfterWorkspaceRestart(t *testing.T) {
 				defer next.Close()
 				next.RestoreHostJobs(jobs)
 				synctest.Wait()
-				listed, err := next.Job(shell.JobCall{Action: "list"})
+				listed, err := next.Job(context.Background(), shell.JobCall{Action: "list"})
 				if err != nil || len(listed.(shell.Jobs).Jobs) != 1 || listed.(shell.Jobs).Jobs[0].Job != started.Job {
 					t.Fatalf("list: %+v, %v", listed, err)
 				}
@@ -126,7 +126,7 @@ func TestHostJobReattachesAfterWorkspaceRestart(t *testing.T) {
 					synctest.Wait()
 					close(resume)
 				case "stop":
-					if _, err := next.Job(shell.JobCall{Action: "stop", Job: started.Job}); err != nil {
+					if _, err := next.Job(context.Background(), shell.JobCall{Action: "stop", Job: started.Job}); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -144,7 +144,7 @@ func TestHostJobReattachesAfterWorkspaceRestart(t *testing.T) {
 						t.Fatalf("host stop: %+v", view)
 					}
 				} else {
-					result, err := next.Job(shell.JobCall{Action: "output", Job: started.Job})
+					result, err := next.Job(context.Background(), shell.JobCall{Action: "output", Job: started.Job})
 					if err != nil || result.(shell.Result).Output != "finished\n" || view[0].Text != "finished\n" || view[0].ExitCode != 0 {
 						t.Fatalf("output: %+v, %v; view %+v", result, err, view)
 					}

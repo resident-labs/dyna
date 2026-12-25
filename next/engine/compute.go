@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -272,19 +273,43 @@ func (s *Service) closeCompute(session contract.SessionID) {
 }
 
 // ComputeAnswer hands a box's answer to the call waiting for it. An answer no call waits for, a late one, is dropped.
-func (s *Service) ComputeAnswer(_ context.Context, caller contract.Principal, req contract.ComputeAnswerRequest) (contract.ComputeAnswerResponse, *contract.Error) {
+// One that carries the end of a job goes to the session as a waking notice instead: the box skipped the job's own notice.
+func (s *Service) ComputeAnswer(ctx context.Context, caller contract.Principal, req contract.ComputeAnswerRequest) (contract.ComputeAnswerResponse, *contract.Error) {
 	if caller.Kind != contract.PrincipalSession {
 		return contract.ComputeAnswerResponse{}, forbidden()
 	}
 	s.computeCalls.mu.Lock()
-	defer s.computeCalls.mu.Unlock()
+	waiting := false
 	if q := s.computeCalls.sessions[caller.Session]; q != nil {
-		if p, ok := q.pending[req.ID]; ok {
+		var p *computePending
+		if p, waiting = q.pending[req.ID]; waiting {
 			delete(q.pending, req.ID)
 			if p.answer != nil {
 				p.answer <- req
 			}
 		}
+	}
+	s.computeCalls.mu.Unlock()
+	if waiting || req.Tool == nil || len(req.Tool.Content) == 0 {
+		return contract.ComputeAnswerResponse{}, nil
+	}
+	var end struct {
+		WakeSkipped bool `json:"wake_skipped"`
+	}
+	// Another tool's structured result need not be an object.
+	if json.Unmarshal(req.Tool.Structured, &end) != nil || !end.WakeSkipped {
+		return contract.ComputeAnswerResponse{}, nil
+	}
+	session, err := s.store.Session(ctx, caller.Session)
+	if err != nil {
+		return contract.ComputeAnswerResponse{}, failure(err)
+	}
+	event, err := s.engineEvent(session.Room, contract.SessionNotice{Session: session.ID, Text: "A job ended, and the job output answer with its end may not have reached you:\n" + req.Tool.Content[0].Text, ClientID: "job-answer:" + req.ID})
+	if err != nil {
+		return contract.ComputeAnswerResponse{}, failure(err)
+	}
+	if err := s.store.WakeWithNotice(ctx, event, session.ID); err != nil {
+		return contract.ComputeAnswerResponse{}, failure(err)
 	}
 	return contract.ComputeAnswerResponse{}, nil
 }

@@ -168,7 +168,7 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		if scope.Worker && call.Action == "output" {
 			answer, err = e.shell.AwaitEnd(ctx, call.Job)
 		} else {
-			answer, err = e.reader(req.Turn).Job(e.shell, call)
+			answer, err = e.reader(req.Turn).Job(ctx, e.shell, call)
 		}
 		if err != nil {
 			return contract.ToolResult{Error: err.Error()}
@@ -419,7 +419,7 @@ func jobResult(answer shell.Result, moved bool) contract.ToolResult {
 }
 
 // jobSchema is what bash and job give a script. A script reads the whole output here, and the model reads the text.
-var jobSchema = json.RawMessage(`{"type":"object","properties":{"output":{"type":"string"},"job":{"type":"string"},"running":{"type":"boolean"},"status":{"type":"string"},"exit_code":{"type":"number"},"message_arrived":{"type":"boolean"},"interrupt":{"type":"object","properties":{"kind":{"type":"string"},"name":{"type":"string"}}},"jobs":{"type":"array","items":{}}},"additionalProperties":false}`)
+var jobSchema = json.RawMessage(`{"type":"object","properties":{"output":{"type":"string"},"job":{"type":"string"},"running":{"type":"boolean"},"status":{"type":"string"},"exit_code":{"type":"number"},"message_arrived":{"type":"boolean"},"wake_skipped":{"type":"boolean"},"interrupt":{"type":"object","properties":{"kind":{"type":"string"},"name":{"type":"string"}}},"jobs":{"type":"array","items":{}}},"additionalProperties":false}`)
 
 // Tools are the definitions a harness declares for the workspace tools names grants, in that order; nil names are a
 // session's own: read, write, edit, bash and job. A workflow agent's grant declares PiG's own bash. Their Execute is nil:

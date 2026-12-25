@@ -61,3 +61,23 @@ func TestAWorkersJobTextsSayJobOutputWaits(t *testing.T) {
 		t.Fatalf("%q, %v", running, err)
 	}
 }
+
+func TestFormatJobsGivesEachJobOneShortLine(t *testing.T) {
+	script := "cat > main.go <<'E'\n" + strings.Repeat("package main\n", 500) + "E"
+	text, structured, err := FormatJobs(Jobs{Jobs: []Listed{
+		{Job: "job_a", Status: "exit 0", Command: script, Description: "Write the program"},
+		{Job: "job_b", Status: "exit 1", Command: script},
+		{Job: "job_c", Status: "running", Command: script, Description: "Build it", Host: "h"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(text, "\n")
+	if len(lines) != 3 || lines[0] != "job_c\trunning\ton h: Build it" || lines[1] != "job_a\texit 0\tWrite the program" ||
+		!strings.HasPrefix(lines[2], "job_b\texit 1\tcat > main.go <<'E' package main") || len(lines[2]) > 150 {
+		t.Fatalf("got %q", text)
+	}
+	if strings.Count(string(structured), "package main") != 1500 {
+		t.Fatal("the structured list lost a command")
+	}
+}

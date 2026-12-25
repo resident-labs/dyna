@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 const (
 	// OutputLimit is what the model reads of a long output; the whole output goes to a file.
 	OutputLimit = 12 << 10
+	titleLimit  = 100 // characters of a job's title in the list
 	MovedNote   = "The job is in the background; Dyna will wake you when it completes."
 	// WorkerMovedNote is MovedNote for a workflow worker, which nothing wakes.
 	WorkerMovedNote = "The job is in the background; job output waits for it to end."
@@ -73,23 +75,28 @@ func FormatResult(answer Result, moved bool) (string, json.RawMessage, error) {
 	return FormatText(strings.TrimLeft(strings.TrimRight(answer.Output, " \t\r\n")+"\n"+state, " \t\r\n"), answer)
 }
 
-// FormatJobs formats the job list for the model and returns both the display text and the structured JSON.
+// FormatJobs formats the job list for the model, one line a job with the running ones first, and returns both the display
+// text and the structured JSON, which keeps whole commands.
 func FormatJobs(list Jobs) (string, json.RawMessage, error) {
-	lines := make([]string, len(list.Jobs))
-	for i, row := range list.Jobs {
-		status := row.Status
+	var running, ended []string
+	for _, row := range list.Jobs {
+		status, lines := row.Status, &ended
 		if row.Status == "running" {
+			lines = &running
 			if timing := jobTiming(row.ElapsedSeconds, row.TimeoutSeconds); timing != "" {
 				status += " (" + timing + ")"
 			}
 		}
-		command := row.Command
-		if row.Host != "" {
-			command = "on " + string(row.Host) + ": " + command
+		title := strings.Join(strings.Fields(cmp.Or(row.Description, row.Command)), " ")
+		if runes := []rune(title); len(runes) > titleLimit {
+			title = string(runes[:titleLimit]) + "…"
 		}
-		lines[i] = string(row.Job) + "\t" + status + "\t" + command
+		if row.Host != "" {
+			title = "on " + string(row.Host) + ": " + title
+		}
+		*lines = append(*lines, string(row.Job)+"\t"+status+"\t"+title)
 	}
-	return FormatText(strings.Join(lines, "\n"), list)
+	return FormatText(strings.Join(append(running, ended...), "\n"), list)
 }
 
 // FormatText truncates long text to its tail, writes the full text to a temp file when cut, and marshals answer.

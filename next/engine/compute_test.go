@@ -480,6 +480,97 @@ func TestASessionsCloseRetiresItsCalls(t *testing.T) {
 	}
 }
 
+// The end of a job that ends during job output is reported as silent, so an answer the engine no longer has a call for wakes
+// the session with the result, once however often the box sends it. An answer that reached its call wakes nobody.
+func TestADroppedJobEndWakesTheSession(t *testing.T) {
+	for _, dropped := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dropped=%v", dropped), func(t *testing.T) {
+			s, _, session, ctx := setup(t)
+			caller := contract.Principal{Kind: contract.PrincipalSession, Session: session}
+			box := newComputeBox(t, s, session, "w1")
+			timers, reports := make(chan time.Duration, 4096), make(chan contract.ShellJobEndedRequest, 1)
+			jobs := shell.New(shell.Config{
+				After:  func(d time.Duration) <-chan time.Time { timers <- d; return time.After(d) },
+				Report: func(r contract.ShellJobEndedRequest) error { reports <- r; return nil },
+			})
+			t.Cleanup(jobs.Close)
+			box.server.Executor = compute.New(jobs)
+			send, answers := box.server.Answer, make(chan contract.ComputeAnswerRequest, 16)
+			box.server.Answer = func(ctx context.Context, answer contract.ComputeAnswerRequest) error {
+				err := send(ctx, answer)
+				answers <- answer
+				return err
+			}
+			messages, problem := testChannel(t, s, ctx, caller)
+			if problem != nil {
+				t.Fatal(problem)
+			}
+			box.serve(ctx, messages)
+			c := conversation(session, "w1")
+			moved := make(chan contract.ToolResult, 1)
+			go func() {
+				result, _ := tool(ctx, s, c, toolRequest("turn_a", "toolu_1", "bash", map[string]string{"command": "touch started; until [ -e go ]; do sleep 0.02; done; echo built"}))
+				moved <- result
+			}()
+			waitFor(t, func() bool { _, err := os.Stat(filepath.Join(box.dir, "started")); return err == nil })
+			if _, problem := s.Compute(ctx, c, contract.ComputeCall{Turn: "turn_a", StepAside: &contract.Interrupt{Kind: contract.InterruptOwner}}); problem != nil {
+				t.Fatal(problem)
+			}
+			var job struct{ Job string }
+			if err := json.Unmarshal((<-moved).Structured, &job); err != nil {
+				t.Fatal(err)
+			}
+			for len(timers) > 0 {
+				<-timers
+			}
+			read := make(chan contract.ToolResult, 1)
+			go func() {
+				result, _ := tool(ctx, s, c, toolRequest("turn_a", "toolu_2", "job", map[string]string{"action": "output", "job": job.Job}))
+				read <- result
+			}()
+			for d := range timers { // job output is waiting once it set its limit
+				if d == 30*time.Second {
+					break
+				}
+			}
+			if dropped { // as a crash does
+				s.computeCalls.mu.Lock()
+				s.computeCalls.sessions = nil
+				s.computeCalls.mu.Unlock()
+			}
+			if err := os.WriteFile(filepath.Join(box.dir, "go"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if report := <-reports; !report.Silent {
+				t.Fatal("the end was not silent")
+			}
+			var answer contract.ComputeAnswerRequest
+			for answer = range answers {
+				if answer.Tool != nil && strings.Contains(answer.Tool.Content[0].Text, "built") {
+					break
+				}
+			}
+			want := 0
+			if dropped {
+				want = 1
+				if err := send(ctx, answer); err != nil { // the box retries after a lost reply
+					t.Fatal(err)
+				}
+			} else if result := <-read; !strings.Contains(result.Content[0].Text, "built") {
+				t.Fatalf("job output = %+v", result)
+			}
+			var wakes int
+			if err := s.store.Read().QueryRowContext(ctx, `SELECT COUNT(*) FROM deliveries d JOIN events e ON e.seq=d.seq WHERE e.type='session.notice' AND d.wake=1 AND d.to_id=?
+				AND instr(CAST(e.body AS TEXT),'built')>0 AND instr(CAST(e.body AS TEXT),?)>0`, session, job.Job).Scan(&wakes); err != nil {
+				t.Fatal(err)
+			}
+			if wakes != want {
+				t.Fatalf("wakes = %d, want %d", wakes, want)
+			}
+		})
+	}
+}
+
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
