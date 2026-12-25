@@ -13,10 +13,10 @@ import (
 var (
 	fixtureAsleep  contract.SessionID // reads as a stopped box
 	fixtureHot     contract.SessionID // near its limits, so the warning color shows
-	fixtureHolding contract.SessionID // holds a list of everything but its goals
+	fixtureHolding contract.SessionID // holds something of every kind
 )
 
-// seedAbout adds the sessions that exercise the About panel, all invented: one with goals as long as agents write them,
+// seedAbout adds the sessions that exercise the About panel, all invented: one with a list that waits for the user,
 // one with nothing at all, one whose box is stopped, and one running hot. Root's panel takes the hooks of SubscriptionList.
 func seedAbout(ctx context.Context, s *engine.Service, room contract.RoomID, hot contract.SessionID) {
 	owner := contract.Principal{Kind: contract.PrincipalOwner}
@@ -29,32 +29,20 @@ func seedAbout(ctx context.Context, s *engine.Service, room contract.RoomID, hot
 	}
 	long := start("launcher-port", "Port the launcher's native profile handling so that ATLAS_LAUNCHER_NATIVE_PROFILE_OVERRIDE and the matching path in src/launcher/profiles/nativeProfileResolver.ts agree on every platform, then remove the old fallback that reads the previous settings file and migrate anyone still on it.",
 		"ATLAS_LAUNCHER_NATIVE_PROFILE_OVERRIDE is honoured on Windows, macOS and Linux, the nativeProfileResolver tests cover a missing file, a corrupt file and a file from the previous version, and nothing in the repository still reads legacy_launcher_settings_v2_path.")
-	goals, problem := s.GoalList(ctx, owner, contract.GoalListRequest{Room: room, Session: long})
-	if problem != nil {
-		log.Fatal(problem.Message)
-	}
-	goal := goals.Goals[0].ID
-	parent := 0
-	for i, text := range []string{"Read ATLAS_LAUNCHER_NATIVE_PROFILE_OVERRIDE before the settings file", "Add the corrupt-file test", "Cover a file from the previous version", "Migrate the old settings file on first launch", "Drop the settings importer"} {
-		under := 0
-		if i == 2 {
-			under = parent
-		}
-		item, problem := s.GoalItem(ctx, owner, contract.GoalItemRequest{Room: room, Goal: goal, Text: text, Parent: under})
-		if problem != nil {
-			log.Fatal(problem.Message)
-		}
-		if i == 1 {
-			parent = item.Item
-		}
-		state := map[int]contract.GoalItemState{0: contract.GoalItemDone, 4: contract.GoalItemDropped}[i]
-		if state == "" {
-			continue
-		}
-		if _, problem := s.GoalItem(ctx, owner, contract.GoalItemRequest{Room: room, Goal: goal, Item: item.Item, State: state}); problem != nil {
+	list := func(session contract.SessionID, steps ...contract.TodoStep) {
+		if _, problem := s.TodoSet(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: session}, contract.TodoSetRequest{Steps: steps}); problem != nil {
 			log.Fatal(problem.Message)
 		}
 	}
+	list(long, contract.TodoStep{Text: "Read ATLAS_LAUNCHER_NATIVE_PROFILE_OVERRIDE before the settings file", State: contract.TodoDone},
+		contract.TodoStep{Text: "Add the corrupt-file test", State: contract.TodoDone},
+		contract.TodoStep{Text: "Cover a file from the previous version", State: contract.TodoDone},
+		contract.TodoStep{Text: "Migrate the old settings file on first launch", State: contract.TodoWaiting, For: "@user to say whether old files are kept"},
+		contract.TodoStep{Text: "Drop the settings importer", State: contract.TodoOpen})
+	list(hot, contract.TodoStep{Text: "Find out why the retry hint stays", State: contract.TodoDone},
+		contract.TodoStep{Text: "Show the hint only while offline", State: contract.TodoDoing},
+		contract.TodoStep{Text: "Run all tests", State: contract.TodoWaiting, For: "the CI runner"},
+		contract.TodoStep{Text: "Open the PR", State: contract.TodoOpen})
 	start("quiet-helper", "", "")
 	fixtureAsleep = start("asleep-review", "Review the sync hint copy", "The owner has signed off on the wording.")
 	fixtureHot, fixtureHolding = hot, long

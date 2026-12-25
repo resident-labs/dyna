@@ -20,7 +20,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-// taskCompletedTracker tracks an engine-verified goal.done task completion for PiG's FinishTurnHook.
+// taskCompletedTracker tracks an engine-verified task.done task completion for PiG's FinishTurnHook.
 type taskCompletedTracker struct {
 	completed atomic.Pointer[contract.TurnID]
 }
@@ -40,7 +40,7 @@ func (s *taskCompletedTracker) Completed(turn contract.TurnID) bool {
 
 // sessionShell creates a per-bash-invocation Unix socket bound to (turn, call, root) outside the shell process.
 // It overwrites ToolCallID on post and service.send from the trusted root call ID (ignoring shell env),
-// and waits in Seal() for any already-admitted foreground goal.done request to receive its engine ACK without blocking
+// and waits in Seal() for any already-admitted foreground task.done request to receive its engine ACK without blocking
 // on posts or jobs.
 func (c *Client) sessionShell(dir string, onTaskCompleted func(contract.TurnID)) func(contract.TurnID, string, string) (*compute.SessionCallSocket, error) {
 	return func(turn contract.TurnID, call, root string) (*compute.SessionCallSocket, error) {
@@ -83,7 +83,7 @@ type callSignalState struct {
 	taskCompleted contract.TurnID
 }
 
-func (s *callSignalState) admitGoalDone() bool {
+func (s *callSignalState) admitTaskDone() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sealed {
@@ -93,7 +93,7 @@ func (s *callSignalState) admitGoalDone() bool {
 	return true
 }
 
-func (s *callSignalState) finishGoalDone(turn contract.TurnID) {
+func (s *callSignalState) finishTaskDone(turn contract.TurnID) {
 	s.mu.Lock()
 	if turn != "" {
 		s.taskCompleted = turn
@@ -202,16 +202,16 @@ func (c *Client) sessionCallHandler(state *callSignalState) http.Handler {
 				return
 			}
 			writeRaw(w, status, hdr, data)
-		case "/v1/" + string(contract.MethodGoalDone):
+		case "/v1/" + string(contract.MethodTaskDone):
 			body, err := io.ReadAll(io.LimitReader(r.Body, outgoingLimit))
 			if err != nil {
 				refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
 				return
 			}
-			admitted := state.admitGoalDone()
+			admitted := state.admitTaskDone()
 			var completed contract.TurnID
 			if admitted {
-				defer func() { state.finishGoalDone(completed) }()
+				defer func() { state.finishTaskDone(completed) }()
 			}
 			status, hdr, data, err := forwardRaw(r.Context(), r.URL.Path, body)
 			if err != nil {
@@ -219,7 +219,7 @@ func (c *Client) sessionCallHandler(state *callSignalState) http.Handler {
 				return
 			}
 			if admitted && status == http.StatusOK {
-				var resp contract.GoalDoneResponse
+				var resp contract.TaskDoneResponse
 				if json.Unmarshal(data, &resp) == nil && resp.CompletedTurn != "" && resp.CompletedTurn == state.turn {
 					completed = resp.CompletedTurn
 				}

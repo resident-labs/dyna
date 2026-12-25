@@ -137,24 +137,6 @@ func (t Tree) CanManage(caller contract.Principal, target contract.SessionID) bo
 	return exists && (caller.Kind == contract.PrincipalOwner || caller.Kind == contract.PrincipalSession && t.Manages(caller.Session, target))
 }
 
-func (t Tree) HoldsGoals(s contract.SessionID) bool {
-	n, exists := t.nodes[s]
-	return exists && n.Parent != ""
-}
-
-// CanTend reports whether caller may work on a goal held by holder: the owner, the holder, anyone above it, and a member for a goal with no holder.
-func (t Tree) CanTend(caller contract.Principal, holder contract.SessionID) bool {
-	switch {
-	case caller.Kind == contract.PrincipalOwner:
-		return true
-	case caller.Kind != contract.PrincipalSession:
-		return false
-	case holder == "":
-		return t.IsMember(caller.Session)
-	}
-	return caller.Session == holder || t.Manages(caller.Session, holder)
-}
-
 // CloseOrder returns a subtree deepest first, with a stable order at each depth.
 func (t Tree) CloseOrder(s contract.SessionID) ([]contract.SessionID, error) {
 	if _, ok := t.nodes[s]; !ok {

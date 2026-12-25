@@ -100,12 +100,6 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		if err == nil && len(closed.Handed) > 0 {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Handed to %s: %s\n", closed.To, dynaroom.ResponsibilityNames(closed.Handed))
 		}
-		if err == nil && len(closed.Folded) > 0 {
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Folds into %s's goal as items, with their open items as subtasks: %s.\n", closed.To, dynaroom.GoalNames(closed.Folded))
-		}
-		if err == nil && len(closed.Unheld) > 0 {
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Left with no holder, because %s is root and root holds no goals: %s. goal list --session %s shows them; goal done ends them, and settles their open items.\n", closed.To, dynaroom.GoalNames(closed.Unheld), closed.To)
-		}
 		return err
 	}}
 	closeCmd.Flags().BoolVar(&withHelpers, "with-helpers", false, "In a room run by a council, also close helpers that are still working")
@@ -177,7 +171,7 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		_, err := getClient().SessionSetBranch(cmd.Context(), contract.SessionSetBranchRequest{Session: contract.SessionID(args[0]), Branch: args[1]})
 		return err
 	}}
-	clearCmd := &cobra.Command{Use: "clear SESSION", Short: "Clear a session's conversation so its next turn starts fresh (owner only)", Long: "Clear a session's model conversation so its next turn starts fresh, keeping the session, box, files, branch, goal, children, holds, subscriptions and pending deliveries. Refuses while a turn is running (stop the turn first).", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	clearCmd := &cobra.Command{Use: "clear SESSION", Short: "Clear a session's conversation so its next turn starts fresh (owner only)", Long: "Clear a session's model conversation so its next turn starts fresh, keeping the session, box, files, branch, list, children, holds, subscriptions and pending deliveries. Refuses while a turn is running (stop the turn first).", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		_, err := getClient().SessionClear(cmd.Context(), contract.SessionClearRequest{Session: contract.SessionID(args[0])})
 		return err
 	}}

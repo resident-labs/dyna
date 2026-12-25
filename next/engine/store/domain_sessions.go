@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/room"
 )
 
 // SessionReplay returns the response saved for a caller's session start key.
@@ -157,7 +157,7 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 			return err
 		}
 		var number int64
-		if goal != "" && parent != "" && session.TaskEvery == 0 {
+		if session.TaskDuration != 0 && session.TaskEvery == 0 {
 			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(number),0)+1 FROM goals WHERE room=?", session.Room).Scan(&number); err != nil {
 				return err
 			}
@@ -286,28 +286,17 @@ func (s *Store) CloseSession(ctx context.Context, id contract.SessionID, event c
 		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(s.parent,''),COALESCE(p.state='closing',0),s.name,s.close_reason FROM sessions s LEFT JOIN sessions p ON p.id=s.parent WHERE s.id=?", id).Scan(&parent, &parentClosing, &name, &reason); err != nil {
 			return err
 		}
-		var unheld []contract.GoalID
-		var handed []contract.Responsibility
-		var folded []contract.GoalFold
-		var goal goalClose
-		if parent != "" {
-			if goal, err = s.settleGoal(ctx, tx, event, id, name, reason == ""); err != nil {
-				return err
+		body, ok := event.Body.(contract.SessionClosed)
+		if ok && parent != "" {
+			body.Handed, _ = held[id].splitClose()
+			// Whoever closed the session saw what was left. The engine's own close says so.
+			if reason != "" {
+				steps, err := readTodo(ctx, tx, id)
+				if err != nil {
+					return err
+				}
+				body.Unfinished = room.Unfinished(steps)
 			}
-			if goal.Unheld != "" {
-				unheld = append(unheld, goal.Unheld)
-			}
-			if goal.Folded != nil {
-				folded = append(folded, *goal.Folded)
-			}
-			all, _ := held[id].splitClose()
-			// Only a goal that moved whole is handed; one that ended, folded or went unheld is not.
-			handed = slices.DeleteFunc(all, func(item contract.Responsibility) bool {
-				return item.Kind == contract.ResponsibilityGoal && contract.GoalID(item.ID) != goal.Moved
-			})
-		}
-		if body, ok := event.Body.(contract.SessionClosed); ok {
-			body.Unheld, body.Handed, body.Folded = unheld, handed, folded
 			event.Body = body
 		}
 		seq, err := s.AppendEvent(tx, event)
@@ -319,12 +308,7 @@ func (s *Store) CloseSession(ctx context.Context, id contract.SessionID, event c
 				return err
 			}
 		}
-		// A parent that is closing too names the rest in its own notice, but this goal's work skipped it for the ancestor
-		// that stays, so that ancestor hears of the goal itself.
-		if parentClosing && goal.Target != "" && (goal.Moved != "" || goal.Unheld != "" || goal.Folded != nil) {
-			return s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: goal.Target}, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true})
-		}
-		if parentClosing || len(unheld)+len(handed)+len(folded) == 0 {
+		if parentClosing || len(body.Handed)+len(body.Unfinished) == 0 {
 			return nil
 		}
 		return s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: parent}, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true})

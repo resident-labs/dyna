@@ -420,7 +420,6 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 				}
 			}
 		}
-		owed := slices.ContainsFunc(inputs, func(d contract.Delivery) bool { return d.Reply.Kind == contract.ReplyFinal })
 		event.Body = body
 		seq, err := s.AppendEvent(tx, event)
 		if err != nil {
@@ -428,13 +427,6 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 		}
 		for _, file := range output.Attachments {
 			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO event_files(seq,sha256,media) VALUES(?,?,?)", seq, file.SHA256, file.Media); err != nil {
-				return err
-			}
-		}
-		if output.Outcome != contract.TurnStopped && !deferred && owed && output.Final == "" && !slices.ContainsFunc(posts, func(post contract.Event) bool {
-			return post.From.Kind == contract.PrincipalSession && post.From.Session == session
-		}) {
-			if err := markSilent(ctx, tx, session, output.Turn); err != nil {
 				return err
 			}
 		}

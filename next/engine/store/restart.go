@@ -6,6 +6,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/room"
 )
 
 // SendSessionNotice stores a notice for its session, which reads it with its next turn. A notice with a client ID goes once,
@@ -150,17 +151,14 @@ func (s *Store) noticeSent(ctx context.Context, tx *sql.Tx, notice contract.Even
 	return sent, err
 }
 
-// openGoalSQL asks whether an open session holds a goal that is not done.
-const openGoalSQL = `SELECT EXISTS (SELECT 1 FROM goals g JOIN sessions s ON s.id=g.session WHERE g.session=? AND g.state='active' AND s.closed_at IS NULL)`
-
 // NoticeRestarted tells a session its box started again after it stopped.
 func (s *Store) NoticeRestarted(ctx context.Context, notice contract.Event) error {
 	return s.Write(ctx, func(tx *sql.Tx) error { return s.restartNotice(ctx, tx, notice) })
 }
 
-// restartNotice stores a SessionRestarted notice for its session, once per client ID. The goal state is read in the same
-// transaction and stored in the notice, so the text and the wake agree: with an open goal the notice starts a turn, and without
-// one it waits for the session's next input.
+// restartNotice stores a SessionRestarted notice for its session, once per client ID. The list is read in the same
+// transaction, so the text and the wake agree: with steps left to do the notice starts a turn, and without
+// any it waits for the session's next input.
 func (s *Store) restartNotice(ctx context.Context, tx *sql.Tx, notice contract.Event) error {
 	body := notice.Body.(contract.SessionRestarted)
 	if body.ClientID != "" {
@@ -168,13 +166,15 @@ func (s *Store) restartNotice(ctx context.Context, tx *sql.Tx, notice contract.E
 			return err
 		}
 	}
-	if err := tx.QueryRowContext(ctx, openGoalSQL, body.Session).Scan(&body.OpenGoal); err != nil {
+	steps, err := readTodo(ctx, tx, body.Session)
+	if err != nil {
 		return err
 	}
+	body.Unfinished = len(room.Unfinished(steps)) > 0
 	notice.Body = body
 	seq, err := s.AppendEvent(tx, notice)
 	if err != nil {
 		return err
 	}
-	return s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: body.Session}, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: body.OpenGoal || body.Refreshed})
+	return s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: body.Session}, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: body.Unfinished || body.Refreshed})
 }

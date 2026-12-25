@@ -46,7 +46,7 @@ func CompactRuntime(ctx context.Context, st *store.Store, layout box.Layout, ses
 }
 
 type runtimeNotes struct {
-	request, result, goal, compact string
+	request, result, todo, compact string
 	recent                         []string
 }
 
@@ -108,20 +108,17 @@ func (n *runtimeNotes) session(ctx context.Context, st *store.Store, dir string,
 	} else if brief != "" {
 		n.recent = append([]string{brief}, n.recent...)
 	}
-	goals, err := st.ListGoals(ctx, s.Room, contract.GoalListRequest{Session: s.ID})
+	steps, err := st.Todo(ctx, s.ID)
 	if err != nil {
 		return err
 	}
-	for _, g := range goals {
-		if g.Session != s.ID {
-			continue
+	for _, step := range steps {
+		if step.State != contract.TodoDone {
+			n.todo += " · " + step.Text + " (" + string(step.State) + ")"
 		}
-		n.goal = "Active goal: " + g.Text + " · Done when: " + g.DoneWhen
-		for _, item := range g.Items {
-			if item.State == contract.GoalItemOpen {
-				n.goal += " · Open: " + item.Text
-			}
-		}
+	}
+	if n.todo != "" {
+		n.todo = "Your list" + n.todo
 	}
 	if current.Harness == contract.HarnessPig {
 		files, err := st.RuntimeTranscripts(ctx, s.ID, current.Generation)
@@ -282,7 +279,7 @@ func (n *runtimeNotes) render(ctx context.Context, previous string) (string, err
 		out.WriteByte('\n')
 	}
 	add(n.request, 3584)
-	add(n.goal, 2048)
+	add(n.todo, 2048)
 	add(n.result, 3072)
 	if n.compact != "" {
 		add("Earlier compaction: "+n.compact, 2048)

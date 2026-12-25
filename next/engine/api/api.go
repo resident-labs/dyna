@@ -186,6 +186,12 @@ func (a *API) handler(c Caller) http.Handler {
 		c.boxHarness = a.service.BoxHarness
 	}
 	mux := http.NewServeMux()
+	// A dyna from before lists replaced goals can still be running in a box.
+	for _, m := range []string{"set", "list", "item", "done", "journal"} {
+		mux.HandleFunc("POST /v1/goal."+m, func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "goals were replaced by the `todo` tool"})
+		})
+	}
 	for m := range a.methods {
 		mux.HandleFunc("POST /v1/"+string(m), func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
@@ -703,11 +709,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodTaskList, a.service.TaskList)
 	call(t, contract.MethodTaskCancel, a.service.TaskCancel)
 	call(t, contract.MethodTaskResume, a.service.TaskResume)
-	call(t, contract.MethodGoalSet, a.service.GoalSet)
-	call(t, contract.MethodGoalList, a.service.GoalList)
-	call(t, contract.MethodGoalItem, a.service.GoalItem)
-	call(t, contract.MethodGoalDone, a.service.GoalDone)
-	call(t, contract.MethodGoalJournal, a.service.GoalJournal)
+	call(t, contract.MethodTaskDone, a.service.TaskDone)
 	call(t, contract.MethodWorkflow2Run, a.service.Workflow2Run)
 	call(t, contract.MethodWorkflow2Script, a.service.Workflow2Script)
 	call(t, contract.MethodWorkflow2Apply, a.service.Workflow2Apply)

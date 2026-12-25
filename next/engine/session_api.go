@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
@@ -26,10 +27,10 @@ func (s *Service) startChild(ctx context.Context, caller contract.Principal, req
 	if len(req.ClientID) > 64 {
 		return contract.SessionStartResponse{}, invalid("clientId is longer than 64 characters")
 	}
-	if e := checkGoalText("goal", req.Goal, contract.GoalTextLimit, "brief or a file"); e != nil {
+	if e := checkLength("goal", req.Goal, contract.GoalTextLimit, "brief or a file"); e != nil {
 		return contract.SessionStartResponse{}, e
 	}
-	if e := checkGoalText("doneWhen", req.DoneWhen, contract.GoalTextLimit, "brief or a file"); e != nil {
+	if e := checkLength("doneWhen", req.DoneWhen, contract.GoalTextLimit, "brief or a file"); e != nil {
 		return contract.SessionStartResponse{}, e
 	}
 	if req.Name != "" {
@@ -424,7 +425,7 @@ func (s *Service) SessionResponsibilities(ctx context.Context, caller contract.P
 		return response, failure(err)
 	}
 	if order, err := tree.CloseOrder(session.ID); err == nil {
-		if response.Close, err = s.store.ClosePlan(ctx, order, tree.Parent(session.ID), tree.IsMember(tree.Parent(session.ID))); err != nil {
+		if response.Close, err = s.store.ClosePlan(ctx, order, tree.Parent(session.ID)); err != nil {
 			return response, failure(err)
 		}
 	}
@@ -442,7 +443,7 @@ func (s *Service) closeSession(ctx context.Context, session store.Session, disca
 	if err != nil {
 		return plan, forbidden()
 	}
-	if plan, err = s.store.ClosePlan(ctx, order, tree.Parent(session.ID), tree.IsMember(tree.Parent(session.ID))); err != nil {
+	if plan, err = s.store.ClosePlan(ctx, order, tree.Parent(session.ID)); err != nil {
 		return plan, failure(err)
 	}
 	if dormant {
@@ -1011,4 +1012,11 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 		}
 	}
 	return response, problem
+}
+
+func checkLength(field, value string, limit int, detailIn string) *contract.Error {
+	if utf8.RuneCountInString(value) > limit {
+		return invalid(fmt.Sprintf("%s is longer than %d characters; keep the detail in %s", field, limit, detailIn))
+	}
+	return nil
 }

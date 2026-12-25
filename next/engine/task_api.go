@@ -12,9 +12,19 @@ import (
 )
 
 func (s *Service) taskRoom(ctx context.Context, caller contract.Principal, room contract.RoomID) (contract.RoomID, *contract.Error) {
-	room, e := s.goalRoom(ctx, caller, room)
-	if e != nil {
+	if room == "" {
+		if caller.Kind != contract.PrincipalSession {
+			return "", invalid("room is required")
+		}
+		session, err := s.store.Session(ctx, caller.Session)
+		if err != nil {
+			return "", failure(err)
+		}
+		room = session.Room
+	} else if e := s.roomAccess(ctx, caller, room); e != nil {
 		return "", e
+	} else if err := s.store.RoomExists(ctx, room); err != nil {
+		return "", failure(err)
 	}
 	if caller.Kind != contract.PrincipalOwner {
 		tree, err := s.store.RoomTree(ctx, room)
@@ -98,6 +108,37 @@ func (s *Service) TaskCancel(ctx context.Context, caller contract.Principal, req
 		return out, invalid("lead is required; task list shows the session ID")
 	}
 	if err := s.store.CancelTask(ctx, room, caller, req.Lead); err != nil {
+		return out, failure(err)
+	}
+	return out, nil
+}
+
+// TaskDone ends the calling lead's own task with its result.
+func (s *Service) TaskDone(ctx context.Context, caller contract.Principal, req contract.TaskDoneRequest) (contract.TaskDoneResponse, *contract.Error) {
+	var out contract.TaskDoneResponse
+	if caller.Kind != contract.PrincipalSession {
+		return out, forbidden()
+	}
+	if req.Summary == "" {
+		return out, invalid("say in summary what the task achieved")
+	}
+	if e := checkLength("summary", req.Summary, 16000, "a file"); e != nil {
+		return out, e
+	}
+	session, e := s.callerSession(ctx, caller)
+	if e != nil {
+		return out, e
+	}
+	event, err := s.event(session.Room, caller, contract.GoalEnded{})
+	if err != nil {
+		return out, failure(err)
+	}
+	out, err = s.store.EndTask(ctx, req.Summary, event)
+	var refusal *store.TaskRefusal
+	if errors.As(err, &refusal) {
+		return out, invalid(refusal.Message)
+	}
+	if err != nil {
 		return out, failure(err)
 	}
 	return out, nil

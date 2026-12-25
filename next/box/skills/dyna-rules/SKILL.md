@@ -21,7 +21,7 @@ A list of allowed spaces, colons and quotation marks would turn a casual remark 
 Keep a line only if an agent without it would do the wrong thing.
 - **Rules**: concrete and checkable, stating when they apply and why ("run `go test ./engine` before a PR", not "test well"). One bullet each, ending with who decided it and when, like `(owner, 2026-11-13)`.
 - **Pointers**: a path, host, command or skill everyone should know, in one line.
-- **Elsewhere**: procedures belong in a skill or `/box/shared`, current status and work in goals or state files, and tool behavior in tool descriptions. Skip repo overviews and anything the code already shows.
+- **Elsewhere**: procedures belong in a skill or `/box/shared`, current status and work in state files, and tool behavior in tool descriptions. Skip repo overviews and anything the code already shows.
 - **Budget**: under ~100 lines per file. Global `AGENTS.md` holds cross-room rules, and room `AGENTS.md` holds room-specific rules.
 
 ## Council rules

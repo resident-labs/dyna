@@ -91,7 +91,7 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 		return contract.ContextSnapshotResponse{}, forbidden()
 	}
 	switch req.Section {
-	case "", contract.ContextGoal, contract.ContextChildren, contract.ContextContacts, contract.ContextRequests, contract.ContextHolds, contract.ContextProfiles, contract.ContextUsage, contract.ContextRoom, contract.ContextDiscord, contract.ContextWorkflows:
+	case "", contract.ContextTodos, contract.ContextChildren, contract.ContextContacts, contract.ContextRequests, contract.ContextHolds, contract.ContextProfiles, contract.ContextUsage, contract.ContextRoom, contract.ContextDiscord, contract.ContextWorkflows:
 	default:
 		return contract.ContextSnapshotResponse{}, invalid("unknown context section")
 	}
@@ -107,25 +107,30 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 	}
 	var lines []string
 	if data.TaskLead != "" {
-		lines = append(lines, fmt.Sprintf("Task %s ends at %s, including waits and all descendants. Checkpoint progress in goal journal. No workflow or subscription starts.", data.TaskLead, time.UnixMilli(data.TaskDeadline).UTC().Format(time.RFC3339Nano)))
+		lines = append(lines, fmt.Sprintf("Task %s ends at %s, including waits and all descendants. No workflow or subscription starts.", data.TaskLead, time.UnixMilli(data.TaskDeadline).UTC().Format(time.RFC3339Nano)))
 		if data.TaskLead == caller.Session {
-			lines = append(lines, "Use goal done with the result for root. Ending a turn with no concrete wake and an unfinished goal blocks the task.")
+			lines = append(lines, "End it with `dyna task done` and the result for root. Ending a turn with the task unfinished and nothing that will wake you blocks it.")
 		}
 	}
-	for _, g := range data.Goals {
-		lines = append(lines, fmt.Sprintf("%s: %s", g.ID, contextview.Excerpt(g.Text, 300)))
-		if g.DoneWhen != "" {
-			lines = append(lines, "Done when: "+contextview.Excerpt(g.DoneWhen, 200))
-		}
-		for _, item := range g.Items {
-			indent := "- "
-			if item.Parent != 0 {
-				indent = "  - "
+	// Anyone on Discord could ask for what a turn there sees, so the list stays out of it.
+	discord, err := s.store.DiscordTurnInputs(ctx, caller.Session)
+	if err != nil {
+		return contract.ContextSnapshotResponse{}, failure(err)
+	}
+	if len(discord) == 0 {
+		for _, step := range data.Todo {
+			// When it began rather than how long ago, so the section only changes when the list does.
+			line := "- [" + string(step.State)
+			switch step.State {
+			case contract.TodoDoing:
+				line += " since " + step.Since.UTC().Format("Jan 2 15:04 UTC")
+			case contract.TodoWaiting:
+				line += " since " + step.Since.UTC().Format("Jan 2 15:04 UTC") + " for " + step.For
 			}
-			lines = append(lines, fmt.Sprintf("%s%d. %s", indent, item.Number, contextview.Excerpt(item.Text, 160)))
+			lines = append(lines, line+"] "+step.Text)
 		}
 	}
-	add(contract.ContextGoal, lines, 1500, 0)
+	add(contract.ContextTodos, lines, 6000, 0)
 	lines = nil
 	for _, c := range data.Children {
 		line := fmt.Sprintf("%s: %s, %s", c.Name, c.Profile, c.State)

@@ -132,7 +132,7 @@ func (s *Store) SessionList(ctx context.Context, req contract.SessionListRequest
 	if limit > 0 {
 		fetch = limit + 1
 	}
-	rows, err := s.Read().QueryContext(ctx, `SELECT s.id,s.name,s.old_name,s.soul,COALESCE(s.parent,''),s.profile,COALESCE(b.id,''),COALESCE(b.state,''),COALESCE(b.reason,''),CASE WHEN b.state='deleted' THEN '' ELSE COALESCE(b.host,'') END,s.goal,
+	rows, err := s.Read().QueryContext(ctx, `SELECT s.id,s.name,s.old_name,s.soul,COALESCE(s.parent,''),s.profile,COALESCE(b.id,''),COALESCE(b.state,''),COALESCE(b.reason,''),CASE WHEN b.state='deleted' THEN '' ELSE COALESCE(b.host,'') END,s.goal,COALESCE((SELECT steps FROM todos WHERE session=s.id),'[]'),
 		COALESCE((SELECT id FROM turns WHERE session=s.id AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1),''),
 		COALESCE((SELECT outcome FROM turns WHERE session=s.id AND ended_at IS NOT NULL AND outcome!='stopped' ORDER BY ended_at DESC LIMIT 1),''),
 		s.shell_jobs, COALESCE(c.seq,0), s.created_at,
@@ -150,7 +150,11 @@ func (s *Store) SessionList(ctx context.Context, req contract.SessionListRequest
 		var session contract.SessionSummary
 		var started, boxUpdated int64
 		var lastTurn sql.NullInt64
-		if err := rows.Scan(&session.ID, &session.Name, &session.OldName, &session.Soul, &session.Parent, &session.Profile, &session.Box, &session.BoxState, &session.BoxReason, &session.Host, &session.Goal, &session.Turn, &session.LastOutcome, &session.ShellJobs, &session.LastRead, &started, &lastTurn, &session.HadJobs, &boxUpdated, &session.Repo, &session.Branch); err != nil {
+		var steps string
+		if err := rows.Scan(&session.ID, &session.Name, &session.OldName, &session.Soul, &session.Parent, &session.Profile, &session.Box, &session.BoxState, &session.BoxReason, &session.Host, &session.Goal, &steps, &session.Turn, &session.LastOutcome, &session.ShellJobs, &session.LastRead, &started, &lastTurn, &session.HadJobs, &boxUpdated, &session.Repo, &session.Branch); err != nil {
+			return contract.SessionListResponse{}, err
+		}
+		if err := json.Unmarshal([]byte(steps), &session.Steps); err != nil {
 			return contract.SessionListResponse{}, err
 		}
 		// The open turn survives for session.restart to resume, but nothing is running it.

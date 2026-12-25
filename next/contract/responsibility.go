@@ -12,7 +12,7 @@ const (
 	ResponsibilityHostJob  ResponsibilityKind = "host_job"
 	ResponsibilityTerminal ResponsibilityKind = "terminal"
 	ResponsibilityWorkflow ResponsibilityKind = "workflow"
-	ResponsibilityGoal     ResponsibilityKind = "goal"
+	ResponsibilityTodo     ResponsibilityKind = "todo"
 	ResponsibilityPR       ResponsibilityKind = "pr"
 	ResponsibilityIssue    ResponsibilityKind = "issue"
 	ResponsibilityQuestion ResponsibilityKind = "question"
@@ -30,7 +30,7 @@ const (
 type Responsibility struct {
 	Kind  ResponsibilityKind  `json:"kind"`
 	Group ResponsibilityGroup `json:"group"`
-	// ID names the item: g27, job_7f3b, org/repo#6216 or a child's name. A terminal has none, and neither has a shell job
+	// ID names the item: job_7f3b, how many steps of the list aren't done, org/repo#6216 or a child's name. A terminal has none, and neither has a shell job
 	// of a box agent too old to name its jobs.
 	ID      string `json:"id,omitempty"`
 	Blocked bool   `json:"blocked,omitempty"` // a question that left the session nothing safe to do until the answer

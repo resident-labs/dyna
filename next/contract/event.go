@@ -193,9 +193,8 @@ type SessionRestarted struct {
 	Stopped bool `json:"stopped,omitempty"`
 	// Refreshed marks a box the session asked to restart on the current binary. That notice always wakes.
 	Refreshed bool `json:"refreshed,omitempty"`
-	// OpenGoal is whether the session held an open goal when the engine wrote the notice. The notice then tells it to continue,
-	// and wakes it.
-	OpenGoal bool `json:"openGoal,omitempty"`
+	// Unfinished is whether the session's list had steps left to do. The notice then tells it to continue, and wakes it.
+	Unfinished bool `json:"unfinished,omitempty"`
 	// ClientID names one box start, so the same restart told twice reaches the session once.
 	ClientID string `json:"clientId,omitempty"`
 }
@@ -221,18 +220,10 @@ const (
 type SessionClosed struct {
 	Reason  SessionCloseReason `json:"reason,omitempty"`
 	Session SessionID          `json:"session"`
-	Unheld  []GoalID           `json:"unheld,omitempty"` // open goals left with no holder, because the parent is root (7.4)
 	// Handed is the owed work that moved to the parent.
 	Handed []Responsibility `json:"handed,omitempty"`
-	// Folded is the goal whose work became an item of an ancestor's goal, since a session holds one goal.
-	Folded []GoalFold `json:"folded,omitempty"`
-}
-
-// GoalFold is a closed session's goal that became item Item of goal Into, with its open items as that item's subtasks.
-type GoalFold struct {
-	Goal GoalID `json:"goal"`
-	Into GoalID `json:"into"`
-	Item int    `json:"item"`
+	// Unfinished is what was left of its list.
+	Unfinished []TodoStep `json:"unfinished,omitempty"`
 }
 
 // SessionCompacted records one compaction of a quiet box before its stop, or a failed try. Pi writes the compaction itself

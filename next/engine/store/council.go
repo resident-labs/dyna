@@ -197,7 +197,7 @@ func (s *Store) nameRoot(ctx context.Context, tx *sql.Tx, event contract.Event) 
 	return err
 }
 
-// Promote makes a session of the crew a member. Members hold no goals, so a goal it held stays open with no holder.
+// Promote makes a session of the crew a member.
 func (s *Store) Promote(ctx context.Context, event contract.Event) error {
 	body := event.Body.(contract.CouncilChanged)
 	return s.Write(ctx, func(tx *sql.Tx) error {
@@ -221,9 +221,6 @@ func (s *Store) Promote(ctx context.Context, event contract.Event) error {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET parent=NULL WHERE id=?", body.Session); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE goals SET session=NULL,updated_at=? WHERE session=? AND state='active'", event.Time.UnixMilli(), body.Session); err != nil {
 			return err
 		}
 		return s.councilEvent(ctx, tx, event)

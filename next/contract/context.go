@@ -22,7 +22,7 @@ type ContextSectionKey string
 
 const (
 	ContextPreamble  ContextSectionKey = "preamble"
-	ContextGoal      ContextSectionKey = "dyna_goal"
+	ContextTodos     ContextSectionKey = "dyna_todos"
 	ContextChildren  ContextSectionKey = "dyna_children"
 	ContextContacts  ContextSectionKey = "dyna_contacts"
 	ContextRequests  ContextSectionKey = "dyna_requests"

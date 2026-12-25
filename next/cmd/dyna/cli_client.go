@@ -28,11 +28,6 @@ type client interface {
 	AccountsQuota(context.Context, contract.AccountsQuotaRequest) (contract.AccountsQuotaResponse, error)
 	AccountsList(context.Context, contract.AccountsListRequest) (contract.AccountsListResponse, error)
 	ContextSnapshot(context.Context, contract.ContextSnapshotRequest) (contract.ContextSnapshotResponse, error)
-	GoalSet(context.Context, contract.GoalSetRequest) (contract.GoalSetResponse, error)
-	GoalList(context.Context, contract.GoalListRequest) (contract.GoalListResponse, error)
-	GoalItem(context.Context, contract.GoalItemRequest) (contract.GoalItemResponse, error)
-	GoalDone(context.Context, contract.GoalDoneRequest) (contract.GoalDoneResponse, error)
-	GoalJournal(context.Context, contract.GoalJournalRequest) (contract.GoalJournalResponse, error)
 	OpWithdraw(context.Context, contract.OpWithdrawRequest) (contract.OpWithdrawResponse, error)
 	SessionMove(context.Context, contract.SessionMoveRequest) (contract.SessionMoveResponse, error)
 	SessionList(context.Context, contract.SessionListRequest) (contract.SessionListResponse, error)
@@ -184,26 +179,6 @@ func (c *socketClient) ConnectCancel(ctx context.Context, q contract.ConnectCanc
 
 func (c *socketClient) ConnectUnlink(ctx context.Context, q contract.ConnectUnlinkRequest) (contract.ConnectUnlinkResponse, error) {
 	return call[contract.ConnectUnlinkRequest, contract.ConnectUnlinkResponse](ctx, c, contract.MethodConnectUnlink, q)
-}
-
-func (c *socketClient) GoalSet(ctx context.Context, q contract.GoalSetRequest) (contract.GoalSetResponse, error) {
-	return call[contract.GoalSetRequest, contract.GoalSetResponse](ctx, c, contract.MethodGoalSet, q)
-}
-
-func (c *socketClient) GoalList(ctx context.Context, q contract.GoalListRequest) (contract.GoalListResponse, error) {
-	return call[contract.GoalListRequest, contract.GoalListResponse](ctx, c, contract.MethodGoalList, q)
-}
-
-func (c *socketClient) GoalItem(ctx context.Context, q contract.GoalItemRequest) (contract.GoalItemResponse, error) {
-	return call[contract.GoalItemRequest, contract.GoalItemResponse](ctx, c, contract.MethodGoalItem, q)
-}
-
-func (c *socketClient) GoalDone(ctx context.Context, q contract.GoalDoneRequest) (contract.GoalDoneResponse, error) {
-	return call[contract.GoalDoneRequest, contract.GoalDoneResponse](ctx, c, contract.MethodGoalDone, q)
-}
-
-func (c *socketClient) GoalJournal(ctx context.Context, q contract.GoalJournalRequest) (contract.GoalJournalResponse, error) {
-	return call[contract.GoalJournalRequest, contract.GoalJournalResponse](ctx, c, contract.MethodGoalJournal, q)
 }
 
 func (c *socketClient) SessionList(ctx context.Context, q contract.SessionListRequest) (contract.SessionListResponse, error) {

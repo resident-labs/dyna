@@ -13,10 +13,10 @@ func (s *Service) FailureNotices(ctx context.Context) error {
 	return s.store.SendFailureNotices(ctx, s.now(), s.engineEvent)
 }
 
-// Checkins runs one check-in pass. Each report wakes its reader, so the pass decides who pays for a model turn.
+// Checkins wakes sessions that owe a reply, and looks at the lists of every room.
 func (s *Service) Checkins(ctx context.Context) error {
 	if err := s.store.WakeOwedReplies(ctx, s.now()); err != nil {
 		return err
 	}
-	return s.store.SendCheckins(ctx, s.now(), s.engineEvent)
+	return s.store.SendTodoNotices(ctx, s.now(), s.engineEvent)
 }

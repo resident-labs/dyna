@@ -7,6 +7,7 @@ const (
 	MethodTaskList   Method = "task.list"
 	MethodTaskCancel Method = "task.cancel"
 	MethodTaskResume Method = "task.resume"
+	MethodTaskDone   Method = "task.done"
 )
 
 type TaskState string
@@ -101,4 +102,12 @@ type TaskResumeRequest struct {
 }
 type TaskResumeResponse struct {
 	Task Task `json:"task"`
+}
+
+// TaskDoneRequest is how a task's lead ends its own task. Summary is the result for whoever started it.
+type TaskDoneRequest struct {
+	Summary string `json:"summary"`
+}
+type TaskDoneResponse struct {
+	CompletedTurn TurnID `json:"completedTurn,omitempty"` // the calling turn, which ends with the task
 }

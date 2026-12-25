@@ -111,15 +111,15 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 	case contract.SessionRestarted:
 		switch {
 		case b.PreviousBox != "":
-			return withContinue(fmt.Sprintf("You have a fresh box. The engine kept your session and left box %s on %s. Only pushed work follows; local files, jobs and the virtual desktop did not move. Check your checkout and transcript before repeating anything that might already have run.", b.PreviousBox, b.PreviousHost), b.OpenGoal), nil
+			return withContinue(fmt.Sprintf("You have a fresh box. The engine kept your session and left box %s on %s. Only pushed work follows; local files, jobs and the virtual desktop did not move. Check your checkout and transcript before repeating anything that might already have run.", b.PreviousBox, b.PreviousHost), b.Unfinished), nil
 		case b.ImageUpdated:
-			return withContinue("Your box restarted on a new image. Files under /box and this conversation are kept; anything installed outside /box is gone.", b.OpenGoal), nil
+			return withContinue("Your box restarted on a new image. Files under /box and this conversation are kept; anything installed outside /box is gone.", b.Unfinished), nil
 		case b.Refreshed:
-			return withContinue("Your box restarted on the current version. Files under /box and this conversation are kept.", b.OpenGoal), nil
+			return withContinue("Your box restarted on the current version. Files under /box and this conversation are kept.", b.Unfinished), nil
 		case b.Stopped:
-			return withContinue("Your box restarted after it stopped. Files under /box and this conversation are kept; any process that was running in it is gone.", b.OpenGoal), nil
+			return withContinue("Your box restarted after it stopped. Files under /box and this conversation are kept; any process that was running in it is gone.", b.Unfinished), nil
 		}
-		return withContinue("Your box was recreated after it failed. This conversation is restored, but the old volume is gone: files under /box that you did not push are lost.", b.OpenGoal), nil
+		return withContinue("Your box was recreated after it failed. This conversation is restored, but the old volume is gone: files under /box that you did not push are lost.", b.Unfinished), nil
 	case contract.SessionStarted:
 		var parts []string
 		if b.Goal != "" {
@@ -147,11 +147,11 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 		if len(b.Handed) > 0 {
 			did = append(did, "handed you "+ResponsibilityNames(b.Handed))
 		}
-		if len(b.Unheld) > 0 {
-			did = append(did, "left goals with no holder, because you are root and root holds no goals: "+GoalNames(b.Unheld)+". goal list with your session shows them; goal done ends them and settles their open items")
+		if len(b.Unfinished) > 0 {
+			did = append(did, "left "+StepList(b.Unfinished))
 		}
-		for _, fold := range b.Folded {
-			did = append(did, fmt.Sprintf("folded its goal %s into your goal %s as item %d, with its open items as subtasks; settle them, or drop item %d if the work is finished", fold.Goal, fold.Into, fold.Item, fold.Item))
+		if len(did) == 0 {
+			return fmt.Sprintf("Session %s closed.", b.Session), nil
 		}
 		return fmt.Sprintf("Session %s closed and %s.", b.Session, strings.Join(did, " and ")), nil
 	case contract.EngineRestarted:
@@ -507,11 +507,11 @@ func issueBlocks(changes []contract.IssueChange) []string {
 	return blocks
 }
 
-// renderCheckin shows one line per session. Goal text is the sessions' own words, so it stays on one quoted line.
+// renderCheckin shows an old check-in, from before lists replaced goals, one line per session. Goal text is the sessions' own words, so it stays on one quoted line.
 func renderCheckin(b contract.CheckinDue) string {
 	lines := []string{"Check-in: these sessions hold open goals and nothing is moving them."}
 	for i, child := range b.Children {
-		if i == CheckinRows {
+		if i == 10 {
 			lines = append(lines, fmt.Sprintf("%d more: session list", len(b.Children)-i))
 			break
 		}

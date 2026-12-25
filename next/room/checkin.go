@@ -1,30 +1,33 @@
 package room
 
 import (
-	"cmp"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
 
 const (
-	// CheckinInterval is the least time between two check-ins to one session. Each one costs a model turn.
-	CheckinInterval = 30 * time.Minute
-	// CheckinIdle is how long a goal holder may sit still before its parent hears of it.
-	CheckinIdle = 30 * time.Minute
-	// CheckinEscalate is how long one ancestor has with a stall before the next one up hears of it.
+	// CheckinEscalate is how long a session may leave a report unread before the next one goes past it.
 	CheckinEscalate = time.Hour
-	// CheckinStuck is how long a box start may last before its goal holder counts as blocked.
-	CheckinStuck = 2 * time.Hour
-	// CheckinHung is how long a running turn may go without a tool call or a model request before its goal holder counts as
-	// blocked: a live turn makes one far sooner, since a tool call moves to the background after 30 s.
+	// CheckinHung is how long a running turn may go without a tool call or a model request before it no longer counts as
+	// running: a live turn makes one far sooner, since a tool call moves to the background after 30 s.
 	CheckinHung = 30 * time.Minute
-	// CheckinRows caps the rows one check-in shows.
-	CheckinRows = 12
+	// TodoSettle is how long a turn's end settles before Dyna looks at the list, so a job or a CI run it started shows up.
+	TodoSettle = time.Minute
+	// TodoWait is how long a step may wait before whoever the agent reports to hears of it. A report that goes out anyway
+	// takes along the steps that get there within TodoTogether.
+	TodoWait     = 30 * time.Minute
+	TodoTogether = 10 * time.Minute
+	// TodoNudges is how often Dyna nudges a session until somebody else writes to it, however often it changes its list.
+	TodoNudges = 3
+	// TodoAsk is how long a turn may run in a session without a list before Dyna asks for one.
+	TodoAsk = 20 * time.Minute
 )
 
-// CheckinSession holds what the engine knows about one open session of a room when it plans check-ins.
+// CheckinSession holds what the engine knows about one open session of a room when it plans failure notices and looks at lists.
 type CheckinSession struct {
 	ID      contract.SessionID
 	Parent  contract.SessionID
@@ -32,31 +35,23 @@ type CheckinSession struct {
 	Closing bool
 
 	Box        contract.BoxState
-	BoxChanged time.Time // when the box reached its state
-	Turn       bool      // a turn is running
-	Last       time.Time // when the running turn last used a tool or else started, the last turn ended, or the session was created
-	Failed     bool      // the last turn failed
-	Retrying   bool      // a model retry is scheduled
-	Jobs       int       // background shell jobs still running, each of which wakes the session when it ends
-	PRs        int       // open tracked PRs whose CI or review wakes the session
-	Pending    bool      // a waking input or a running operation will move it
-	Asking     bool      // it has an open question for the owner; a report says so, and it excuses nothing
-	Blocked    bool      // one of those questions left it nothing safe to do, so only the answer will move it
-	Waiting    time.Time // when its oldest undecided operation was asked; zero for none
+	BoxChanged time.Time            // when the box reached its state
+	Turn       contract.TurnID      // the running turn, or empty
+	Started    time.Time            // when the running turn started
+	Last       time.Time            // when the running turn last used a tool or else started, or the last turn ended
+	Outcome    contract.TurnOutcome // the last turn's; empty before the first one ends
+	Discord    bool                 // the running turn answers people on Discord
+	Retrying   bool                 // a model retry is scheduled
+	// Wakes says something of its own is running or on its way that ends with a message to it, as far as Dyna can see for itself.
+	Wakes bool
 
-	// A session with no goal reports nothing. Goal is its oldest active goal with
-	// an open item, or its oldest active goal if none has open items.
-	Goal     contract.GoalID
-	Text     string
-	Open     int
-	Total    int       // all checklist items, including done and dropped
-	Progress time.Time // the newest change to any goal it holds
-	Silent   bool      // its last turn ended with an open goal and no reply
+	Steps  []contract.TodoStep
+	Nudged bool            // since the list last changed
+	Told   bool            // whoever it reports to has heard since the list last changed
+	Nudges int             // nudges since somebody else wrote to it
+	Asked  contract.TurnID // the turn that was asked for a list
 
-	Told   int       // how many ancestors have heard of this stall
-	ToldAt time.Time // when the last of them did
-
-	Reported time.Time // when it last received a check-in or failure notice
+	Reported time.Time // when it last received a report or failure notice
 	Unread   bool      // that report has not reached the model
 
 	Failure     string // FailureBox, FailureTurn, or empty
@@ -91,122 +86,147 @@ func (s CheckinSession) canRead(now time.Time) bool {
 	return !s.Closing && !broken && (!s.Unread || now.Sub(s.Reported) < CheckinEscalate)
 }
 
-// CheckinPlan is one report to send, with the new told count of each child in it.
-type CheckinPlan struct {
-	To       contract.SessionID
-	Children []contract.CheckinChild
-	Told     map[contract.SessionID]int
+// working reports a turn that runs and still does something.
+func (s CheckinSession) working(now time.Time) bool {
+	return s.Turn != "" && now.Sub(s.Last) < CheckinHung
 }
 
-// stillness says how a session that is not moving sits: a state, why, and since when. moving is true while something will
-// still move it. Past CheckinStuck a box start, and past CheckinHung a quiet turn, no longer counts as moving.
-func (s CheckinSession) stillness(now time.Time) (state contract.CheckinState, reason string, since time.Time, moving bool) {
-	stuck := func(from time.Time) bool { return now.Sub(from) >= CheckinStuck }
-	switch s.Box {
-	case contract.BoxFailed, contract.BoxLost:
-		return contract.CheckinBlocked, "its box failed", s.BoxChanged, false
-	case contract.BoxPending, contract.BoxCreating, contract.BoxStarting:
-		return contract.CheckinBlocked, "its box has not started", s.BoxChanged, !stuck(s.BoxChanged)
-	}
-	switch {
-	case s.Turn:
-		return contract.CheckinBlocked, "its turn has made no tool call or model request in that time and may be hung; stop the session, and close it if a stop does not clear it", s.Last, now.Sub(s.Last) < CheckinHung
-	case s.Pending, s.Retrying, s.Blocked, s.Jobs > 0:
-		return "", "", time.Time{}, true
-	case s.Failed:
-		return contract.CheckinBlocked, "its last turn failed", s.Last, false
-	case s.PRs > 0, !s.Waiting.IsZero():
-		return "", "", time.Time{}, true
-	case s.Box == contract.BoxStopped:
-		return contract.CheckinStopped, "", s.Last, false
-	}
-	return contract.CheckinIdle, "", s.Last, false
+// TodoPlan is what to say about the lists of one room now.
+type TodoPlan struct {
+	Ask     []contract.SessionID // a long turn without a list
+	Nudge   []contract.SessionID
+	Reports []TodoReport
 }
 
-// PlanCheckins picks who hears of which stalled session now. A stall is a goal holder that nothing moves, with nothing
-// moving below it either: a lead that waits on working children is not stalled. Each stall goes to the parent once, then up
-// one ancestor per CheckinEscalate until root has it. Time alone drives that, so a parent that never ends its turn cannot
-// hold a stall back. The caller resets Told when the goal moves on.
-func PlanCheckins(sessions []CheckinSession, now time.Time) []CheckinPlan {
+// TodoReport names every stuck session that To hears of, in one message.
+type TodoReport struct {
+	To    contract.SessionID
+	Stuck []CheckinSession
+}
+
+// Unfinished lists the steps that are open or being worked on.
+func Unfinished(steps []contract.TodoStep) (open []contract.TodoStep) {
+	for _, step := range steps {
+		if step.State == contract.TodoOpen || step.State == contract.TodoDoing {
+			open = append(open, step)
+		}
+	}
+	return open
+}
+
+// waitingSince is when the first step that waits for something other than the user began to. waiting also counts those for the user.
+func waitingSince(steps []contract.TodoStep) (since time.Time, waiting bool) {
+	for _, step := range steps {
+		if step.State != contract.TodoWaiting {
+			continue
+		}
+		waiting = true
+		if !step.ForUser() && (since.IsZero() || step.Since.Before(since)) {
+			since = step.Since
+		}
+	}
+	return since, waiting
+}
+
+// PlanTodos looks at the lists of sessions whose turn has ended. Nothing happens while something will wake the session: it,
+// or a session below it, is in a turn or has something running. A waiting step is told once it has waited for TodoWait. Open
+// steps that nothing moves get one nudge, and if the list is the same when that turn ends, the session's boss hears of it.
+// Each of these happens once until the list changes, and there are at most TodoNudges nudges until somebody else writes to the
+// session, so a nudge can never keep a session going by itself.
+func PlanTodos(sessions []CheckinSession, now time.Time) TodoPlan {
 	byID := make(map[contract.SessionID]*CheckinSession, len(sessions))
+	nodes := make([]Node, len(sessions))
 	for i := range sessions {
-		byID[sessions[i].ID] = &sessions[i]
+		s := &sessions[i]
+		byID[s.ID] = s
+		nodes[i] = Node{ID: s.ID, Parent: s.Parent, Down: !s.canRead(now)}
 	}
-	busyBelow := make(map[contract.SessionID]bool)
+	tree := NewTree(nodes)
+	busy := make(map[contract.SessionID]bool)
 	for _, s := range sessions {
-		if _, _, _, moving := s.stillness(now); moving {
-			for p := byID[s.Parent]; p != nil && !busyBelow[p.ID]; p = byID[p.Parent] {
-				busyBelow[p.ID] = true
+		if s.working(now) || s.Wakes {
+			for p := &s; p != nil && !busy[p.ID]; p = byID[p.Parent] {
+				busy[p.ID] = true
 			}
 		}
 	}
-	plans := make(map[contract.SessionID]*CheckinPlan)
+	var plan TodoPlan
+	var soon []CheckinSession
+	reports := map[contract.SessionID]int{}
+	report := func(s CheckinSession, start bool) {
+		to := reader(tree, byID, s, now)
+		if to == "" {
+			return
+		}
+		i, ok := reports[to]
+		if !ok {
+			if !start {
+				return
+			}
+			i = len(plan.Reports)
+			reports[to] = i
+			plan.Reports = append(plan.Reports, TodoReport{To: to})
+		}
+		plan.Reports[i].Stuck = append(plan.Reports[i].Stuck, s)
+	}
 	for _, s := range sessions {
-		if s.Goal == "" || s.Closing || busyBelow[s.ID] || s.Failure != "" && s.Failure != s.FailureTold {
-			continue // A failure goes out as its own notice, first.
-		}
-		if s.Total > 0 && s.Open == 0 {
-			continue // A settled checklist waits for new work.
-		}
-		state, reason, since, moving := s.stillness(now)
-		if moving {
+		if s.Closing {
 			continue
 		}
-		if s.Total == 0 && !s.Silent && state != contract.CheckinBlocked {
-			continue // A standing session with no checklist waits cleanly between tasks.
+		if s.working(now) && len(s.Steps) == 0 && s.Asked != s.Turn && !s.Discord && now.Sub(s.Started) >= TodoAsk {
+			plan.Ask = append(plan.Ask, s.ID)
 		}
-		if s.Progress.After(since) {
-			since = s.Progress
-		}
-		// A silent turn counts until someone records progress after it.
-		if silent := s.Silent && !s.Progress.After(s.Last); !silent && now.Sub(since) < CheckinIdle {
+		if busy[s.ID] || s.Turn != "" || s.Retrying || s.Failure != "" || s.Outcome != contract.TurnCompleted || now.Sub(s.Last) < TodoSettle {
 			continue
 		}
-		if s.Told > 0 && now.Sub(s.ToldAt) < CheckinEscalate {
-			continue
-		}
-		var above []*CheckinSession
-		for p := byID[s.Parent]; p != nil; p = byID[p.Parent] {
-			above = append(above, p)
-		}
-		for i := s.Told; i < len(above); i++ {
-			to := above[i]
-			if !to.canRead(now) {
-				continue // The stall goes past it.
+		since, waiting := waitingSince(s.Steps)
+		switch {
+		case waiting:
+			if since.IsZero() || s.Told {
+				continue
 			}
-			plan := plans[to.ID]
-			if plan == nil {
-				if to.Unread || now.Sub(to.Reported) < CheckinInterval {
-					break
-				}
-				plan = &CheckinPlan{To: to.ID, Told: make(map[contract.SessionID]int)}
-				plans[to.ID] = plan
+			if now.Sub(since) >= TodoWait {
+				report(s, true)
+			} else if now.Sub(since) >= TodoWait-TodoTogether {
+				soon = append(soon, s)
 			}
-			child := contract.CheckinChild{Session: s.ID, Name: s.Name, State: state, Reason: reason, Idle: contract.DurationMS(now.Sub(since).Milliseconds()), Silent: s.Silent, Asking: s.Asking, Goal: s.Goal, Text: s.Text, Open: s.Open}
-			if i > 0 {
-				child.Parent = byID[s.Parent].Name
-			}
-			plan.Children = append(plan.Children, child)
-			plan.Told[s.ID] = i + 1
-			break
+		case len(Unfinished(s.Steps)) == 0:
+		case !s.Nudged && s.Nudges < TodoNudges:
+			plan.Nudge = append(plan.Nudge, s.ID)
+		case !s.Told:
+			report(s, true)
 		}
 	}
-	result := make([]CheckinPlan, 0, len(plans))
-	for _, plan := range plans {
-		slices.SortFunc(plan.Children, func(a, b contract.CheckinChild) int {
-			return cmp.Or(cmp.Compare(b.Idle, a.Idle), cmp.Compare(a.Session, b.Session))
-		})
-		result = append(result, *plan)
+	for _, s := range soon {
+		report(s, false)
 	}
-	slices.SortFunc(result, func(a, b CheckinPlan) int { return cmp.Compare(a.To, b.To) })
-	return result
+	return plan
+}
+
+// reader is whoever hears of a stuck session: its parent, or the next one up that can read, and for a member another one.
+// Nobody hears of a lone root.
+func reader(tree Tree, byID map[contract.SessionID]*CheckinSession, s CheckinSession, now time.Time) contract.SessionID {
+	at := s
+	for at.Parent != "" {
+		up := byID[at.Parent]
+		if up == nil {
+			return ""
+		}
+		if up.canRead(now) {
+			return up.ID
+		}
+		at = *up
+	}
+	if other := byID[tree.OtherMember(at.ID)]; other != nil && other.ID != s.ID && other.canRead(now) {
+		return other.ID
+	}
+	return ""
 }
 
 // FailurePlan is one failure notice to send, with the told count of each session in it.
 type FailurePlan struct {
 	To       contract.SessionID
 	Failures []contract.SessionFailure
-	Told     map[contract.SessionID]int
 }
 
 // PlanFailures sends box failures to room root, which can coordinate recovery across the whole tree.
@@ -250,7 +270,7 @@ func PlanFailures(sessions []CheckinSession, now time.Time) (plans []FailurePlan
 		if !ok {
 			i = len(plans)
 			index[to.ID] = i
-			plans = append(plans, FailurePlan{To: to.ID, Told: make(map[contract.SessionID]int)})
+			plans = append(plans, FailurePlan{To: to.ID})
 		}
 		failure := contract.SessionFailure{Session: s.ID, Name: s.Name}
 		if s.Failure == FailureBox {
@@ -260,7 +280,67 @@ func PlanFailures(sessions []CheckinSession, now time.Time) (plans []FailurePlan
 			failure.Parent = byID[s.Parent].Name
 		}
 		plans[i].Failures = append(plans[i].Failures, failure)
-		plans[i].Told[s.ID] = max(s.Told, at+1)
 	}
 	return plans, settled
+}
+
+// TodoAskText asks for a list in a turn that has gone on for a while without one.
+const TodoAskText = "This is taking a while. Write a short list of the steps that are left with `todo`."
+
+// NudgeText tells a session what it left open.
+func NudgeText(steps []contract.TodoStep) string {
+	return fmt.Sprintf("You still have %s, and you're not waiting for anything. Keep going, or change the list.", StepList(Unfinished(steps)))
+}
+
+// ReportText tells a session what is stuck, with a line for each session.
+func (r TodoReport) ReportText(now time.Time, names map[contract.SessionID]string) string {
+	lines := make([]string, 0, len(r.Stuck))
+	for _, s := range r.Stuck {
+		name := s.Name
+		if s.Parent != "" && s.Parent != r.To {
+			name += " (under " + names[s.Parent] + ")"
+		}
+		if _, waiting := waitingSince(s.Steps); !waiting {
+			lines = append(lines, fmt.Sprintf("%s stopped with %s, and nothing is running.", name, StepList(Unfinished(s.Steps))))
+			continue
+		}
+		for _, step := range s.Steps {
+			if step.State == contract.TodoWaiting && !step.ForUser() {
+				lines = append(lines, fmt.Sprintf("%s has been waiting for %s on “%s”: %s", name, minutes(now.Sub(step.Since)), step.Text, sentence(step.For)))
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// StepList names steps that are left, such as: 2 open steps, “…” and “…”.
+func StepList(steps []contract.TodoStep) string {
+	quoted := make([]string, len(steps))
+	for i, step := range steps {
+		quoted[i] = "“" + step.Text + "”"
+	}
+	if len(quoted) == 1 {
+		return "1 open step, " + quoted[0]
+	}
+	last := len(quoted) - 1
+	return fmt.Sprintf("%d open steps, %s and %s", len(quoted), strings.Join(quoted[:last], ", "), quoted[last])
+}
+
+func sentence(text string) string {
+	if strings.HasSuffix(text, ".") || strings.HasSuffix(text, "!") || strings.HasSuffix(text, "?") {
+		return text
+	}
+	return text + "."
+}
+
+// minutes says a length of time in words, in minutes and from two hours in hours.
+func minutes(d time.Duration) string {
+	switch n := int(d / time.Minute); {
+	case n == 1:
+		return "1 minute"
+	case n < 120:
+		return fmt.Sprintf("%d minutes", n)
+	default:
+		return fmt.Sprintf("%d hours", n/60)
+	}
 }

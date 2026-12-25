@@ -6,7 +6,7 @@ import (
 )
 
 func taskCommand(get func() *socketClient) *cobra.Command {
-	task := &cobra.Command{Use: "task", Short: "Manage one-shot and standing room tasks as root or owner"}
+	task := &cobra.Command{Use: "task", Short: "Start and manage one-shot and standing tasks"}
 	var room string
 	task.PersistentFlags().StringVar(&room, "room", "", "Room ID; a session may omit it for its own")
 
@@ -46,6 +46,9 @@ func taskCommand(get func() *socketClient) *cobra.Command {
 	}}
 	resume.Flags().Int64Var(&cycle, "cycle", 0, "Suspended cycle number from task list")
 	_ = resume.MarkFlagRequired("cycle")
-	task.AddCommand(start, list, cancel, resume)
+	done := &cobra.Command{Use: "done SUMMARY", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		return printCall[contract.TaskDoneResponse](cmd, get(), contract.MethodTaskDone, contract.TaskDoneRequest{Summary: args[0]})
+	}}
+	task.AddCommand(start, list, cancel, resume, done)
 	return task
 }

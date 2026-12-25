@@ -69,7 +69,6 @@ func addCLI(root *cobra.Command, getClient func() client) {
 
 	root.AddCommand(sessionCommand(getClient))
 	root.AddCommand(postCommand(getClient), visualCommand())
-	root.AddCommand(goalCommand(getClient))
 	root.AddCommand(contextCommand(getClient))
 
 	root.AddCommand(opCommand(getClient))

@@ -316,6 +316,7 @@ type SessionSummary struct {
 	Host         HostName        `json:"host,omitempty"` // the machine holding the live box; empty before placement and once the box is deleted
 	Computer     ComputerState   `json:"computer"`
 	Goal         string          `json:"goal"`
+	Steps        []TodoStep      `json:"steps"`                  // its list, empty when it keeps none
 	Turn         TurnID          `json:"turn,omitempty"`         // the running turn; a failed or lost box runs none, whatever it left open
 	Activity     string          `json:"activity,omitempty"`     // the running turn's latest TurnActivity label
 	ActivityKind ActivityKind    `json:"activityKind,omitempty"` // the kind of that activity, set with it
@@ -646,11 +647,7 @@ type SessionCloseRequest struct {
 type SessionCloseResponse struct {
 	To     SessionID        `json:"to"`     // the parent that takes the work
 	Handed []Responsibility `json:"handed"` // owed work that moves to To
-	Unheld []GoalID         `json:"unheld"` // goals that have no holder after the close, because To is root, which holds none
-	// Folded is goals whose work becomes an item of To's goal, with their open items as subtasks, as To's goal stands now;
-	// a goal that moves whole is in Handed.
-	Folded []GoalID         `json:"folded"`
-	Ended  []Responsibility `json:"ended"` // what stops or is withdrawn with the close, and goals with no open item, which end done
+	Ended  []Responsibility `json:"ended"`  // what stops or is withdrawn with the close
 }
 
 type SessionSetProfileRequest struct {

@@ -327,7 +327,7 @@ func (s *Service) TurnOutput(ctx context.Context, caller contract.Principal, req
 	if served == "" {
 		served = s.profiles.Harness(session.Profile)
 	}
-	// A cooperative stop can beat the goal.done response. Older PiG workers
+	// A cooperative stop can beat the task.done response. Older PiG workers
 	// can also ask for another model response and report the engine's exact
 	// refusal as a failure. Neither is success without this turn's receipt.
 	const legacyTaskEnded = `OpenAI API error (409): {"code":"task_ended","message":"the task ended; no new work can start in this session"}`

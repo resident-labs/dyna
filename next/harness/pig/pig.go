@@ -66,7 +66,7 @@ type Config struct {
 	// ResultTool names a workflow step's return tool, which Extensions registers. On success its JSON details end the turn and become the result.
 	// Workers with a result tool also retain the individual closing messages for a text fallback.
 	ResultTool string
-	// TaskCompleted checks whether this turn's task lead ended its own goal.
+	// TaskCompleted checks whether this turn's task lead ended its own task.
 	TaskCompleted func(contract.TurnID) bool
 	// ShellPrefix runs ahead of every command of PiG's built-in bash tool, in the same shell, as an agent's environment.
 	ShellPrefix string

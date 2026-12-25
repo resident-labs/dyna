@@ -20,7 +20,7 @@ const remoteAnswerLimit = 80 << 20
 // the engine adds them.
 type Remote struct {
 	link *http.Client
-	// OnTaskCompleted hears an engine-verified goal.done that a tool call's answer carries.
+	// OnTaskCompleted hears an engine-verified task.done that a tool call's answer carries.
 	OnTaskCompleted func(contract.TurnID)
 }
 

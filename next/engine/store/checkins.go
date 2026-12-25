@@ -5,18 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/room"
 )
-
-// markSilent notes a turn that ended with an open goal and no reply, so its parent hears of it without the idle wait.
-func markSilent(ctx context.Context, tx *sql.Tx, session contract.SessionID, turn contract.TurnID) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO checkins(session,silent_turn) SELECT ?1,?2 WHERE EXISTS (SELECT 1 FROM goals WHERE session=?1 AND state='active')
-		ON CONFLICT(session) DO UPDATE SET silent_turn=excluded.silent_turn`, session, turn)
-	return err
-}
 
 // markFailureTold records that a failed turn's own reply already told the parent, unless the parent cannot read it.
 func markFailureTold(ctx context.Context, tx *sql.Tx, session contract.SessionID) error {
@@ -54,34 +48,50 @@ func failureRooms(ctx context.Context, q sqlQuery, now time.Time) ([]contract.Ro
 		ORDER BY s.room`, now.Add(-room.FailureSettle).UnixMilli(), now.Add(-room.FailureLostWait).UnixMilli())
 }
 
-// checkinRooms lists the rooms a pass looks at: open, not paused, with a held goal.
-func checkinRooms(ctx context.Context, q sqlQuery) ([]contract.RoomID, error) {
-	return listIDs[contract.RoomID](ctx, q, `SELECT DISTINCT r.id FROM goals g JOIN rooms r ON r.id=g.room
-		WHERE g.state='active' AND g.session IS NOT NULL AND r.paused_at IS NULL AND r.state='open' ORDER BY r.id`)
+// todoRooms lists the rooms a pass looks at: open, not paused, with a list that isn't empty or a turn that has gone on for a while.
+func todoRooms(ctx context.Context, q sqlQuery, now time.Time) ([]contract.RoomID, error) {
+	return listIDs[contract.RoomID](ctx, q, `SELECT id FROM rooms WHERE paused_at IS NULL AND state='open' AND id IN (
+		SELECT s.room FROM todos l JOIN sessions s ON s.id=l.session WHERE l.steps!='[]' AND s.closed_at IS NULL
+		UNION SELECT s.room FROM turns t JOIN sessions s ON s.id=t.session WHERE t.ended_at IS NULL AND t.started_at<=?) ORDER BY id`, now.Add(-room.TodoAsk).UnixMilli())
 }
 
-const checkinFacts = `SELECT s.id,COALESCE(s.parent,''),s.name,s.state='closing',s.created_at,` + modelRetrying + `,b.state,b.updated_at,
-	COALESCE(t.id,''),MAX(COALESCE(t.started_at,0),COALESCE(t.active_at,0)),COALESCE(t.ended_at,0),COALESCE(t.outcome,''),
-	EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken'))
-		OR EXISTS (SELECT 1 FROM operations o WHERE o.by_kind='session' AND o.by_id=s.id AND o.state IN ('approved','running')),
-	COALESCE((SELECT MIN(o.created_at) FROM operations o WHERE o.by_kind='session' AND o.by_id=s.id AND o.state='pending'),0),
-	COALESCE(c.silent_turn,''),COALESCE(c.progress,0),COALESCE(c.told,0),COALESCE(c.told_at,0),COALESCE(c.reported_at,0),
+// wakesQuery finds the sessions of a room that something Dyna sees for itself will wake: a waking input or an operation, a
+// timed subscription due within the hour, CI on a PR of theirs (?2 allows for a push that CI has not picked up yet), or a
+// message they sent that its reader has not answered. A reader whose box failed, or whose turn has been silent since ?3, counts
+// for nothing. What else a session holds is in responsibilityQuery.
+var wakesQuery = `WITH ours(id) AS (SELECT id FROM sessions WHERE room=?1 AND closed_at IS NULL)
+	SELECT d.to_id FROM deliveries d WHERE d.to_kind='session' AND d.to_id IN ours AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken')
+	UNION SELECT o.by_id FROM operations o WHERE o.by_kind='session' AND o.by_id IN ours AND o.state IN ('pending','approved','running')
+	UNION SELECT wake_id FROM subscriptions WHERE wake_kind='session' AND wake_id IN ours AND enabled=1 AND every_ms>0 AND due_at BETWEEN 1 AND ?4
+	UNION SELECT p.session FROM pr_owners p WHERE p.session IN ours AND p.state='open' AND (p.ci='pending' OR p.ci IN ('','none')
+		AND EXISTS (SELECT 1 FROM turns t WHERE t.session=p.session AND t.ended_at>?2))
+	UNION SELECT e.from_id FROM deliveries d JOIN events e ON e.seq=d.seq JOIN sessions r ON r.id=d.to_id AND r.closed_at IS NULL JOIN boxes b ON b.session=r.id
+		WHERE d.to_kind='session' AND d.wake=1 AND d.state IN ('pending','taken') AND e.type='post.created' AND e.from_kind='session' AND e.from_id IN ours
+		AND e.from_id!=d.to_id AND b.state NOT IN ('failed','lost')
+	UNION SELECT d.reply_target_id FROM turns t JOIN deliveries d ON d.to_kind='session' AND d.to_id=t.session AND d.turn=t.id
+		WHERE t.ended_at IS NULL AND MAX(t.started_at,t.active_at)>?3 AND d.reply_kind='final' AND d.reply_target_id IN ours AND d.reply_target_id!=t.session
+	UNION SELECT json_extract(r.value,'$.target.session') FROM replies_owed o JOIN sessions c ON c.id=o.session AND c.closed_at IS NULL,json_each(o.replies) r
+		WHERE json_extract(r.value,'$.target.session') IN ours AND (c.shell_jobs>0 OR EXISTS (SELECT 1 FROM turns t WHERE t.session=c.id AND t.ended_at IS NULL AND MAX(t.started_at,t.active_at)>?3))`
+
+var checkinFacts = `SELECT s.id,COALESCE(s.parent,''),s.name,s.state='closing',s.created_at,` + modelRetrying + `,b.state,b.updated_at,
+	COALESCE(t.id,''),COALESCE(t.started_at,0),MAX(COALESCE(t.started_at,0),COALESCE(t.active_at,0)),COALESCE(t.ended_at,0),COALESCE(t.outcome,''),
+	t.id IS NOT NULL AND t.ended_at IS NULL AND EXISTS (SELECT 1 FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_kind='session' AND d.to_id=s.id AND d.turn=t.id AND e.type='discord.message'),
+	COALESCE(l.steps,'[]'),COALESCE(l.nudged,0),COALESCE(l.told,0),COALESCE(l.asked,''),
+	CASE WHEN EXISTS (SELECT 1 FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_kind='session' AND d.to_id=s.id AND d.seq>l.nudge_seq AND e.from_kind!='engine' AND e.from_id!=s.id) THEN 0 ELSE COALESCE(l.nudges,0) END,
+	EXISTS (SELECT 1 FROM task_sessions m JOIN task_cycles c ON c.lead=m.lead WHERE m.session=s.id AND c.state!='running'),
+	COALESCE(c.reported_at,0),
 	EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.seq=c.report_seq AND d.state IN ('pending','taken')),
 	` + failureKey + `,COALESCE(c.failure,''),b.id,COALESCE(b.host,''),NOT ` + boxCanReport + `
 	FROM sessions s JOIN boxes b ON b.session=s.id
 	LEFT JOIN turns t ON t.id=(SELECT id FROM turns WHERE session=s.id ORDER BY started_at DESC, rowid DESC LIMIT 1)
-	LEFT JOIN checkins c ON c.session=s.id
+	LEFT JOIN checkins c ON c.session=s.id LEFT JOIN todos l ON l.session=s.id
 	WHERE s.room=? AND s.closed_at IS NULL ORDER BY s.created_at,s.id`
 
-const checkinGoals = `SELECT g.session,g.number,g.text,g.updated_at,(SELECT COUNT(*) FROM goal_items i WHERE i.room=g.room AND i.goal=g.number AND i.state='open'),
-	(SELECT COUNT(*) FROM goal_items i WHERE i.room=g.room AND i.goal=g.number)
-	FROM goals g WHERE g.room=? AND g.state='active' AND g.session IS NOT NULL ORDER BY g.number`
-
-// readCheckinRoom loads the planner's facts about one room. A goal that moved since the stall was told starts the stall over.
-func (s *Store) readCheckinRoom(ctx context.Context, tx *sql.Tx, id contract.RoomID) ([]room.CheckinSession, map[contract.SessionID]int64, error) {
-	rows, err := tx.QueryContext(ctx, checkinFacts, id)
+// readCheckinRoom loads what the planners know about one room.
+func (s *Store) readCheckinRoom(ctx context.Context, q sqlQuery, id contract.RoomID, now time.Time) ([]room.CheckinSession, error) {
+	rows, err := q.QueryContext(ctx, checkinFacts, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
 	millis := func(value int64) time.Time {
@@ -91,115 +101,79 @@ func (s *Store) readCheckinRoom(ctx context.Context, tx *sql.Tx, id contract.Roo
 		return time.UnixMilli(value)
 	}
 	var sessions []room.CheckinSession
-	stalls := make(map[contract.SessionID]int64)
+	var ids []contract.SessionID
 	for rows.Next() {
 		var s room.CheckinSession
-		var created, boxChanged, started, ended, waiting, progress, told, reported int64
-		var turn, silent, outcome string
+		var created, boxChanged, started, active, ended, reported int64
+		var steps string
+		var over bool // its task has ended, so nothing is left to do
 		if err := rows.Scan(&s.ID, &s.Parent, &s.Name, &s.Closing, &created, &s.Retrying, &s.Box, &boxChanged,
-			&turn, &started, &ended, &outcome, &s.Pending, &waiting, &silent, &progress, &s.Told, &told, &reported, &s.Unread, &s.Failure, &s.FailureTold, &s.BoxID, &s.Host, &s.BoxQuiet); err != nil {
-			return nil, nil, err
+			&s.Turn, &started, &active, &ended, &s.Outcome, &s.Discord, &steps, &s.Nudged, &s.Told, &s.Asked, &s.Nudges, &over,
+			&reported, &s.Unread, &s.Failure, &s.FailureTold, &s.BoxID, &s.Host, &s.BoxQuiet); err != nil {
+			return nil, err
 		}
-		s.BoxChanged, s.Waiting, s.ToldAt, s.Reported = millis(boxChanged), millis(waiting), millis(told), millis(reported)
-		s.Turn = turn != "" && ended == 0
-		s.Failed = outcome == string(contract.TurnFailed)
-		s.Silent = turn != "" && turn == silent
+		if !over {
+			if err := json.Unmarshal([]byte(steps), &s.Steps); err != nil {
+				return nil, err
+			}
+		}
+		s.BoxChanged, s.Started, s.Reported = millis(boxChanged), millis(started), millis(reported)
 		switch {
-		case s.Turn:
-			s.Last = millis(started)
-		case turn != "":
-			s.Last = millis(ended)
-		default:
+		case s.Turn == "":
 			s.Last = millis(created)
+		case ended == 0:
+			s.Last = millis(active)
+		default:
+			s.Turn, s.Last = "", millis(ended)
 		}
-		stalls[s.ID] = progress
-		sessions = append(sessions, s)
+		sessions, ids = append(sessions, s), append(ids, s.ID)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	rows.Close()
-	bySession := make(map[contract.SessionID]*room.CheckinSession, len(sessions))
-	ids := make([]contract.SessionID, len(sessions))
-	for i := range sessions {
-		bySession[sessions[i].ID] = &sessions[i]
-		ids[i] = sessions[i].ID
-	}
-	held, err := s.responsibilities(ctx, tx, ids, nil) // No terminal moves a goal, so a check-in does not ask.
+	woken, err := listIDs[contract.SessionID](ctx, q, wakesQuery, id, now.Add(-10*time.Minute).UnixMilli(), now.Add(-room.CheckinHung).UnixMilli(), now.Add(time.Hour).UnixMilli())
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	for id, items := range held {
-		session := bySession[id]
-		session.Jobs = items.Count(contract.ResponsibilityShellJob) + items.Count(contract.ResponsibilityHostJob)
-		session.PRs, session.Blocked = items.Count(contract.ResponsibilityPR), items.Blocked()
-		session.Asking = items.Count(contract.ResponsibilityQuestion) > 0
-	}
-	goals, err := tx.QueryContext(ctx, checkinGoals, id)
+	held, err := s.responsibilities(ctx, q, ids, nil) // a terminal is the owner's, and wakes nobody
 	if err != nil {
-		return nil, nil, err
-	}
-	defer goals.Close()
-	for goals.Next() {
-		var holder contract.SessionID
-		var number, updated int64
-		var text string
-		var open, total int
-		if err := goals.Scan(&holder, &number, &text, &updated, &open, &total); err != nil {
-			return nil, nil, err
-		}
-		s := bySession[holder]
-		if s == nil {
-			continue
-		}
-		// Report the oldest goal with open checklist items, so a standing or
-		// settled goal cannot hide another held goal's open work. Keep the first if none has open items.
-		if s.Goal == "" || s.Open == 0 && open > 0 {
-			s.Goal, s.Text, s.Open, s.Total = goalID(number), text, open, total
-		}
-		if at := time.UnixMilli(updated); at.After(s.Progress) {
-			s.Progress = at
-		}
-	}
-	if err := goals.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for i := range sessions {
 		s := &sessions[i]
-		var current int64
-		if !s.Progress.IsZero() {
-			current = s.Progress.UnixMilli()
-		}
-		if current != stalls[s.ID] {
-			s.Told, s.ToldAt = 0, time.Time{}
-		}
-		stalls[s.ID] = current
+		s.Wakes = s.Box != contract.BoxFailed && s.Box != contract.BoxLost && (slices.Contains(woken, s.ID) || slices.ContainsFunc(held[s.ID], func(item contract.Responsibility) bool {
+			switch item.Kind {
+			case contract.ResponsibilityShellJob, contract.ResponsibilityHostJob, contract.ResponsibilityWorkflow, contract.ResponsibilityQuestion:
+				return true
+			}
+			return false
+		}))
 	}
-	return sessions, stalls, nil
+	return sessions, nil
 }
 
-// report writes one engine notice and its waking delivery, and records it against the reader, so a report nobody reads shows.
+// report sends one engine notice and records it against the reader, so a report nobody reads shows.
 func (s *Store) report(ctx context.Context, tx *sql.Tx, id contract.RoomID, to contract.SessionID, at time.Time, body contract.EventBody, newEvent func(contract.RoomID, contract.EventBody) (contract.Event, error)) error {
-	event, err := newEvent(id, body)
+	seq, err := s.wakeNotice(ctx, tx, id, to, body, newEvent)
 	if err != nil {
-		return err
-	}
-	seq, err := s.AppendEvent(tx, event)
-	if err != nil {
-		return err
-	}
-	reader := contract.Principal{Kind: contract.PrincipalSession, Session: to}
-	if err := s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: reader, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true}); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, "INSERT INTO checkins(session,reported_at,report_seq) VALUES(?1,?2,?3) ON CONFLICT(session) DO UPDATE SET reported_at=?2,report_seq=?3", to, at.UnixMilli(), seq)
 	return err
 }
 
-// markTold records how far up a stall has gone, against the goal state it was told from.
-func markTold(ctx context.Context, tx *sql.Tx, child contract.SessionID, progress int64, told int, at time.Time) error {
-	_, err := tx.ExecContext(ctx, "INSERT INTO checkins(session,progress,told,told_at) VALUES(?1,?2,?3,?4) ON CONFLICT(session) DO UPDATE SET progress=?2,told=?3,told_at=?4", child, progress, told, at.UnixMilli())
-	return err
+// wakeNotice writes one engine notice and its waking delivery.
+func (s *Store) wakeNotice(ctx context.Context, tx *sql.Tx, id contract.RoomID, to contract.SessionID, body contract.EventBody, newEvent func(contract.RoomID, contract.EventBody) (contract.Event, error)) (int64, error) {
+	event, err := newEvent(id, body)
+	if err != nil {
+		return 0, err
+	}
+	seq, err := s.AppendEvent(tx, event)
+	if err != nil {
+		return 0, err
+	}
+	return seq, s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: to}, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true})
 }
 
 // turnFailure reads why a session's last turn failed. A model failure keeps its raw error only on turn.ended, so it is not repeated in session.failed.
@@ -235,7 +209,7 @@ func (s *Store) SendFailureNotices(ctx context.Context, now time.Time, newEvent 
 			return err
 		}
 		for _, id := range rooms {
-			sessions, progress, err := s.readCheckinRoom(ctx, tx, id)
+			sessions, err := s.readCheckinRoom(ctx, tx, id, now)
 			if err != nil {
 				return err
 			}
@@ -262,11 +236,6 @@ func (s *Store) SendFailureNotices(ctx context.Context, now time.Time, newEvent 
 				if err := s.report(ctx, tx, id, plan.To, now, contract.SessionFailed{To: plan.To, Failures: plan.Failures}, newEvent); err != nil {
 					return err
 				}
-				for child, told := range plan.Told {
-					if err := markTold(ctx, tx, child, progress[child], told, now); err != nil {
-						return err
-					}
-				}
 			}
 			for session, failure := range settled {
 				if _, err := tx.ExecContext(ctx, "INSERT INTO checkins(session,failure) VALUES(?1,?2) ON CONFLICT(session) DO UPDATE SET failure=?2", session, failure); err != nil {
@@ -278,34 +247,74 @@ func (s *Store) SendFailureNotices(ctx context.Context, now time.Time, newEvent 
 	})
 }
 
-// SendCheckins runs one check-in pass. The read, the plan and the writes share one transaction, so a crash leaves
-// either the whole report or none of it, and a restart picks up the same clocks.
-func (s *Store) SendCheckins(ctx context.Context, now time.Time, newEvent func(contract.RoomID, contract.EventBody) (contract.Event, error)) error {
-	rooms, err := checkinRooms(ctx, s.Read())
-	if err != nil || len(rooms) == 0 {
+// SendTodoNotices looks at the lists of every room once and sends what room.PlanTodos says. The plan is made again inside the
+// write, together with the record of what was sent, so a restart repeats nothing and misses nothing.
+func (s *Store) SendTodoNotices(ctx context.Context, now time.Time, newEvent func(contract.RoomID, contract.EventBody) (contract.Event, error)) error {
+	rooms, err := todoRooms(ctx, s.Read(), now)
+	if err != nil {
 		return err
 	}
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		rooms, err := checkinRooms(ctx, tx)
+	for _, id := range rooms {
+		sessions, err := s.readCheckinRoom(ctx, s.Read(), id, now)
 		if err != nil {
 			return err
 		}
-		for _, id := range rooms {
-			sessions, progress, err := s.readCheckinRoom(ctx, tx, id)
-			if err != nil {
+		if plan := room.PlanTodos(sessions, now); len(plan.Ask)+len(plan.Nudge)+len(plan.Reports) == 0 {
+			continue
+		}
+		if err := s.Write(ctx, func(tx *sql.Tx) error { return s.sendTodoNotices(ctx, tx, id, now, newEvent) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) sendTodoNotices(ctx context.Context, tx *sql.Tx, id contract.RoomID, now time.Time, newEvent func(contract.RoomID, contract.EventBody) (contract.Event, error)) error {
+	sessions, err := s.readCheckinRoom(ctx, tx, id, now)
+	if err != nil {
+		return err
+	}
+	byID := make(map[contract.SessionID]room.CheckinSession, len(sessions))
+	names := make(map[contract.SessionID]string, len(sessions))
+	for _, session := range sessions {
+		byID[session.ID], names[session.ID] = session, session.Name
+	}
+	plan := room.PlanTodos(sessions, now)
+	for _, to := range plan.Ask {
+		// The turn it is for is running, so the notice needs no wake and never starts another.
+		event, err := newEvent(id, contract.SessionNotice{Session: to, Text: room.TodoAskText})
+		if err != nil {
+			return err
+		}
+		seq, err := s.AppendEvent(tx, event)
+		if err != nil {
+			return err
+		}
+		if err := s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: to}, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}}); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO todos(session,asked) VALUES(?1,?2) ON CONFLICT(session) DO UPDATE SET asked=?2", to, byID[to].Turn); err != nil {
+			return err
+		}
+	}
+	for _, to := range plan.Nudge {
+		seq, err := s.wakeNotice(ctx, tx, id, to, contract.SessionNotice{Session: to, Text: room.NudgeText(byID[to].Steps)}, newEvent)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE todos SET nudged=1,nudges=?,nudge_seq=? WHERE session=?", byID[to].Nudges+1, seq, to); err != nil {
+			return err
+		}
+	}
+	for _, report := range plan.Reports {
+		if err := s.report(ctx, tx, id, report.To, now, contract.SessionNotice{Session: report.To, Text: report.ReportText(now, names)}, newEvent); err != nil {
+			return err
+		}
+		for _, stuck := range report.Stuck {
+			if _, err := tx.ExecContext(ctx, "UPDATE todos SET told=1 WHERE session=?", stuck.ID); err != nil {
 				return err
 			}
-			for _, plan := range room.PlanCheckins(sessions, now) {
-				if err := s.report(ctx, tx, id, plan.To, now, contract.CheckinDue{Session: plan.To, Children: plan.Children}, newEvent); err != nil {
-					return err
-				}
-				for child, told := range plan.Told {
-					if err := markTold(ctx, tx, child, progress[child], told, now); err != nil {
-						return err
-					}
-				}
-			}
 		}
-		return nil
-	})
+	}
+	return nil
 }

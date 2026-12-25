@@ -34,7 +34,7 @@ var responsibilityRules = []responsibilityRule{
 	// Host jobs report to the box but survive a restart.
 	{kind: contract.ResponsibilityHostJob, group: contract.ResponsibilityNeedsBox, sevenDay: true, eviction: true},
 	// Owes work. A box may stop under all of these: the work waits for a wake, and it survives the box.
-	{kind: contract.ResponsibilityGoal, group: contract.ResponsibilityOwesWork, sevenDay: true, handed: true},
+	{kind: contract.ResponsibilityTodo, group: contract.ResponsibilityOwesWork, sevenDay: true},
 	{kind: contract.ResponsibilityPR, group: contract.ResponsibilityOwesWork, sevenDay: true, handed: true},
 	// An issue can stay open for months, so it holds nothing and close simply hands it on.
 	{kind: contract.ResponsibilityIssue, group: contract.ResponsibilityOwesWork, handed: true},
@@ -72,7 +72,7 @@ SELECT session,kind,id,blocked FROM (
 	UNION ALL SELECT session,'shell_job','',0 FROM jobs j WHERE json_extract(body,'$.jobs') IS NULL AND j.total>(SELECT COUNT(*) FROM host_jobs WHERE session=j.session)
 	UNION ALL SELECT session,'host_job',job,0 FROM host_jobs
 	UNION ALL SELECT wr.session,'workflow',wr.id,0 FROM wf_runs wr JOIN wanted w ON w.id=wr.session WHERE ` + workflow2Holds + `
-	UNION ALL SELECT g.session,'goal','g'||g.number,0 FROM goals g JOIN wanted w ON w.id=g.session WHERE g.state='active'
+	UNION ALL SELECT l.session,'todo',COUNT(*),0 FROM todos l JOIN wanted w ON w.id=l.session,json_each(l.steps) j WHERE json_extract(j.value,'$.state')!='done' GROUP BY l.session
 	UNION ALL SELECT p.session,'pr',p.repo||'#'||p.number,0 FROM pr_owners p JOIN wanted w ON w.id=p.session WHERE p.state='open'
 	UNION ALL SELECT i.session,'issue',i.repo||'#'||i.number,0 FROM issue_owners i JOIN wanted w ON w.id=i.session WHERE i.state='open'
 	UNION ALL SELECT q.session,'question',q.id,q.blocked FROM questions q JOIN wanted w ON w.id=q.session WHERE q.state='pending'
@@ -207,42 +207,16 @@ func (s *Store) responsibilities(ctx context.Context, q sqlQuery, ids []contract
 }
 
 // ClosePlan says what closing these sessions does with what they hold. order is the closing session and its subtree, and to
-// is the parent that takes the work. A close on request ends a goal with no open item; any other goal's work goes to to,
-// whole or as an item of to's own goal, and with root as to it goes unheld, since root holds no goals.
-func (s *Store) ClosePlan(ctx context.Context, order []contract.SessionID, to contract.SessionID, toRoot bool) (contract.SessionCloseResponse, error) {
-	plan := contract.SessionCloseResponse{To: to, Handed: []contract.Responsibility{}, Unheld: []contract.GoalID{}, Folded: []contract.GoalID{}, Ended: []contract.Responsibility{}}
+// is the parent that takes the work.
+func (s *Store) ClosePlan(ctx context.Context, order []contract.SessionID, to contract.SessionID) (contract.SessionCloseResponse, error) {
+	plan := contract.SessionCloseResponse{To: to, Handed: []contract.Responsibility{}, Ended: []contract.Responsibility{}}
 	held, err := s.ResponsibilitiesOf(ctx, order)
 	if err != nil {
 		return plan, err
 	}
-	// Once to holds a goal, each later goal's work folds into it.
-	var toHolds bool
-	if err := s.Read().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM goals WHERE session=? AND state='active')", to).Scan(&toHolds); err != nil {
-		return plan, err
-	}
 	for _, id := range order {
 		handed, ended := held[id].splitClose()
-		for _, item := range handed {
-			if item.Kind != contract.ResponsibilityGoal {
-				plan.Handed = append(plan.Handed, item)
-				continue
-			}
-			var open, task bool
-			if err := s.Read().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM goal_items i JOIN goals g ON g.room=i.room AND g.number=i.goal WHERE g.session=?1 AND 'g'||g.number=?2 AND i.state='open'),
-    EXISTS(SELECT 1 FROM task_sessions WHERE session=?1)`, id, item.ID).Scan(&open, &task); err != nil {
-				return plan, err
-			}
-			switch {
-			case !open || task && toRoot:
-				ended = append(ended, item)
-			case toRoot:
-				plan.Unheld = append(plan.Unheld, contract.GoalID(item.ID))
-			case toHolds:
-				plan.Folded = append(plan.Folded, contract.GoalID(item.ID))
-			default:
-				plan.Handed, toHolds = append(plan.Handed, item), true
-			}
-		}
+		plan.Handed = append(plan.Handed, handed...)
 		plan.Ended = append(plan.Ended, ended...)
 	}
 	// An idle persistent run holds nothing, but a close stops it too.
