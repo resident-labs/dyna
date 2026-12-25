@@ -124,11 +124,12 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			log.Printf("step aside: %v", err)
 		}
 	}
+	tools := sessionTools(remote)
 	mux := http.NewServeMux()
 	var sandbox *sandboxmcp.Server
 
 	if hello.Harness != contract.HarnessPig {
-		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
+		sandbox = sandboxmcp.New(tools, runner.Turn)
 		if hello.Harness == contract.HarnessAgy {
 			sandbox.EnableCoreTools()
 		}
@@ -206,7 +207,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			New: resume == "", Resume: resume, Bare: true, Tools: contract.CoreTools, SkipBuiltinTools: true,
 			TaskCompleted: completed.Completed,
 			Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
-				Tools: remote, Turn: runner.Turn, ReadImage: readImage, OnTaskCompleted: completed.Record,
+				Tools: tools, Turn: runner.Turn, ReadImage: readImage, OnTaskCompleted: completed.Record,
 			})},
 		})
 		if err != nil {

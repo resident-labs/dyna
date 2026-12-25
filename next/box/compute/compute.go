@@ -421,10 +421,26 @@ func jobResult(answer shell.Result, moved bool) contract.ToolResult {
 // jobSchema is what bash and job give a script. A script reads the whole output here, and the model reads the text.
 var jobSchema = json.RawMessage(`{"type":"object","properties":{"output":{"type":"string"},"job":{"type":"string"},"running":{"type":"boolean"},"status":{"type":"string"},"exit_code":{"type":"number"},"message_arrived":{"type":"boolean"},"wake_skipped":{"type":"boolean"},"interrupt":{"type":"object","properties":{"kind":{"type":"string"},"name":{"type":"string"}}},"jobs":{"type":"array","items":{}}},"additionalProperties":false}`)
 
-// Tools are the definitions a harness declares for the workspace tools names grants, in that order; nil names are a
-// session's own: read, write, edit, bash and job. A workflow agent's grant declares PiG's own bash. Their Execute is nil:
-// a harness runs each through its Dispatcher. A workflow worker's job tool says that output waits for the job's end.
-func Tools(worker bool, names []string) []extension.ToolDefinition {
+// Tool is one entry of an agent's tool list: what the model sees, and the function that runs it for every harness. PiG
+// (dynaext) and an ACP agent's MCP server (sandboxmcp) only translate the list. The definition's Execute stays nil.
+type Tool struct {
+	extension.ToolDefinition
+	Run func(context.Context, contract.ToolRequest) contract.ToolResult
+}
+
+// Names are the tools' names, in order.
+func Names(tools []Tool) []string {
+	var names []string
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+// Tools are the workspace tools names grants, in that order, which run through d; nil names are a session's own: read,
+// write, edit, bash and job. A workflow agent's grant declares PiG's own bash. A workflow worker's job tool says that
+// output waits for the job's end.
+func Tools(d Dispatcher, worker bool, names []string) []Tool {
 	all := fileTools(".")
 	jobDescription := shell.JobDescription
 	if worker {
@@ -439,13 +455,13 @@ func Tools(worker bool, names []string) []extension.ToolDefinition {
 	if names == nil {
 		names = contract.CoreTools
 	}
-	var definitions []extension.ToolDefinition
+	var tools []Tool
 	for _, name := range names {
 		definition := all[name]
 		definition.Execute = nil
-		definitions = append(definitions, definition)
+		tools = append(tools, Tool{definition, d.Call})
 	}
-	return definitions
+	return tools
 }
 
 // fileTools are PiG's file tools rooted at dir, read capped as a PiG session caps it. grep and find take rg and fd from PATH.

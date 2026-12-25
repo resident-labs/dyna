@@ -228,14 +228,14 @@ func TestWorkerPostWaitIsBounded(t *testing.T) {
 		tool := worker.postTool(turn, func(context.Context, string, string, []string) error { return nil })
 		args := json.RawMessage(`{"text":"Need a decision","waitForSteer":true}`)
 		start := time.Now()
-		result, err := tool.Execute(t.Context(), "ask", args, nil)
-		if err != nil || time.Since(start) != 2*time.Minute || !strings.Contains(fmt.Sprint(result.Content), "not approval") {
-			t.Fatalf("timeout after %v: %+v %v", time.Since(start), result, err)
+		result := tool.Run(t.Context(), contract.ToolRequest{Call: "ask", Args: args})
+		if result.Error != "" || time.Since(start) != 2*time.Minute || !strings.Contains(fmt.Sprint(result.Content), "not approval") {
+			t.Fatalf("timeout after %v: %+v", time.Since(start), result)
 		}
 		time.AfterFunc(time.Second, stop)
 		start = time.Now()
-		if _, err := tool.Execute(t.Context(), "again", args, nil); err != context.Canceled || time.Since(start) != time.Second {
-			t.Fatalf("stop after %v: %v", time.Since(start), err)
+		if result := tool.Run(t.Context(), contract.ToolRequest{Call: "again", Args: args}); result.Error != context.Canceled.Error() || time.Since(start) != time.Second {
+			t.Fatalf("stop after %v: %+v", time.Since(start), result)
 		}
 	})
 }

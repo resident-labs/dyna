@@ -59,9 +59,9 @@ type Config struct {
 	SkipBuiltinTools bool
 	// Workflow workers have no engine delivery queue to replay unread steers on the next turn.
 	Workflow bool
-	// ResultTool is a workflow step's return tool. On success its JSON details end the turn and become the result.
+	// ResultTool names a workflow step's return tool, which Extensions registers. On success its JSON details end the turn and become the result.
 	// Workers with a result tool also retain the individual closing messages for a text fallback.
-	ResultTool *extension.ToolDefinition
+	ResultTool string
 	// TaskCompleted checks whether this turn's task lead ended its own goal.
 	TaskCompleted func(contract.TurnID) bool
 	// ShellPrefix runs ahead of every command of PiG's built-in bash tool, in the same shell, as an agent's environment.
@@ -109,13 +109,6 @@ const (
 
 // Open starts the session, continuing the newest one in the session folder if there is one.
 func Open(ctx context.Context, c Config) (*Harness, error) {
-	extensions := append([]extension.InlineExtension{}, c.Extensions...)
-	if c.ResultTool != nil {
-		extensions = append(extensions, extension.NamedInlineExtension{Name: "workflow-result", Factory: func(api extension.API) error {
-			api.RegisterTool(*c.ResultTool)
-			return nil
-		}})
-	}
 	var models *coding.ModelRuntime
 	if c.ModelsFile != "" {
 		file := &c.ModelsFile
@@ -129,7 +122,7 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 		AgentDir:     c.AgentDir,
 		ModelRuntime: models,
 		ResourceLoaderOptions: &coding.DefaultResourceLoaderOptions{
-			ExtensionFactories: extensions,
+			ExtensionFactories: c.Extensions,
 			// The first extension to register a tool name keeps it, so the inline ones, Dyna's, load ahead of the packages'.
 			InlineExtensionsFirst: true,
 			// The engine's text is the whole head: it replaces the preamble, tools and rules, and the empty, non-nil list keeps PiG from reading APPEND_SYSTEM.md.
@@ -219,8 +212,8 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 		options.StallTimeoutMs = new(int(contract.ModelWireIdleTimeout.Milliseconds()))
 		return stream(ctx, model, transcript, options)
 	})
-	if c.ResultTool != nil {
-		h.resultTool = c.ResultTool.Name
+	if c.ResultTool != "" {
+		h.resultTool = c.ResultTool
 		previous := h.session.Agent().FinishTurnHook()
 		h.session.Agent().SetFinishTurn(func(ctx context.Context, turn agent.AgentTurnContext) (*agent.AgentTurnDecision, error) {
 			for _, result := range turn.ToolResults {
@@ -241,7 +234,7 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 			return previous(ctx, turn)
 		})
 	}
-	deferUnread := !c.Workflow && c.ResultTool == nil
+	deferUnread := !c.Workflow && c.ResultTool == ""
 	if deferUnread {
 		previous := h.session.Agent().FinishTurnHook()
 		h.session.Agent().SetFinishTurn(func(ctx context.Context, turn agent.AgentTurnContext) (*agent.AgentTurnDecision, error) {

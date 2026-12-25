@@ -11,6 +11,7 @@ import (
 
 	"github.com/MichaelKinsy/PiG/coding/extension"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
@@ -37,7 +38,7 @@ func TestStockClaudeSendsOnlyWorkspaceTools(t *testing.T) {
 	h, err := pig.Open(ctx, pig.Config{
 		Dir: t.TempDir(), AgentDir: dir, SessionDir: filepath.Join(dir, "sessions"), Model: opus, New: true,
 		Instructions: "You are a Dyna agent.", Bare: true, Tools: contract.CoreTools, SkipBuiltinTools: true,
-		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{})},
+		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{Tools: sessionTools(compute.New(nil).Bind(contract.ToolScope{}))})},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +95,7 @@ func TestLocalPackageKeepsFiveToolContract(t *testing.T) {
 		Dir: t.TempDir(), AgentDir: dir, SessionDir: filepath.Join(dir, "sessions"),
 		Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model"}, New: true,
 		Instructions: "Dyna session", Tools: contract.CoreTools, SkipBuiltinTools: true,
-		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{})},
+		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{Tools: sessionTools(compute.New(nil).Bind(contract.ToolScope{}))})},
 	})
 	if err != nil {
 		t.Fatal(err)

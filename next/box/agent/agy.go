@@ -8,10 +8,7 @@ import (
 	"github.com/resident-labs/dyna/harness/agy"
 )
 
-const (
-	agyDynaPath    = "/dyna-agy/"
-	agySandboxPath = "/sandbox-agy/"
-)
+const agySandboxPath = "/sandbox-agy/"
 
 // A clean setup refusal leaves the worker up to report a setup failure. The channel calls setupTurn
 // serially, before a conversation can be bound or deliveries acknowledged. A replay of the same

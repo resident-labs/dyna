@@ -85,7 +85,7 @@ func TestPiGAndMCPReadTheSame(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.turn(t, "read")
-	server := sandboxmcp.New(b.tools.Dispatcher, func() contract.TurnID { return "turn_1" }, nil)
+	server := sandboxmcp.New(compute.Tools(b.tools.Dispatcher, false, nil), func() contract.TurnID { return "turn_1" })
 	for _, c := range b.tools.recorded() {
 		got := callMCP(t, server, c.req.Tool, c.req.Args)
 		var want []mcphttp.Content
@@ -148,7 +148,7 @@ func TestAQueuedWriteIsDroppedWhenItsTurnStops(t *testing.T) {
 		dispatched <- req
 		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ok"}}}
 	})
-	call := workspaceCall(tools, "write", func() contract.TurnID { return "turn_a" }, &callRoots{roots: map[string]string{}}, nil)
+	call := workspaceCall(compute.Tools(tools, false, []string{"write"})[0], func() contract.TurnID { return "turn_a" }, &callRoots{roots: map[string]string{}}, nil)
 	order := &callOrder{}
 	first, second := order.reserve(nil), order.reserve(nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -196,7 +196,7 @@ func TestAnAgentsWorkspaceExtensionDeclaresItsGrant(t *testing.T) {
 	harness, err := pig.Open(context.Background(), pig.Config{
 		Dir: dir, AgentDir: agentDir, SessionDir: filepath.Join(agentDir, "sessions"), Bare: true, Tools: contract.AgentReadOnlyTools,
 		Model:      contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow},
-		Extensions: []extension.InlineExtension{Workspace(Config{Tools: tools, Turn: func() contract.TurnID { return "agent_1" }, Worker: true, ToolNames: contract.AgentReadOnlyTools})},
+		Extensions: []extension.InlineExtension{Workspace(Config{Tools: compute.Tools(tools, true, contract.AgentReadOnlyTools), Turn: func() contract.TurnID { return "agent_1" }, Worker: true})},
 	})
 	if err != nil {
 		t.Fatal(err)

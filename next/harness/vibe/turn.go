@@ -350,8 +350,6 @@ func (h *Harness) notify(method string, params json.RawMessage) {
 					return
 				}
 				name = pig.MCPToolName("sandbox", tool)
-			} else if tool, ok := strings.CutPrefix(name, "dyna_"); ok {
-				name = pig.MCPToolName("dyna", tool)
 			} else if name == "" {
 				name = u.Kind
 			}

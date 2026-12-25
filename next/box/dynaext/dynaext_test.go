@@ -80,7 +80,7 @@ func newSessionShell(t *testing.T, config shell.Config, script ...[]pigtest.Bloc
 		SessionDir: filepath.Join(agentDir, "sessions"),
 		Model:      contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow},
 		Bare:       true, SkipBuiltinTools: true, Tools: contract.CoreTools,
-		Extensions: []extension.InlineExtension{Workspace(Config{Tools: b.tools, Turn: b.turnID})},
+		Extensions: []extension.InlineExtension{Workspace(Config{Tools: compute.Tools(b.tools, false, nil), Turn: b.turnID})},
 	})
 	if err != nil {
 		t.Fatal(err)

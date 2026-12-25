@@ -300,7 +300,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			Tools:             contract.CoreTools,
 			SkipBuiltinTools:  true,
 			TaskCompleted:     completed.Completed,
-			Extensions:        []extension.InlineExtension{dynaext.Workspace(dynaext.Config{Tools: tools.Bind(contract.ToolScope{Dir: workdir}), Turn: turn, OnTaskCompleted: completed.Record})},
+			Extensions:        []extension.InlineExtension{dynaext.Workspace(dynaext.Config{Tools: sessionTools(tools.Bind(contract.ToolScope{Dir: workdir})), Turn: turn, OnTaskCompleted: completed.Record})},
 			Notice:            func(text string) { go notice(text) },
 		})
 		if err != nil {

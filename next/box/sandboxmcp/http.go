@@ -1,5 +1,4 @@
-// Package sandboxmcp serves the box's workspace tools over streamable HTTP MCP for ACP sessions, running each call through
-// the box's tool executor as PiG's do.
+// Package sandboxmcp serves an agent's tool list over streamable HTTP MCP for ACP harnesses.
 package sandboxmcp
 
 import (
@@ -32,9 +31,9 @@ type Content = mcphttp.Content
 // Result is an MCP tools/call result.
 type Result = mcphttp.Result
 
-// Server serves the workspace tools over streamable HTTP MCP.
+// Server serves a tool list over streamable HTTP MCP.
 type Server struct {
-	tools     compute.Dispatcher
+	tools     []compute.Tool
 	turn      func() contract.TurnID
 	list      []Tool
 	names     string // the declared tools' names, comma-separated
@@ -42,16 +41,13 @@ type Server struct {
 	capture   atomic.Pointer[func() acp.Sandbox]
 }
 
-// New returns the server of the workspace tools names grants, nil for a session's own, whose calls tools runs in the turn
-// the session runs now.
-func New(tools compute.Dispatcher, turn func() contract.TurnID, names []string) *Server {
+// New returns the server of an agent's tools, whose calls run in the turn the agent runs now.
+func New(tools []compute.Tool, turn func() contract.TurnID) *Server {
 	var list []Tool
-	var named []string
-	for _, definition := range compute.Tools(false, names) {
-		list = append(list, Tool{Name: definition.Name, Description: definition.Description, InputSchema: definition.Parameters})
-		named = append(named, definition.Name)
+	for _, tool := range tools {
+		list = append(list, Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Parameters})
 	}
-	return &Server{tools: tools, turn: turn, list: list, names: strings.Join(named, ", ")}
+	return &Server{tools: tools, turn: turn, list: list, names: strings.Join(compute.Names(tools), ", ")}
 }
 
 const coreBashDiscoveryNote = " Run Dyna orchestration (`dyna --help`), GitHub (`gh -R owner/repo ...`), and room MCP tools under `/box/mcp` (discover with `/box/mcp/search <query>`, inspect `<tool> --help`, invoke directly). " + contract.SessionRecovery
@@ -104,11 +100,11 @@ func errResult(msg string) Result {
 	return Result{Content: []Content{{Type: "text", Text: msg}}, IsError: true}
 }
 
-func (s *Server) call(ctx context.Context, req contract.ToolRequest, sandbox acp.Sandbox) Result {
-	if sandbox.Start != nil && !sandbox.Start(req) {
+func (s *Server) call(ctx context.Context, tool compute.Tool, req contract.ToolRequest, sandbox acp.Sandbox) Result {
+	if req.Turn == "" || sandbox.Start != nil && !sandbox.Start(req) {
 		return errResult(harness.ErrNoTurn.Error())
 	}
-	result := s.tools.Call(ctx, req)
+	result := tool.Run(ctx, req)
 	wire := response(ctx, req.Tool, result, sandbox)
 	if sandbox.Finish != nil {
 		// A refusal (including a model that cannot take the image) is a
@@ -173,7 +169,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.transport.Serve(w, r, mcphttp.Endpoint{
 		Name:         "sandbox",
 		Version:      "1",
-		Instructions: "Box-local file and shell tools: " + s.names + ".",
+		Instructions: "Your tools: " + s.names + ".",
 		Tools:        s.list,
 		ParseCall: func(params json.RawMessage) (func(context.Context) Result, bool) {
 			var p struct {
@@ -183,13 +179,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err := json.Unmarshal(params, &p); err != nil || p.Name == "" {
 				return nil, false
 			}
-			// A tool the server does not declare never reaches the executor, which refuses it too.
-			if !slices.ContainsFunc(s.list, func(t Tool) bool { return t.Name == p.Name }) {
+			i := slices.IndexFunc(s.tools, func(t compute.Tool) bool { return t.Name == p.Name })
+			if i < 0 {
 				return func(context.Context) Result { return errResult("Unknown tool. Valid tools: " + s.names) }, true
 			}
 			return func(ctx context.Context) Result {
 				id := "mcp_" + rand.Text()
-				return s.call(ctx, contract.ToolRequest{Turn: turn, Call: id, Root: id, Tool: p.Name, Args: p.Arguments}, sandbox)
+				return s.call(ctx, s.tools[i], contract.ToolRequest{Turn: turn, Call: id, Root: id, Tool: p.Name, Args: p.Arguments}, sandbox)
 			}, true
 		},
 	})

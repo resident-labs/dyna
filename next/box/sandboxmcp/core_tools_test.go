@@ -9,11 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/contract"
 )
 
 func TestEnableCoreToolsMarksFiveEagerAndSelfContainedBash(t *testing.T) {
-	coreSrv := New(nil, func() contract.TurnID { return "t1" }, nil)
+	coreSrv := New(compute.Tools(compute.New(nil).Bind(contract.ToolScope{}), false, nil), func() contract.TurnID { return "t1" })
 	coreSrv.EnableCoreTools()
 
 	body := bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
@@ -59,7 +60,7 @@ func TestEnableCoreToolsMarksFiveEagerAndSelfContainedBash(t *testing.T) {
 	}
 
 	// Narrow roles do not receive main-session guidance.
-	narrowSrv := New(nil, func() contract.TurnID { return "t1" }, contract.AgentTools)
+	narrowSrv := New(compute.Tools(compute.New(nil).Bind(contract.ToolScope{}), false, contract.AgentTools), func() contract.TurnID { return "t1" })
 	for _, tool := range narrowSrv.Tools() {
 		if strings.Contains(tool.Description, contract.SessionRecovery) {
 			t.Fatalf("session recovery leaked into agent tool %q", tool.Name)

@@ -266,7 +266,7 @@ func TestPiGBashEndPostAndTaskCompletedFromToolResult(t *testing.T) {
 		New:   true, Bare: true, SkipBuiltinTools: true,
 		TaskCompleted: completed.Completed,
 		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
-			Tools: disp, Turn: func() contract.TurnID { return currentTurn }, OnTaskCompleted: completed.Record,
+			Tools: sessionTools(disp), Turn: func() contract.TurnID { return currentTurn }, OnTaskCompleted: completed.Record,
 		})},
 	})
 	if err != nil {

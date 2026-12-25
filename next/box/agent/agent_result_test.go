@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
 func TestReadResultEnforcesSizeLimitAndRejectsWrongTypes(t *testing.T) {
@@ -42,15 +44,15 @@ func TestStructuredOutputAcceptsStringEncodedJSONAndKeepsStringSchemasAsStrings(
 	tool := structuredOutput(horizonSchema)
 	// Claude often sends an untyped object parameter as a JSON-encoded string.
 	args := []byte(`{"result":"{\"status\":\"ok\",\"reason\":\"done\",\"body_path\":\"out.md\",\"tests\":[\"a\"]}"}`)
-	res, err := tool.Execute(t.Context(), "call-1", args, nil)
-	if err != nil {
-		t.Fatalf("string-encoded object rejected: %v", err)
+	res := tool.Run(t.Context(), contract.ToolRequest{Args: args})
+	if res.Error != "" {
+		t.Fatalf("string-encoded object rejected: %v", res.Error)
 	}
 	if !strings.Contains(string(tool.Parameters), `"result":{"description":`) || strings.Contains(string(tool.Parameters), `"result":{"type":"object"}`) || strings.Contains(string(tool.Parameters), `"body_path"`) {
 		t.Fatalf("object parameters = %s", tool.Parameters)
 	}
 	var got map[string]any
-	if err := json.Unmarshal(res.Details.(json.RawMessage), &got); err != nil {
+	if err := json.Unmarshal(res.Details, &got); err != nil {
 		t.Fatal(err)
 	}
 	if got["status"] != "ok" || got["body_path"] != "out.md" {
@@ -58,10 +60,10 @@ func TestStructuredOutputAcceptsStringEncodedJSONAndKeepsStringSchemasAsStrings(
 	}
 
 	// An invalid string-encoded value is still rejected.
-	if _, err := tool.Execute(t.Context(), "call-2", []byte(`{"result":"{\"status\":\"bogus\"}"}`), nil); err == nil {
+	if res := tool.Run(t.Context(), contract.ToolRequest{Args: []byte(`{"result":"{\"status\":\"bogus\"}"}`)}); res.Error == "" {
 		t.Fatal("invalid string-encoded object was accepted")
 	}
-	if _, err := tool.Execute(t.Context(), "call-3", []byte(`{"result":"not json"}`), nil); err == nil {
+	if res := tool.Run(t.Context(), contract.ToolRequest{Args: []byte(`{"result":"not json"}`)}); res.Error == "" {
 		t.Fatal("plain string for object schema was accepted")
 	}
 
@@ -75,12 +77,12 @@ func TestStructuredOutputAcceptsStringEncodedJSONAndKeepsStringSchemasAsStrings(
 		t.Fatalf("string parameters = %s", stringTool.Parameters)
 	}
 	for _, raw := range []string{`"plain text"`, `"{\"status\":\"ok\"}"`} {
-		res, err := stringTool.Execute(t.Context(), "call-str", []byte(`{"result":`+raw+`}`), nil)
-		if err != nil {
-			t.Fatalf("string %s rejected: %v", raw, err)
+		res := stringTool.Run(t.Context(), contract.ToolRequest{Args: []byte(`{"result":` + raw + `}`)})
+		if res.Error != "" {
+			t.Fatalf("string %s rejected: %v", raw, res.Error)
 		}
-		if string(res.Details.(json.RawMessage)) != raw {
-			t.Fatalf("string %s decoded as %s", raw, res.Details.(json.RawMessage))
+		if string(res.Details) != raw {
+			t.Fatalf("string %s decoded as %s", raw, res.Details)
 		}
 	}
 
@@ -89,8 +91,8 @@ func TestStructuredOutputAcceptsStringEncodedJSONAndKeepsStringSchemasAsStrings(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := structuredOutput(minLenSchema).Execute(t.Context(), "call-min", []byte(`{"result":"123"}`), nil); err == nil || !strings.Contains(err.Error(), "minLength") {
-		t.Fatalf("minLength error = %v", err)
+	if res := structuredOutput(minLenSchema).Run(t.Context(), contract.ToolRequest{Args: []byte(`{"result":"123"}`)}); !strings.Contains(res.Error, "minLength") {
+		t.Fatalf("minLength error = %v", res.Error)
 	}
 }
 

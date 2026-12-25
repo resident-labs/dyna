@@ -8,11 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
-	"time"
 
-	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/resident-labs/dyna/box/compute"
+	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -60,36 +59,24 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 		workdir = turn.Dir
 	}
 	c := workerConfig(pig.Config{AgentDir: agentDir, SessionDir: dir, Notice: notice}, turn.Profile, folder, workdir)
-	c.New, c.Instructions, c.Tools, c.Bare, c.ShellPrefix = !turn.Persist, core+"\n\n"+turn.Instructions, slices.Clone(turn.Tools), true, box.Shell
-	return openAgentSession(ctx, c, turn, box.GitHub, schema, toolCall, func(ctx context.Context, _ string, text string, paths []string) error {
+	c.New, c.Instructions, c.Bare, c.ShellPrefix = !turn.Persist, core+"\n\n"+turn.Instructions, true, box.Shell
+	return openAgentSession(ctx, c, turn, nil, box.GitHub, schema, toolCall, func(ctx context.Context, _ string, text string, paths []string) error {
 		return post(ctx, turn.ID, text, paths)
 	})
 }
 
-type sendAgentPost func(context.Context, string, string, []string) error
-
-func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, github *http.Client, schema *jsonschema.Schema, toolCall func(), post sendAgentPost) (agentSession, error) {
+// openAgentSession opens PiG with the agent's tool list. workspace is empty in the box, where PiG's own file tools and bash
+// serve the grant.
+func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, workspace []compute.Tool, github *http.Client, schema *jsonschema.Schema, toolCall func(), post sendAgentPost) (agentSession, error) {
+	tools, posting := workflowTools(ctx, workspace, turn, github, schema, post)
 	c.Workflow = true
-	if read := githubRead(github, turn); read != nil {
-		c.Extensions = append(c.Extensions, extension.NamedInlineExtension{Name: read.Name, Factory: func(api extension.API) error {
-			api.RegisterTool(*read)
-			return nil
-		}})
-		c.Tools = append(c.Tools, read.Name)
-	}
+	c.Extensions = []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
+		Tools: tools, Turn: func() contract.TurnID { return contract.TurnID(turn.ID) }, Worker: true,
+	})}
+	c.Tools = slices.Concat(turn.Tools, compute.Names(tools[len(workspace):]))
 	if schema != nil {
-		c.ResultTool = structuredOutput(schema)
-		c.Tools = append(c.Tools, c.ResultTool.Name)
+		c.ResultTool = resultTool
 		c.Instructions += "\n\n" + schemaInstructions(turn.Schema)
-	}
-	var worker *postingAgent
-	if turn.Post {
-		worker = &postingAgent{next: make(chan struct{})}
-		c.Extensions = append(c.Extensions, extension.NamedInlineExtension{Name: "agent-post", Factory: func(api extension.API) error {
-			api.RegisterTool(worker.postTool(ctx, post))
-			return nil
-		}})
-		c.Tools = append(c.Tools, "post")
 	}
 	session, err := pig.Open(ctx, c)
 	if err != nil {
@@ -105,78 +92,7 @@ func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn
 			toolCall()
 		}
 	}
-	if worker != nil {
-		worker.agentSession = session
-		return worker, nil
-	}
-	return session, nil
-}
-
-// A blocked worker can keep its turn open for a steer. PiG still delivers the text, once, as ordinary input.
-type postingAgent struct {
-	agentSession
-	mu   sync.Mutex
-	next chan struct{}
-}
-
-func (a *postingAgent) Steer(ctx context.Context, input contract.TurnInput) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if err := a.agentSession.Steer(ctx, input); err != nil {
-		return err
-	}
-	close(a.next)
-	a.next = make(chan struct{})
-	return nil
-}
-
-// postTool is an agent's post tool: text and files, to its parent only, so it has no recipient.
-func (a *postingAgent) postTool(turn context.Context, send sendAgentPost) extension.ToolDefinition {
-	return extension.ToolDefinition{
-		Name:          "post",
-		Label:         "post",
-		Description:   "Wake your parent with text and optional individual file paths. Your final answer goes to the script. If blocked on a decision, call post alone with waitForSteer: true to wait up to two minutes for the next steer, including a broadcast. Otherwise post returns immediately.",
-		PromptSnippet: "Post to your parent",
-		Parameters:    json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"waitForSteer":{"type":"boolean"}},"required":["text"],"additionalProperties":false}`),
-		Execute: func(ctx context.Context, call string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
-			var input struct {
-				Text         string   `json:"text"`
-				Paths        []string `json:"paths"`
-				WaitForSteer bool     `json:"waitForSteer"`
-			}
-			if err := json.Unmarshal(args, &input); err != nil {
-				return extension.AgentToolResult{}, err
-			}
-			if input.Text == "" && len(input.Paths) == 0 {
-				return extension.AgentToolResult{}, errors.New("give text or paths")
-			}
-			var next <-chan struct{}
-			if input.WaitForSteer {
-				// A fast reply can arrive before the post call returns.
-				a.mu.Lock()
-				next = a.next
-				a.mu.Unlock()
-				input.Text = "Waiting up to two minutes for a steer.\n\n" + input.Text
-			}
-			if err := send(ctx, call, input.Text, input.Paths); err != nil {
-				return extension.AgentToolResult{}, err
-			}
-			result := "Posted."
-			if next != nil {
-				select {
-				case <-next:
-					result = "Posted. A steer is queued; read it before continuing."
-				case <-time.After(2 * time.Minute):
-					result = "Posted. No steer in two minutes. This is not approval; report the blocker if you cannot proceed."
-				case <-turn.Done():
-					return extension.AgentToolResult{}, turn.Err()
-				case <-ctx.Done():
-					return extension.AgentToolResult{}, ctx.Err()
-				}
-			}
-			return extension.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: result}}}, nil
-		},
-	}
+	return posting.wrap(session), nil
 }
 
 // workerConfig is what an in-box agent opens with, on the box-wide config: its own tree, its profile's model and compaction trigger, its own models.json

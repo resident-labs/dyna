@@ -6,11 +6,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 
-	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/resident-labs/dyna/box/compute"
-	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -58,13 +55,10 @@ func openProviderAgent(ctx context.Context, server *conversationServer, hello co
 	c := pig.Config{
 		AgentDir: agentDir, Dir: cwd, SessionDir: dir, New: resume == "", Resume: resume, Bare: true, SkipBuiltinTools: true,
 		Model: turn.Profile.Model, CompactTokens: turn.Profile.CompactTokens, ModelInstructions: turn.Profile.ModelInstructions,
-		Instructions: hello.Instructions + "\n\n" + turn.Instructions, Tools: slices.Clone(turn.Tools),
-		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
-			Tools: remote, ToolNames: turn.Tools, Turn: func() contract.TurnID { return contract.TurnID(turn.ID) }, Worker: true,
-		})},
+		Instructions: hello.Instructions + "\n\n" + turn.Instructions,
 	}
 	if turn.Dir == "" {
 		turn.Dir = hello.Workdir
 	}
-	return openAgentSession(ctx, c, turn, github, schema, toolCall, remoteAgentPost(remote, turn.ID))
+	return openAgentSession(ctx, c, turn, compute.Tools(remote, true, turn.Tools), github, schema, toolCall, remoteAgentPost(remote, turn.ID))
 }

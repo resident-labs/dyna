@@ -178,7 +178,7 @@ return await agent('do work')`, Profiles: []contract.WorkflowProfile{{Name: "tes
 	if dispatch.Workspace != req.Workspace || dispatch.Turn.ID != "a" || dispatch.Turn.Prompt != "do work" {
 		t.Fatalf("agent dispatch %+v", dispatch)
 	}
-	for _, path := range []string{"/git/test", "/v1/messages", "/model/v1/responses", "/shell/run", "/dyna/", agySandboxPath, agyDynaPath, contract.GitHubAgyPath, contract.AgyExitPath} {
+	for _, path := range []string{"/git/test", "/v1/messages", "/model/v1/responses", "/shell/run", "/dyna/", agySandboxPath, contract.GitHubAgyPath, contract.AgyExitPath} {
 		want := http.StatusNotFound
 		if path == "/git/test" {
 			want = http.StatusAccepted

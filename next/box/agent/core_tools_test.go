@@ -20,7 +20,7 @@ import (
 )
 
 func TestSandboxMCPCoreToolsHasNoToolSearchByDefault(t *testing.T) {
-	srv := sandboxmcp.New(compute.New(nil).Bind(contract.ToolScope{Dir: t.TempDir()}), func() contract.TurnID { return "t1" }, nil)
+	srv := sandboxmcp.New(sessionTools(compute.New(nil).Bind(contract.ToolScope{Dir: t.TempDir()})), func() contract.TurnID { return "t1" })
 	var names []string
 	for _, tool := range srv.Tools() {
 		names = append(names, tool.Name)

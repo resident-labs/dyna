@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/resident-labs/dyna/contract"
 )
@@ -39,11 +38,11 @@ func TestGitHubReadDiscoversAndUsesItsPrivateSchema(t *testing.T) {
 	read := githubRead(client, contract.AgentTurn{ID: "attempt", Tools: contract.AgentReadOnlyTools})
 	call := func(args string) string {
 		t.Helper()
-		result, err := read.Execute(t.Context(), "id", json.RawMessage(args), nil)
-		if err != nil || len(result.Content) != 1 {
-			t.Fatalf("%s: %+v %v", args, result, err)
+		result := read.Run(t.Context(), contract.ToolRequest{Args: json.RawMessage(args)})
+		if result.Error != "" || len(result.Content) != 1 {
+			t.Fatalf("%s: %+v", args, result)
 		}
-		return result.Content[0].(ai.TextContent).Text
+		return result.Content[0].Text
 	}
 	name := call(`{}`)
 	if name != "list_branches" {
@@ -68,7 +67,7 @@ func TestGitHubReadDiscoversAndUsesItsPrivateSchema(t *testing.T) {
 		t.Errorf("read: %s", got)
 	}
 	for _, args := range []string{`{"tool":"create_branch"}`, `{"tool":"create_branch","arguments":{}}`} {
-		if _, err := read.Execute(t.Context(), "id", json.RawMessage(args), nil); err == nil {
+		if result := read.Run(t.Context(), contract.ToolRequest{Args: json.RawMessage(args)}); result.Error == "" {
 			t.Fatalf("accepted write: %s", args)
 		}
 	}

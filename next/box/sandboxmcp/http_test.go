@@ -69,7 +69,7 @@ func newTestServer(t *testing.T) (string, *shell.Server, *Server) {
 		Running: func(contract.ShellJobRunningRequest) error { return nil },
 	})
 	t.Cleanup(jobs.Close)
-	return dir, jobs, New(compute.New(jobs).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "turn_a" }, nil)
+	return dir, jobs, New(compute.Tools(compute.New(jobs).Bind(contract.ToolScope{Dir: dir}), false, nil), func() contract.TurnID { return "turn_a" })
 }
 
 func TestInitializeAndToolsListWithinAgyLimit(t *testing.T) {
@@ -168,7 +168,7 @@ func TestReadTextMCPContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		args, _ := json.Marshal(map[string]string{"path": tc.name})
-		native := srv.tools.Call(t.Context(), contract.ToolRequest{Turn: "turn_a", Call: "native", Tool: "read", Args: args})
+		native := srv.tools[0].Run(t.Context(), contract.ToolRequest{Turn: "turn_a", Call: "native", Tool: "read", Args: args})
 		var text string
 		if err := json.Unmarshal(native.Structured, &text); err != nil || text != tc.body {
 			t.Fatal("expected native PiG string", err, text)
@@ -374,7 +374,7 @@ func TestInvalidToolInputHints(t *testing.T) {
 // Each MCP call reaches the executor as the model's own call with an ID of its own, which a command it runs carries.
 func TestEachCallHasItsOwnID(t *testing.T) {
 	var calls []contract.ToolRequest
-	srv := New(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), func() contract.TurnID { return "turn_a" }, nil)
+	srv := New(compute.Tools(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), false, nil), func() contract.TurnID { return "turn_a" })
 	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
 	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
 	if len(calls) != 2 || calls[0].Call == "" || calls[0].Root != calls[0].Call || calls[1].Call == calls[0].Call || calls[0].Turn != "turn_a" {
@@ -393,7 +393,7 @@ func (r recordCalls) Call(_ context.Context, req contract.ToolRequest) contract.
 // its dispatcher.
 func TestAnAgentsServerDeclaresItsGrant(t *testing.T) {
 	var calls []contract.ToolRequest
-	srv := New(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), func() contract.TurnID { return "turn_a" }, contract.AgentReadOnlyTools)
+	srv := New(compute.Tools(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), false, contract.AgentReadOnlyTools), func() contract.TurnID { return "turn_a" })
 	for _, tool := range []string{"write", "bash", "post"} {
 		if out := callTool(t, srv, tool, map[string]any{}); !out.IsError || out.Content[0].Text != "Unknown tool. Valid tools: read, grep, find, ls" {
 			t.Fatalf("%s: %+v", tool, out)

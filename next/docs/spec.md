@@ -1028,7 +1028,7 @@ A workflow script runs in its session's workspace. Its `exec()` uses session per
 
 - A writing agent gets `read`, `write`, `edit`, `grep`, `find`, `ls` and foreground `bash`, without host execution or `job`. Its CLI socket permits selected reads, posts to its parent with attachments, and access to shared room MCP servers. Its `gh` is read-only.
 - A read-only agent gets `read`, `grep`, `find` and `ls`, without shell or room MCP access. Where offered, `github_read` lists available reads with no arguments, shows the schema with `tool` alone and runs the read with `tool` and `arguments`.
-- The workflow can also request a parent-only `post` or a schema-bound result (`StructuredOutput` on PiG, `dyna.structured_output` on ACP). An agent cannot end its parent's turn. Agents share the box user and workspace. These call scopes do not isolate processes from one another.
+- The workflow can also request a parent-only `post` or a schema-bound result (`StructuredOutput`). An agent cannot end its parent's turn. Agents share the box user and workspace. These call scopes do not isolate processes from one another.
 
 #### GitHub
 
