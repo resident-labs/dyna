@@ -132,7 +132,7 @@ func TestModelInstructionsSurviveCompactingTransfer(t *testing.T) {
 	for _, m := range last.Messages {
 		messages += string(m)
 	}
-	if !strings.Contains(messages, "Removed section model_instructions") || strings.Contains(messages, "Removed section dyna_goal") {
+	if !strings.Contains(messages, "Removed section model_instructions") || strings.Contains(messages, "Removed section dyna_todos") {
 		t.Fatal("wrong desired sections after compacting transfer")
 	}
 	if _, err := h.TransferModel(ctx, "back", c.Model, 0, "Spacing marker."); err != nil {
@@ -193,7 +193,7 @@ func TestResumedSessionUpdatesModelInstructions(t *testing.T) {
 			if remove {
 				want = "Removed section model_instructions"
 			}
-			if !strings.Contains(messages, want) || strings.Contains(messages, "Removed section dyna_goal") {
+			if !strings.Contains(messages, want) || strings.Contains(messages, "Removed section dyna_todos") {
 				t.Fatalf("bad resume section transition (%s)", want)
 			}
 		})

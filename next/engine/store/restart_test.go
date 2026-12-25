@@ -240,7 +240,7 @@ INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updat
 }
 
 // A refresh restart always wakes, records the open goal read in its own transaction, and a closed session's goal is not open.
-func TestRefreshedNoticeWakesAndRecordsTheGoal(t *testing.T) {
+func TestRefreshedNoticeWakesAndRecordsTheUnfinishedList(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(t.TempDir())
 	if err != nil {
@@ -249,11 +249,11 @@ func TestRefreshedNoticeWakesAndRecordsTheGoal(t *testing.T) {
 	defer s.Close()
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at,closed_at) VALUES('work','r','work',NULL,'p','open','',0,NULL),('idle','r','idle',NULL,'p','open','',0,NULL),('gone','r','gone',NULL,'p','open','',0,1);
-INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',1,'work','g','d','active',0,0),('r',2,'gone','g','d','active',0,0)`)
+INSERT INTO todos(session,steps) VALUES('work','[{"text":"g","state":"open"}]')`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, goal := range map[contract.SessionID]bool{"work": true, "idle": false, "gone": false} {
+	for id, unfinished := range map[contract.SessionID]bool{"work": true, "idle": false, "gone": false} {
 		notice := contract.Event{ID: contract.EventID("n-" + id), Room: "r", Time: time.UnixMilli(200), From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.SessionRestarted{Session: id, Refreshed: true, ClientID: "refresh:" + string(id)}}
 		for range 2 {
 			if err := s.NoticeRestarted(ctx, notice); err != nil {
@@ -265,7 +265,7 @@ INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at
 			t.Fatalf("%s: deliveries %d wakes %d: %v", id, n, wakes, err)
 		}
 		var body string
-		if err := s.Read().QueryRowContext(ctx, `SELECT CAST(body AS TEXT) FROM events WHERE client_id=?`, "refresh:"+string(id)).Scan(&body); err != nil || strings.Contains(body, `"openGoal":true`) != goal {
+		if err := s.Read().QueryRowContext(ctx, `SELECT CAST(body AS TEXT) FROM events WHERE client_id=?`, "refresh:"+string(id)).Scan(&body); err != nil || strings.Contains(body, `"unfinished":true`) != unfinished {
 			t.Fatalf("%s: stored %s: %v", id, body, err)
 		}
 	}

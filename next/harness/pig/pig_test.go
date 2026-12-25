@@ -376,7 +376,7 @@ func TestPromptSectionsChangeThroughAContextUpdate(t *testing.T) {
 	set("g1: second")
 	start(t, h, "again")
 	requests := model.Requests()
-	if len(requests) != 2 || !strings.Contains(string(requests[0].System), `<dyna_goal>\ng1: first\n</dyna_goal>`) || string(requests[1].System) != string(requests[0].System) {
+	if len(requests) != 2 || !strings.Contains(string(requests[0].System), `<dyna_todos>\ng1: first\n</dyna_todos>`) || string(requests[1].System) != string(requests[0].System) {
 		t.Fatalf("system prompts:\n%s\n%s", requests[0].System, requests[len(requests)-1].System)
 	}
 	var messages []string
@@ -384,7 +384,7 @@ func TestPromptSectionsChangeThroughAContextUpdate(t *testing.T) {
 		messages = append(messages, string(message))
 	}
 	last := strings.Join(messages, "\n")
-	if !strings.Contains(last, `[Context update]\nChanged section dyna_goal:`) || !strings.Contains(last, `-g1: first\n+g1: second`) {
+	if !strings.Contains(last, `[Context update]\nChanged section dyna_todos:`) || !strings.Contains(last, `-g1: first\n+g1: second`) {
 		t.Fatalf("the messages: %s", last)
 	}
 }

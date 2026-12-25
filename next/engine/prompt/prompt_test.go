@@ -38,7 +38,7 @@ func TestEveryAgentStartsWithTheSharedPart(t *testing.T) {
 }
 
 func TestAWorkflowAgentIsNotToldToWriteToAnyone(t *testing.T) {
-	for _, want := range []string{"# How you write", "# Taking care", "# Working with teammates", "/box/mcp/tools/web_search", "github_read"} {
+	for _, want := range []string{"# How you write", "# Taking care", "# Working with teammates", "dyna web QUERY", "github_read"} {
 		if !strings.Contains(CoreAgent, want) {
 			t.Errorf("CoreAgent misses %q", want)
 		}

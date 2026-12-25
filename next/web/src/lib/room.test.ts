@@ -67,7 +67,7 @@ test("a pending post gives way to its event in either order, and a failed one st
 });
 
 test("folds sessions, box, turns and pending operations", () => {
-  const room = new RoomStore("r");
+  const room = new RoomStore("r", () => () => {});
   room.apply(event(1, { type: "session.started", body: { session: "p", name: "Parent", profile: "p" } }));
   room.apply(event(2, { type: "session.started", body: { session: "s", name: "Child", parent: "p", profile: "p" } }));
   room.apply(event(3, { type: "box.changed", body: { box: "b", session: "s", from: "pending", to: "ready" } }));
@@ -86,7 +86,7 @@ test("folds sessions, box, turns and pending operations", () => {
 });
 
 test("a live v2 run from a list or read replaces the ended run an event stored only when reopened at a higher version", () => {
-  const room = new RoomStore("r");
+  const room = new RoomStore("r", () => () => {});
   const run = { run: "wr", room: "r", session: "s", name: "sweep", profiles: null, version: 1, queued: 0, running: 1, done: 0, failed: 0, usage, started: "" } as const;
   room.apply(event(0, { type: "workflow.changed", body: { run: { ...run, state: "done", running: 0, done: 1 } } }));
   room.noteRun({ ...run, state: "running" });
@@ -350,7 +350,7 @@ test("a DM window reads and keeps only the events whose home is that DM", async 
 test("leaving a conversation stops only that window from receiving live events", async () => {
   const server = engine(0, []);
   try {
-    const room = new RoomStore("r");
+    const room = new RoomStore("r", () => () => {});
     const { view: previous, leave } = room.window(feed);
     const { view: current } = room.window(feed);
     await Promise.all([previous.jumpToPresent(), current.jumpToPresent()]);
@@ -616,8 +616,8 @@ test("a session's list loads with the room and follows changes", async () => {
   const listed = { lastRead: 0, name: "Agent", parent: "", profile: "p", box: "b", boxState: "ready", computer: "stopped", goal: "", startedAt: "", hadJobs: false } as const;
   const server = engine(0, [{ id: "s", ...listed, steps: [{ text: "Fix it", state: "doing" }] }]);
   try {
-    const room = new RoomStore("r");
-    await room.load();
+    const room = new RoomStore("r", () => () => {});
+    await room.open();
     assert.equal(room.todos.get("s")?.[0].text, "Fix it");
     room.apply(event(1, { type: "todo.changed", body: { session: "s", steps: [{ text: "Fix it", state: "done" }] } }));
     assert.equal(room.todos.get("s")?.[0].state, "done");

@@ -26,9 +26,9 @@ const goalText = "Ship it.\n\nRemoved section dyna_room.\nChanged section x:"
 func sampleUpdate(t *testing.T) string {
 	return contextUpdateLine(t, "cu1", "2026-11-04T12:57:59Z",
 		"Changed section project_context:\n@@ -1,3 +1,3 @@\n # Instructions\n-old rule\n+new rule\n \n\n"+
-			"New section dyna_goal:\n"+goalText+"\n\n"+
+			"New section dyna_todos:\n"+goalText+"\n\n"+
 			"Removed section dyna_room.",
-		map[string]string{"project_context": "# Instructions\nnew rule\n", "dyna_goal": goalText})
+		map[string]string{"project_context": "# Instructions\nnew rule\n", "dyna_todos": goalText})
 }
 
 func TestParseContextUpdateReadsEachChange(t *testing.T) {
@@ -38,7 +38,7 @@ func TestParseContextUpdateReadsEachChange(t *testing.T) {
 	}
 	want := []contract.PromptSectionChange{
 		{Name: "project_context", Change: contract.PromptSectionChanged, Added: 1, Removed: 1, Diff: "@@ -1,3 +1,3 @@\n # Instructions\n-old rule\n+new rule\n "},
-		{Name: "dyna_goal", Change: contract.PromptSectionAdded, Added: 4, Diff: "@@ -0,0 +1,4 @@\n+Ship it.\n+\n+Removed section dyna_room.\n+Changed section x:"},
+		{Name: "dyna_todos", Change: contract.PromptSectionAdded, Added: 4, Diff: "@@ -0,0 +1,4 @@\n+Ship it.\n+\n+Removed section dyna_room.\n+Changed section x:"},
 		{Name: "dyna_room", Change: contract.PromptSectionRemoved},
 	}
 	for i := range want {

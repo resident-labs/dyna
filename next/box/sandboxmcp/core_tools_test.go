@@ -53,7 +53,7 @@ func TestEnableCoreToolsMarksFiveEagerAndSelfContainedBash(t *testing.T) {
 			bashDesc = tool.Description
 		}
 	}
-	for _, want := range []string{"dyna --help", "gh -R owner/repo", "/box/mcp/search", contract.SessionRecovery} {
+	for _, want := range []string{"dyna --help", "gh -R owner/repo", "dyna web QUERY", "dyna mcp search", contract.SessionRecovery} {
 		if !strings.Contains(bashDesc, want) {
 			t.Fatalf("core bash description missing %q: %q", want, bashDesc)
 		}

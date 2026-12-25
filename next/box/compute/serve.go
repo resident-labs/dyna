@@ -33,7 +33,7 @@ type Server struct {
 	Workspace string
 	Dir       string // the session's checkout, where a call with no folder of its own runs
 	AgentDir  string // PiG's agent folder, whose AGENTS.md and skills a session's prompt shows
-	// RoomTools names the room's own tools in /box/mcp/tools.
+	// RoomTools names the room's shared MCP tools.
 	RoomTools func() []string
 	// Attach stores an input's files in the box, where the tools read them.
 	Attach func(context.Context, contract.TurnInput) (contract.TurnInput, error)

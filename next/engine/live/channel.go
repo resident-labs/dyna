@@ -196,7 +196,7 @@ func (c *Channel) WakeCompute() {
 // ComputeWake is where the box loop hears that compute calls wait to go out.
 func (c *Channel) ComputeWake() <-chan struct{} { return c.computeWake }
 
-// NotifyMCPRefresh coalesces an add-on bundle sync notice for the box's /box/mcp catalog.
+// NotifyMCPRefresh coalesces an add-on bundle sync notice for the box's MCP catalog.
 func (c *Channel) NotifyMCPRefresh(version uint64) {
 	select {
 	case <-c.mcpRefresh:
@@ -212,7 +212,7 @@ func (c *Channel) NotifyMCPRefresh(version uint64) {
 func (c *Channel) MCPRefresh() <-chan uint64 { return c.mcpRefresh }
 
 // SetComputeCoreReady records whether the connected compute box positively reported core-tools prerequisites
-// (usable dyna CLI, gh, /box/mcp mount, and callsocket termination semantics) on this channel.
+// (usable dyna CLI, gh, and callsocket termination semantics) on this channel.
 func (c *Channel) SetComputeCoreReady(ready bool) { c.computeCoreReady.Store(ready) }
 
 // ComputeCoreReady reports whether the connected compute box positively verified core-tools readiness.

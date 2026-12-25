@@ -29,10 +29,9 @@ func engineHosts(names ...contract.HostName) []box.Host {
 
 // shareHost answers every command, and fails the one that brings up the mount when given a reason.
 type shareHost struct {
-	mu        sync.Mutex
-	commands  []string
-	refuse    string
-	refuseMCP string
+	mu       sync.Mutex
+	commands []string
+	refuse   string
 }
 
 func (r *shareHost) Run(_ context.Context, _ []byte, args ...string) ([]byte, error) {
@@ -46,9 +45,6 @@ func (r *shareHost) Run(_ context.Context, _ []byte, args ...string) ([]byte, er
 	r.commands = append(r.commands, command)
 	if strings.HasSuffix(command, "'read'") {
 		return []byte("0\nDYNA-END 00000000000000000002 000\n"), nil
-	}
-	if r.refuseMCP != "" && strings.Contains(command, "'"+r.refuseMCP+"'") {
-		return []byte("missing FUSE\nDYNA-END 00000000000000000013 001\n"), nil
 	}
 	if strings.Contains(command, "'dyna-share'") && r.refuse != "" {
 		return []byte(fmt.Sprintf("%sDYNA-END %020d 001\n", r.refuse, len(r.refuse))), nil
@@ -206,27 +202,4 @@ func TestMeasureSharedStoresWhenTheEngineStarts(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("nothing was measured")
 	}
-}
-
-func TestMCPMountFailureBlocksStartupAndCanRecover(t *testing.T) {
-	for _, step := range []string{"dyna-mcpfs", "dyna-mcpfs-register"} {
-		t.Run(step, func(t *testing.T) {
-			r := &shareHost{refuseMCP: step}
-			b := shareBoxes(t, r, engineHosts("host"))
-			mounts, err := b.mcpfsMounts(t.Context(), "host", "box")
-			var down box.ShareDown
-			if !errors.As(err, &down) || down.Host != "host" || !strings.Contains(down.Reason, "/box/mcp") || !strings.Contains(down.Reason, "missing FUSE") || len(mounts) != 0 {
-				t.Fatalf("startup ignored missing FUSE: %v %v", mounts, err)
-			}
-			r.refuseMCP = ""
-			mounts, err = b.mcpfsMounts(t.Context(), "host", "box")
-			if err != nil || len(mounts) != 1 || mounts[0].BoxPath != "/run/dyna/mcpfs" || !mounts[0].ReadOnly || !mounts[0].RecursiveBind {
-				t.Fatalf("recovered mount: %v %v", mounts, err)
-			}
-		})
-	}
-}
-
-func fakeMCPHostCommand(command string) bool {
-	return strings.Contains(command, "'dyna-mcpfs'") || strings.Contains(command, "'dyna-mcpfs-register'") || strings.Contains(command, "'dyna-mcpfs-unregister'")
 }

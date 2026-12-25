@@ -112,14 +112,14 @@ func (s *Service) publishAddons(ctx context.Context) {
 	}
 }
 
-// NotifyMCPRefresh wakes every connected compute box to refresh its local room MCP servers and /box/mcp catalog.
+// NotifyMCPRefresh wakes every connected compute box to refresh its local room MCP servers.
 func (s *Service) NotifyMCPRefresh(version uint64) {
 	s.live.NotifyMCPRefresh(version)
 }
 
 // liveMCPGrants resolves the live authorized MCP servers for a caller in room using the single
 // shared EffectiveMCP bundle precedence for the box's audience (boxRoot), then filters out
-// root-only servers when the caller itself does not hold root authority (workflow agents, /box/mcp).
+// root-only servers when the caller itself does not hold root authority (workflow agents and legacy shared reads).
 func (s *Service) liveMCPGrants(room contract.RoomID, boxRoot, allowRootOnly bool) (map[string]contract.Addon, error) {
 	effective, err := s.addons.EffectiveMCP(room, boxRoot)
 	if err != nil {

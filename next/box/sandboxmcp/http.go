@@ -63,7 +63,7 @@ func New(tools []compute.Tool, turn func() contract.TurnID) *Server {
 // long build, and never moves it to a job.
 const callTimeout = 24 * time.Hour
 
-const coreBashDiscoveryNote = " Run Dyna orchestration (`dyna --help`), GitHub (`gh -R owner/repo ...`), and room MCP tools under `/box/mcp` (discover with `/box/mcp/search <query>`, inspect `<tool> --help`, invoke directly). " + contract.SessionRecovery
+const coreBashDiscoveryNote = " Run `dyna --help` for Dyna commands, `dyna web QUERY` for web search, `gh -R owner/repo ...` for GitHub and `dyna mcp search QUERY` for room tools. " + contract.SessionRecovery
 
 // EnableCoreTools marks a session's tools for eager Antigravity loading
 // and embeds self-contained CLI/MCP discovery guidance in the bash tool description
@@ -71,7 +71,7 @@ const coreBashDiscoveryNote = " Run Dyna orchestration (`dyna --help`), GitHub (
 func (s *Server) EnableCoreTools() {
 	for i := range s.list {
 		s.list[i].Meta["antigravity/alwaysLoad"] = true
-		if s.list[i].Name == "bash" && !strings.Contains(s.list[i].Description, "/box/mcp/search") {
+		if s.list[i].Name == "bash" && !strings.Contains(s.list[i].Description, "dyna mcp search") {
 			s.list[i].Description += coreBashDiscoveryNote
 		}
 	}

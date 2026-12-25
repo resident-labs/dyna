@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/room"
 )
 
 func TestTurnEndedByCloseIsNotAFailedTurn(t *testing.T) {

@@ -152,7 +152,7 @@ func TestOnlySelfCompletionEndsATaskTurn(t *testing.T) {
 				sqlExec(t, s.store, `UPDATE task_cycles SET deadline=2 WHERE lead=?`, c.Session)
 			}
 			got, problem := s.TaskDone(ctx, caller, contract.TaskDoneRequest{Summary: "verified"})
-			if got.CompletedTurn != "" || (problem != nil) != (mode == "expired") {
+			if got.CompletedTurn != "" || (problem != nil) != (mode != "stopping") {
 				t.Fatalf("completion: %+v %v", got, problem)
 			}
 			if _, p := s.TurnOutput(ctx, boxCaller(c.Session), contract.TurnOutputRequest{Turn: turn, Outcome: contract.TurnStopped}); p != nil {

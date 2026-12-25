@@ -246,9 +246,9 @@ func TestAnAgentThatStopsTooEarlyIsNudgedAndThenItsBossHears(t *testing.T) {
 	r := newTreeRig(t)
 	r.todo(r.child, "done Fix it", "doing Run all tests", "open Open the PR")
 	r.turn(r.child, "working on it")
-	r.turn(r.lead, "good")
 	r.pass()
 	r.wantTold(r.child) // a job or a CI run gets a minute to show up
+	r.turn(r.lead, "good")
 	r.advance(room.TodoSettle)
 	r.pass()
 	r.wantTold(r.child, nudged)
@@ -293,7 +293,7 @@ func TestNudgesDoNotLoop(t *testing.T) {
 		t.Fatal("its boss heard nothing")
 	}
 	r.turn(r.lead, "noted")
-	if _, e := r.s.Post(r.ctx, asSession(r.lead), contract.PostRequest{Text: "Please go on.", Mentions: []string{"child"}}); e != nil {
+	if _, e := r.s.Post(r.ctx, asSession(r.lead), contract.PostRequest{Room: r.room, Text: "Please go on.", Mentions: []string{"child"}}); e != nil {
 		t.Fatal(e)
 	}
 	r.turn(r.child, "ok")
@@ -312,16 +312,17 @@ func TestWaitingStepsReachTheBossTogether(t *testing.T) {
 		t.Fatal(e)
 	}
 	r.exec("UPDATE boxes SET state='ready',want='run'")
-	r.todo(r.child, "waiting Run all tests: the CI runner is down", "open Open the PR")
 	r.turn(r.child, "waiting")
 	r.turn(r.lead, "good")
+	r.todo(r.child, "waiting Run all tests: the CI runner is down", "open Open the PR")
 	r.advance(5 * time.Minute)
+	first := r.now()
 	r.todo(other.Session, "waiting Read the log: access to the host", "waiting Pick a name: @user")
 	r.turn(other.Session, "waiting")
 	r.turn(r.lead, "good")
 	r.pass()
 	r.wantTold(r.lead)
-	r.advance(room.TodoWait - 5*time.Minute)
+	r.advance(room.TodoWait - 5*time.Minute - r.now().Sub(first))
 	r.pass()
 	r.wantTold(r.lead, "child has been waiting for 30 minutes on “Run all tests”: the CI runner is down.\nother has been waiting for 25 minutes on “Read the log”: access to the host.")
 	r.wantTold(r.child)
@@ -373,7 +374,7 @@ func TestAMessageThatIsBeingAnsweredCountsAsRunning(t *testing.T) {
 	r.todo(r.root, "open Write the report")
 	r.notice(r.root)
 	r.turn(r.root, "")
-	if _, e := r.s.Post(r.ctx, asSession(r.root), contract.PostRequest{Text: "How far are you?", Mentions: []string{"lead"}}); e != nil {
+	if _, e := r.s.Post(r.ctx, asSession(r.root), contract.PostRequest{Room: r.room, Text: "How far are you?", Mentions: []string{"lead"}}); e != nil {
 		t.Fatal(e)
 	}
 	r.advance(room.TodoSettle)

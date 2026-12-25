@@ -194,6 +194,12 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		return nil, &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
 	}
 	workspace, probeError, recovered := contract.ComputeFailureOf(ctx)
+	// An older agent probes the retired catalog mount on each reconnect. If
+	// its daemon died, end that agent instead of waiting for it to recover.
+	// The lifecycle recreates the stale container on its existing volume.
+	if workspace != "" && binary != "" && s.binary != "" && binary != s.binary && strings.Contains(probeError, "/mcp") {
+		return nil, &contract.Error{Code: contract.ErrConflict, Message: "restart the outdated workspace without its retired MCP mount"}
+	}
 	if current.State == contract.BoxReady && workspace != "" {
 		if _, ok, err := s.store.CheckSessionWorkspace(ctx, session.ID, workspace); err != nil {
 			return nil, failure(err)
@@ -215,7 +221,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			// Older links may lack the header entirely. They cannot mark it ready.
 			reason := probeError
 			if workspace == "" {
-				return nil, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for a workspace with dyna, gh and /box/mcp"}
+				return nil, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for a workspace with dyna and gh"}
 			}
 			event, err := s.engineEvent(session.Room, contract.BoxChanged{Box: current.ID, Session: session.ID, Host: current.Host, From: contract.BoxStarting, To: contract.BoxFailed, Cause: contract.CauseStartFailed, Reason: reason})
 			if err != nil {

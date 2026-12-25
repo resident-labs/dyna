@@ -177,7 +177,7 @@ UPDATE sessions SET shell_jobs=1 WHERE id='other'`); err != nil {
 	for _, item := range batch["s"] {
 		kinds = append(kinds, string(item.Kind)+" "+item.ID)
 	}
-	want := []string{"turn t", "host_job job_a", "2 steps left on its list", "pr repo#1", "child c"}
+	want := []string{"turn t", "host_job job_a", "todo 2", "pr repo#1", "child c"}
 	if !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("order %v", kinds)
 	}
@@ -196,7 +196,7 @@ func TestBoxStopAndTheClosesAgreeWithTheList(t *testing.T) {
 		stops, week, evicts bool
 	}{
 		{"nothing", "", true, true, true},
-		{"steps left", addTodo, true, false, false},
+		{"steps left", addTodo, true, false, true},
 		{"pr", addPR, true, false, true},
 		{"issue", "INSERT INTO issue_owners(repo,number,session,url,title,author,state) VALUES('repo',2,'s','u','t','a','open')", true, true, true},
 		{"question", "INSERT INTO questions(id,room,session,text,state,asked_at) VALUES('q','r','s','why','pending',0)", true, false, false},
@@ -369,7 +369,7 @@ func TestHeldSessionsDoNotFillTheCandidateLimit(t *testing.T) {
 	for i := range 300 {
 		if _, err := s.writer.Exec(fmt.Sprintf(`INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('h%d','r','h%d','root','p','open','',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('bh%d','h%d','','agent','stopped','','',0,1,'stop');
-INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',%d,'h%d','x','y','active',0,0)`, i, i, i, i, 100+i, i)); err != nil {
+INSERT INTO todos(session,steps) VALUES('h%d','[{"text":"x","state":"open"}]')`, i, i, i, i, i)); err != nil {
 			t.Fatal(err)
 		}
 	}

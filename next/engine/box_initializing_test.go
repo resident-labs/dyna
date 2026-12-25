@@ -119,7 +119,7 @@ func TestWorkspaceProbeFailsOnlyTheMatchingStartup(t *testing.T) {
 		}
 		fail := func(workspace string) {
 			t.Helper()
-			probe := contract.WithComputeFailure(ctx, workspace, "preserved existing file /box/mcp; move it aside and refresh", nil)
+			probe := contract.WithComputeFailure(ctx, workspace, "missing gh", nil)
 			if _, p := s.BoxChannel(probe, caller, "bin"); p == nil {
 				t.Fatal("unready workspace opened the channel")
 			}
@@ -137,7 +137,7 @@ func TestWorkspaceProbeFailsOnlyTheMatchingStartup(t *testing.T) {
 			}
 		} else {
 			fail("fresh")
-			if current, err := s.store.Box(ctx, session.Box); err != nil || current.State != contract.BoxFailed || current.Reason != "preserved existing file /box/mcp; move it aside and refresh" {
+			if current, err := s.store.Box(ctx, session.Box); err != nil || current.State != contract.BoxFailed || current.Reason != "missing gh" {
 				t.Fatalf("failed probe not visible: %+v %v", current, err)
 			}
 		}

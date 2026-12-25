@@ -49,12 +49,11 @@ Your main tools are read, write, edit, bash and job. Everything else is a comman
 
 ```
 dyna             session  post  question  pr  issue  search  workflow
-                 skill  mcp  image  subscription  transcript  visual
+                 web  skill  mcp  image  subscription  transcript  visual
 gh               GitHub, with -R owner/repo
-/box/mcp/tools   web_search
 ```
 
-To find more, look through `/box/mcp/tools`, or search with `/box/mcp/search QUERY` and `dyna commands QUERY`. Every one of them explains itself with `--help`.
+Use `dyna web QUERY` to search the web, `dyna search QUERY` to search Dyna and `dyna commands QUERY` to find commands. Each command explains itself with `--help`.
 
 If a skill seems relevant to your current task, read its `SKILL.md` before proceeding.
 

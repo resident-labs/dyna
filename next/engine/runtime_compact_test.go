@@ -98,7 +98,7 @@ func TestCompactRuntimeUsesSettledDeliveries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Latest owner input: Only adjust unmatched rows", "March ledger", "Reconciled 41 rows", "Package report next", "Published the audit trail", "July fiscal year", "[masked]", "receipts in Euros", "ship the port", "the port is merged", "resolve remaining conflicts"} {
+	for _, want := range []string{"Latest owner input: Only adjust unmatched rows", "March ledger", "Reconciled 41 rows", "Package report next", "Published the audit trail", "July fiscal year", "[masked]", "receipts in Euros", "resolve remaining conflicts"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)
 		}
@@ -178,7 +178,7 @@ func TestRuntimeCompactionBackwardWindows(t *testing.T) {
 
 func TestCompactRuntimeBudgets(t *testing.T) {
 	large := strings.Repeat("🧾", 5000)
-	n := runtimeNotes{request: "Latest input " + large + " last correction", result: "Verified " + large, goal: "Open work " + large, compact: "July " + large, recent: []string{large, large, large}}
+	n := runtimeNotes{request: "Latest input " + large + " last correction", result: "Verified " + large, todo: "Open work " + large, compact: "July " + large, recent: []string{large, large, large}}
 	got, err := n.render(t.Context(), "Earlier "+large)
 	if err != nil {
 		t.Fatal(err)

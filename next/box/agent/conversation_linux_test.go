@@ -606,7 +606,7 @@ func testConversation(t *testing.T, adapter contract.Harness, silent bool) {
 		all := string(requests[0].System) + requests[3].AllText()
 		for _, request := range requests {
 			names := requestTools(t, request)
-			if !slices.Equal(names, []string{"bash", "edit", "job", "read", "write"}) {
+			if !slices.Equal(names, []string{"bash", "edit", "job", "read", "todo", "write"}) {
 				t.Errorf("provider menu: %v", names)
 			}
 		}

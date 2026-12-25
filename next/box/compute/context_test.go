@@ -84,7 +84,7 @@ func TestRoomToolsAreASectionOfTheirOwn(t *testing.T) {
 	s.Handle(context.Background(), contract.ComputeCall{ID: "c1", Workspace: "w1", Turn: "turn_a", Context: true})
 	sections := a.wait(t, "c1").Context
 	last := sections[len(sections)-1]
-	if last.Key != contract.ContextRoomTools || !strings.Contains(last.Text, "tool00") || strings.Contains(last.Text, tools[roomToolsShown]) || !strings.HasSuffix(last.Text, "and 2 more.") {
+	if last.Key != contract.ContextRoomTools || !strings.Contains(last.Text, "dyna mcp invoke") || !strings.Contains(last.Text, "tool00") || strings.Contains(last.Text, tools[roomToolsShown]) || !strings.HasSuffix(last.Text, "and 2 more.") {
 		t.Fatalf("%+v", last)
 	}
 }

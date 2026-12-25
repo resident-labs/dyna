@@ -316,7 +316,7 @@ type SessionSummary struct {
 	Host         HostName        `json:"host,omitempty"` // the machine holding the live box; empty before placement and once the box is deleted
 	Computer     ComputerState   `json:"computer"`
 	Goal         string          `json:"goal"`
-	Steps        []TodoStep      `json:"steps"`                  // its list, empty when it keeps none
+	Steps        []TodoStep      `json:"steps,omitempty"`        // its list, if it keeps one
 	Turn         TurnID          `json:"turn,omitempty"`         // the running turn; a failed or lost box runs none, whatever it left open
 	Activity     string          `json:"activity,omitempty"`     // the running turn's latest TurnActivity label
 	ActivityKind ActivityKind    `json:"activityKind,omitempty"` // the kind of that activity, set with it

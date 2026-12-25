@@ -148,7 +148,7 @@ func TestSilentCheckpointRestoresInstructionsOnAcceptedPrompt(t *testing.T) {
 		if restores != want || strings.Contains(got, "stale skill") || strings.Contains(got, "[Context update]") || strings.Contains(got, c.SessionPrefix) {
 			t.Fatalf("restores=%d, prompt=%s", restores, got)
 		}
-		for _, part := range []string{"<dyna_instructions>\nYour role: root", "<project_context>", project, "current project rules", "<skills>\navailable: audit", "<loaded_skills>\nfresh skill", "<dyna_goal>\nfinish work", "<user_request>"} {
+		for _, part := range []string{"<dyna_instructions>\nYour role: root", "<project_context>", project, "current project rules", "<skills>\navailable: audit", "<loaded_skills>\nfresh skill", "<dyna_todos>\nfinish work", "<user_request>"} {
 			if strings.Count(got, part) != 1 {
 				t.Fatalf("expected %q once in %s", part, got)
 			}
@@ -178,7 +178,7 @@ func TestSilentCheckpointRestoresInstructionsOnAcceptedPrompt(t *testing.T) {
 	sections[1].Text, sections[2].Text = "next goal", "fresh skill"
 	h.SetPromptSections(ctx, sections)
 	start(t, h, "resumed", input(5, "say resumed"))
-	if got := lastPrompt(t, r); restores != 2 || !strings.Contains(got, "[Context update]\nChanged section dyna_goal:") || strings.Contains(got, "<dyna_instructions>") {
+	if got := lastPrompt(t, r); restores != 2 || !strings.Contains(got, "[Context update]\nChanged section dyna_todos:") || strings.Contains(got, "<dyna_instructions>") {
 		t.Fatal(restores, got)
 	}
 	sections[1].Text = "finish work"

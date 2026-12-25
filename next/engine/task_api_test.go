@@ -129,7 +129,7 @@ func TestTaskAssignmentSurvivesRestart(t *testing.T) {
 	}
 	var notices int
 	var text string
-	if err := st.Read().QueryRow(`SELECT count(*),coalesce(max(json_extract(e.body,'$.text')),'') FROM deliveries d JOIN events e ON d.seq=e.seq WHERE d.to_id=? AND e.type='session.notice' AND d.wake=1`, root.Session).Scan(&notices, &text); err != nil || notices != 1 || !strings.Contains(text, "adapter ready") || !strings.Contains(text, "1 open items") {
+	if err := st.Read().QueryRow(`SELECT count(*),coalesce(max(json_extract(e.body,'$.text')),'') FROM deliveries d JOIN events e ON d.seq=e.seq WHERE d.to_id=? AND e.type='session.notice' AND d.wake=1`, root.Session).Scan(&notices, &text); err != nil || notices != 1 || !strings.Contains(text, "Its list still has 1 open step, “verify handoff”.") {
 		t.Fatalf("%d root reports: %q %v", notices, text, err)
 	}
 	again, e := s.TaskStart(ctx, root, req)

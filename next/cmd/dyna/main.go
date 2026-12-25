@@ -9,11 +9,11 @@ import (
 	"os/signal"
 	"syscall"
 
+	"strings"
+
 	"github.com/resident-labs/dyna/box/agent"
-	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/tools"
 	"github.com/resident-labs/dyna/harness/agy"
-	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -70,15 +70,7 @@ func newRootCmdForScope(scope cliScope) *cobra.Command {
 	var socket string
 	root.PersistentFlags().StringVar(&socket, "socket", defaultSocket(), "Engine socket")
 	addCLI(root, func() client { return newClient(socket) })
-	web := &cobra.Command{Use: "web", Short: "Open the web UI or search the web", Long: "If the engine runs on another machine, forward its port first, for example ssh -L 7790:127.0.0.1:7790 <user>@<host>. Run dyna web on that machine and open the printed URL here.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		r, err := call[contract.WebLoginRequest, contract.WebLoginResponse](cmd.Context(), newClient(socket), contract.MethodWebLogin, contract.WebLoginRequest{})
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), r.URL)
-		return err
-	}}
-	web.AddCommand(webSearchCommand(func() *socketClient { return newClient(socket) }))
+	web := webSearchCommand(func() *socketClient { return newClient(socket) }, scope)
 	root.AddCommand(addonCommands(func() *socketClient { return newClient(socket) })...)
 	root.AddCommand(imageCommands(func() *socketClient { return newClient(socket) }))
 	root.AddCommand(taskCommand(func() *socketClient { return newClient(socket) }))
@@ -87,7 +79,7 @@ func newRootCmdForScope(scope cliScope) *cobra.Command {
 	root.AddCommand(proxyCommand(func() *socketClient { return newClient(socket) }))
 	root.AddCommand(ciEgressCommand())
 	root.AddCommand(signingCommand(func() *socketClient { return newClient(socket) }))
-	root.AddCommand(shareCommand(), mcpfsCommand())
+	root.AddCommand(shareCommand())
 	root.AddCommand(navigationCommands(func() *socketClient { return newClient(socket) })...)
 	root.AddCommand(buildCacheCommand(), stageBinaryCommand(), runtimeUpgradeCommand(&socket))
 	addEngine(root)
@@ -107,6 +99,9 @@ func newRootCmdForScope(scope cliScope) *cobra.Command {
 				cmd.Short = b.Help
 			}
 		}
+	}
+	if scope == scopeOwner {
+		web.Short = "Open the web UI or search the web"
 	}
 	applyHelpScope(root, scope)
 	return root

@@ -656,10 +656,10 @@ func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 		return "<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path=\"" + agents + "\">\n" + rule + "\n</project_instructions>\n</project_context>"
 	}
 	ctx := context.Background()
-	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "ship it"}})
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_todos", Text: "ship it"}})
 	start(t, h, "t1", input(1, "say a"))
 	start(t, h, "t2", input(2, "say b"))
-	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "ship it"}, {Key: "dyna_time", Text: "noon"}})
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_todos", Text: "ship it"}, {Key: "dyna_time", Text: "noon"}})
 	start(t, h, "t3", input(3, "say c"))
 	// An AGENTS.md edit reaches the running session at its next prompt.
 	if err := os.WriteFile(agents, []byte("rule b"), 0o644); err != nil {
@@ -668,7 +668,7 @@ func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 	start(t, h, "t4", input(4, "say d"))
 	got := r.prompts(t)
 	// First prompt holds PiG's ordered head, then the request and runtime info.
-	if len(got[0]) != 2 || !strings.HasPrefix(got[0][0], "<dyna_instructions>\nbe Dyna\n\n"+transportNote+"\n\n"+project("rule a")+"\n\n<dyna_goal>\nship it\n</dyna_goal>\n</dyna_instructions>\n\n<user_request>\nsay a") ||
+	if len(got[0]) != 2 || !strings.HasPrefix(got[0][0], "<dyna_instructions>\nbe Dyna\n\n"+transportNote+"\n\n"+project("rule a")+"\n\n<dyna_todos>\nship it\n</dyna_todos>\n</dyna_instructions>\n\n<user_request>\nsay a") ||
 		!strings.HasPrefix(got[0][1], "<runtime_info>") {
 		t.Fatalf("first prompt = %q", got[0])
 	}
@@ -695,11 +695,11 @@ func TestAChangedSectionGoesAsADiffAndIsMirroredAsPiGRecordsIt(t *testing.T) {
 	goal := "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine"
 	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "project_context", Text: goal}, {Key: "dyna_time", Text: "noon"}})
 	start(t, h, "t1", input(1, "say a"))
-	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "project_context", Text: strings.Replace(goal, "two", "2", 1) + "\nten"}, {Key: "dyna_goal", Text: "ship it"}})
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "project_context", Text: strings.Replace(goal, "two", "2", 1) + "\nten"}, {Key: "dyna_todos", Text: "ship it"}})
 	start(t, h, "t2", input(2, "say b"))
 	got := r.prompts(t)
 	want := "[Context update]\nChanged section project_context:\n@@ -1,6 +1,6 @@\n <project_context>\n one\n-two\n+2\n three\n four\n five\n@@ -8,4 +8,5 @@\n seven\n eight\n nine\n+ten\n </project_context>\n\n" +
-		"New section dyna_goal:\n<dyna_goal>\nship it\n</dyna_goal>\n\nRemoved section dyna_time.\n[/Context update]"
+		"New section dyna_todos:\n<dyna_todos>\nship it\n</dyna_todos>\n\nRemoved section dyna_time.\n[/Context update]"
 	if len(got[1]) != 2 || got[1][0] != want || got[1][1] != "say b" {
 		t.Fatalf("second prompt = %q", got[1])
 	}
@@ -1326,7 +1326,7 @@ func TestActivityWithNoTurnIsMirrored(t *testing.T) {
 func TestAnOverlappingSteerCarriesOnlyWhatIsNew(t *testing.T) {
 	h, _, _ := open(t, nil, func(c *Config) { c.Instructions = "be brief" })
 	ctx := context.Background()
-	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "ship it"}})
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_todos", Text: "ship it"}})
 	h.mu.Lock()
 	p := h.p
 	h.mu.Unlock()
@@ -1335,17 +1335,17 @@ func TestAnOverlappingSteerCarriesOnlyWhatIsNew(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(mustJSON(first)), "be brief") || !strings.Contains(string(mustJSON(first)), "dyna_goal") || !strings.Contains(string(mustJSON(first)), "runtime_info") {
+	if !strings.Contains(string(mustJSON(first)), "be brief") || !strings.Contains(string(mustJSON(first)), "dyna_todos") || !strings.Contains(string(mustJSON(first)), "runtime_info") {
 		t.Fatalf("first = %s", mustJSON(first))
 	}
 	// The first prompt is still in flight: the steer repeats nothing it offered, and carries no instructions or runtime info.
-	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "ship it"}, {Key: "dyna_time", Text: "noon"}})
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_todos", Text: "ship it"}, {Key: "dyna_time", Text: "noon"}})
 	steer, _, _, _, err := h.promptBlocks(tn, []contract.TurnInput{input(2, "also")}, p, h.sessionID, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := string(mustJSON(steer))
-	if strings.Contains(got, "be brief") || strings.Contains(got, "runtime_info") || strings.Contains(got, "dyna_goal") || !strings.Contains(got, "dyna_time") || !strings.Contains(got, "also") {
+	if strings.Contains(got, "be brief") || strings.Contains(got, "runtime_info") || strings.Contains(got, "dyna_todos") || !strings.Contains(got, "dyna_time") || !strings.Contains(got, "also") {
 		t.Fatalf("steer = %s", got)
 	}
 }
@@ -1433,7 +1433,7 @@ func TestAgysQuestionsAreAnsweredCancelled(t *testing.T) {
 func TestAnOlderPromptsLateCommitDoesNotOverwriteANewerOne(t *testing.T) {
 	h, _, _ := open(t, nil, nil)
 	ctx := context.Background()
-	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "v1"}})
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_todos", Text: "v1"}})
 	h.mu.Lock()
 	p := h.p
 	h.mu.Unlock()
@@ -1442,7 +1442,7 @@ func TestAnOlderPromptsLateCommitDoesNotOverwriteANewerOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "v2"}})
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_todos", Text: "v2"}})
 	_, _, commitB, _, err := h.promptBlocks(tn, []contract.TurnInput{input(2, "also")}, p, h.sessionID, true)
 	if err != nil {
 		t.Fatal(err)
@@ -1451,10 +1451,10 @@ func TestAnOlderPromptsLateCommitDoesNotOverwriteANewerOne(t *testing.T) {
 	h.mu.Lock()
 	commitB(false)
 	commitA(false)
-	got := h.told.context["dyna_goal"]
+	got := h.told.context["dyna_todos"]
 	h.mu.Unlock()
-	if got != "<dyna_goal>\nv2\n</dyna_goal>" {
-		t.Fatalf("told dyna_goal = %q, want v2", got)
+	if got != "<dyna_todos>\nv2\n</dyna_todos>" {
+		t.Fatalf("told dyna_todos = %q, want v2", got)
 	}
 }
 

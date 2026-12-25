@@ -635,12 +635,12 @@
       default: return reason ? waits[reason] : starting(id) ? store?.startLine(id) ?? "Starting" : store?.boxes.get(id) === "stopped" ? "Asleep" : "";
     }
   };
-  // A row's line: what needs the owner, else what the session works on.
-  const rowLine = (id: string) => status(id) || stepLine(id);
-  // What a quiet session works on, for its row in the list: the step that waits for the user, the step it is on, or what it was started for.
-  const stepLine = (id: string) => {
-    const steps = store?.todos.get(id), asks = steps?.find(forUser);
-    return asks ? `${waitingFor(asks)} · ${asks.text}` : currentStep(steps) || store?.sessions.get(id)?.goal || "";
+  // A row's line: what needs the user, else the step the session is on, else what it was started for.
+  // A step that waits for the user also comes before what an agent waits for on the side.
+  const rowLine = (id: string) => {
+    const steps = store?.todos.get(id), asks = steps?.find(forUser), now = store?.status(id);
+    if (asks && (now === "idle" || now === "background")) return `${waitingFor(asks)} · ${asks.text}`;
+    return status(id) || currentStep(steps) || store?.sessions.get(id)?.goal || "";
   };
   // A DM's header says the status word in every state, as the live line can be scrolled out of view; the live line and
   // About say what the session does. A failed session has no live line, so the header gives its reason.

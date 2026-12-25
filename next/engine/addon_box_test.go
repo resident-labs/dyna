@@ -271,7 +271,7 @@ func TestAddonsInARealBox(t *testing.T) {
 	upstream.mu.Lock()
 	upstream.tools["task-tools"] = []crewTool{
 		{"read", toolInput("path", "/box/pi/skills/dyna-extend/SKILL.md")},
-		{"bash", toolInput("command", `/box/mcp/extra/tools/echo '{"text":"hello"}'`)},
+		{"bash", toolInput("command", `dyna mcp invoke --server extra --tool echo '{"text":"hello"}'`)},
 	}
 	upstream.mu.Unlock()
 	world.ask(worker, "task-tools")

@@ -85,8 +85,8 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 			t.Fatalf("cold-start core TurnStart leaked %q:\n%s", forbidden, first.Instructions)
 		}
 	}
-	if !strings.Contains(first.Instructions, "/box/mcp") {
-		t.Fatalf("cold-start core TurnStart missing /box/mcp:\n%s", first.Instructions)
+	if !strings.Contains(first.Instructions, "dyna web QUERY") {
+		t.Fatalf("cold-start core TurnStart missing dyna web QUERY:\n%s", first.Instructions)
 	}
 
 	// Settle turn 1 so the worker is warm and idle for turn 2.
@@ -96,7 +96,7 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 		t.Fatalf("settle turn 1: %v", p)
 	}
 
-	// Simulate compute readiness loss (e.g. box replaced onto host without usable FUSE)
+	// Simulate compute readiness loss (e.g. gh temporarily unavailable)
 	// while the live core worker is still attached.
 	session, err := s.store.Session(ctx, sid)
 	if err != nil {
@@ -119,7 +119,7 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 	client := &http.Client{Transport: transport}
 	failed, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://dyna/v1/box/channel?binary=bin2", nil)
 	failed.Header.Set(contract.ComputeWorkspaceHeader, "compute")
-	failed.Header.Set(contract.ComputeFailureHeader, url.QueryEscape("missing /box/mcp/search"))
+	failed.Header.Set(contract.ComputeFailureHeader, url.QueryEscape("missing gh"))
 	stream, err := client.Do(failed)
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 	}
 	seen := false
 	for _, input := range second.Inputs {
-		if strings.Contains(input.Text, "missing /box/mcp/search") {
+		if strings.Contains(input.Text, "missing gh") {
 			seen = true
 		}
 	}
@@ -192,7 +192,26 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 	if second.Turn != assigned.Turn || second.Turn == first.Turn {
 		t.Fatalf("recovered turn = %q (first=%q)", second.Turn, first.Turn)
 	}
-	if strings.Contains(second.Instructions, "Boxes have no gh") || !strings.Contains(second.Instructions, "/box/mcp") {
+	if strings.Contains(second.Instructions, "Boxes have no gh") || !strings.Contains(second.Instructions, "dyna web QUERY") {
 		t.Fatalf("recovered core TurnStart has wrong instructions:\n%s", second.Instructions)
+	}
+}
+
+func TestRetiredMountFailureEndsOldAgent(t *testing.T) {
+	s, room, _, _ := agySetup(t)
+	ctx := t.Context()
+	sid := startOn(t, s, room, "retired-mount", "other", "host")
+	readySession(t, s, sid)
+	caller := boxCaller(sid)
+	if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{ComputeOnly: true, Workspace: "compute", Conversations: true}); p != nil {
+		t.Fatal(p)
+	}
+	s.binary = "current"
+	broken := contract.WithComputeFailure(ctx, "compute", "missing /run/dyna/mcpfs/mcpfs.sock", nil)
+	if _, p := s.BoxChannel(broken, caller, "prior"); p == nil || p.Code != contract.ErrConflict {
+		t.Fatalf("retired mount accepted: %v", p)
+	}
+	if _, p := s.BoxChannel(contract.WithComputeCoreReady(ctx, true), caller, "prior"); p != nil {
+		t.Fatalf("healthy old box refused: %v", p)
 	}
 }

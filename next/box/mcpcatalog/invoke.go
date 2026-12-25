@@ -1,4 +1,4 @@
-package mcpfs
+package mcpcatalog
 
 import (
 	"bytes"
@@ -12,7 +12,7 @@ import (
 )
 
 // Invocation is CLI input, never authority. The engine must authorize the
-// server and tool against the caller's current scope, even for mounted scripts.
+// server and tool against the caller's current scope.
 type Invocation struct {
 	Server, Tool, Binding string
 	Pretty                bool

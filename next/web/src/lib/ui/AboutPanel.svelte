@@ -223,7 +223,7 @@
   .mark.doing::before { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
   .mark.waiting::before { border-style: dashed; }
   /* A step that waits for the user is the one thing here they have to do. */
-  .asks .mark, .asks .when { color: var(--warning); }
+  .asks .mark, .asks .when { color: var(--attention); }
   a, button { padding: 0; border: 0; border-radius: 4px; background: none; color: var(--focus); font: inherit; text-decoration: none; cursor: pointer; }
   .endnote { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 12px; }
   .end-actions { display: flex; flex-wrap: wrap; gap: 4px 12px; }

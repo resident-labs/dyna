@@ -49,7 +49,7 @@ const agyWebSearch = "# Web search\n\nYou can use Antigravity’s native `search
 var SessionPrefix = strings.TrimSpace(shared)
 
 // CoreAgent is a workflow agent's prompt. It cannot write to anyone, so it leaves out messages and git, and never names its parent's commands.
-var CoreAgent = strings.Join([]string{section(0), section(1), section(3), section(6), strings.TrimSpace(agentTools)}, "\n\n")
+var CoreAgent = strings.Join([]string{section(0), section(1), section(3), section(7), strings.TrimSpace(agentTools)}, "\n\n")
 
 // section is the shared text's nth part: the intro, then one for each heading.
 func section(n int) string {

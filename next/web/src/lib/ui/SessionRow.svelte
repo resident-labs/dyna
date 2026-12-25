@@ -19,14 +19,14 @@
 
 <SessionFace {name} {root} {dot} {mark} />
 <span class="who"><span class="head"><span class="name" class:quiet style:--hue={hue(name)}>{name}</span>{#if progress}<span class="progress" class:asks={progress.asks} title={`${progress.done} of ${progress.total} steps done${progress.asks ? ", one waits for you" : ""}`}>{progress.done}/{progress.total}</span>{/if}</span>
-  {#if line || state === "failed"}<span class="line" title={line} class:split={state === "failed"} class:ask={state === "waiting" || progress?.asks && state === "idle"}>{#if state === "failed"}<StatusPill tone="failed" word label="Failed" />{#if line}<span class="reason">{` · ${line}`}</span>{/if}{:else}{line}{/if}</span>{/if}</span>
+  {#if line || state === "failed"}<span class="line" title={line} class:split={state === "failed"} class:ask={state === "waiting" || progress?.asks && (state === "idle" || state === "background")}>{#if state === "failed"}<StatusPill tone="failed" word label="Failed" />{#if line}<span class="reason">{` · ${line}`}</span>{/if}{:else}{line}{/if}</span>{/if}</span>
 
 <style>
   .who { flex: 1; min-width: 0; display: grid; line-height: 1.3; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 14px; color: oklch(var(--id-name) var(--hue)); }
   .head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
   .progress { flex: none; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
-  .asks { color: var(--warning); font-weight: 600; }
+  .asks { color: var(--attention); font-weight: 600; }
   .name.quiet { color: var(--text); }
   .line { min-width: 0; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .split { display: flex; }

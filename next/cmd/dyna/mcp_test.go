@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/resident-labs/dyna/box/mcpfs"
+	"github.com/resident-labs/dyna/box/mcpcatalog"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -91,12 +91,12 @@ func TestMCPInvokeReadShowAndSearchCLI(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			_ = json.NewEncoder(w).Encode(contract.MCPReadResponse{Data: []byte("raw:" + req.Server + ":" + req.URI)})
 		case contract.MCPCatalogPath:
-			servers := []mcpfs.Server{
+			servers := []mcpcatalog.Server{
 				{
 					Binding: "b1",
 					Name:    "secret",
-					Tools:   []mcpfs.Tool{{Name: "rotate", Description: "Rotate root secret", InputSchema: json.RawMessage(`{"type":"object","properties":{"key":{"type":"string"}}}`)}},
-					Resources: []mcpfs.Resource{
+					Tools:   []mcpcatalog.Tool{{Name: "rotate", Description: "Rotate root secret", InputSchema: json.RawMessage(`{"type":"object","properties":{"key":{"type":"string"}}}`)}},
+					Resources: []mcpcatalog.Resource{
 						{URI: "secret://vault.txt", Name: "vault", Description: "Root vault"},
 						{URI: "skill://root-ops/SKILL.md", Skill: true, SkillName: "root-ops", SkillDescription: "Root operations"},
 					},
@@ -197,17 +197,6 @@ func TestMCPInvokeReadShowAndSearchCLI(t *testing.T) {
 		t.Fatalf("mcp show secret rotate output = %q err=%v", out, err)
 	}
 
-	// 11. mcp search via explicit --index (emitted by mounted /box/mcp/search; local, no engine roundtrip).
-	script := filepath.Join(dir, "search")
-	content := "#!/bin/bash\nexec dyna mcp search --index \"$0\" \"$@\"\n#[\"tools/lookup\",\"lookup\\u0000lookup\\u0000look up docs\"]\n#[\"resources/docs/guide.md\",\"guide.md\\u0000guide\\u0000manual\"]\n"
-	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	out, stderr, err = runCLI(scopeBox, "mcp", "search", "--index", script, "--tools", "lookup")
-	if err != nil || strings.TrimSpace(out) != "tools/lookup" {
-		t.Fatalf("mcp search --index: out=%q stderr=%q err=%v", out, stderr, err)
-	}
-
 	// 12. Direct `dyna mcp search` queries /v1/mcp.catalog even when query matches an existing local file name!
 	ordinaryFile := filepath.Join(dir, "root")
 	if err := os.WriteFile(ordinaryFile, []byte("not an index"), 0o600); err != nil {
@@ -215,44 +204,20 @@ func TestMCPInvokeReadShowAndSearchCLI(t *testing.T) {
 	}
 	t.Chdir(dir)
 	out, stderr, err = runCLI(scopeBox, "mcp", "search", "root")
-	if err != nil || !strings.Contains(out, "tools/rotate") || !strings.Contains(out, "skills/root-ops/SKILL.md") {
+	if err != nil || !strings.Contains(out, "tool\tsecret\trotate") || !strings.Contains(out, "skill\tsecret\tskill://root-ops/SKILL.md") {
 		t.Fatalf("mcp search catalog with colliding filename: out=%q stderr=%q err=%v", out, stderr, err)
 	}
 
-	// 13. Built-in dyna/web_search dispatches through scoped web.search without touching /v1/mcp.invoke.
-	beforeCalls := webSearchCalls
-	out, stderr, err = runCLI(scopeBox, "mcp", "invoke", "--server", "dyna", "--tool", "web_search", "--fields", "query", "string", "go 1.24", "limit", "integer", "3")
-	if err != nil || stderr != "" || webSearchCalls != beforeCalls+1 {
-		t.Fatalf("builtin web_search invoke: err=%v stderr=%q calls=%d out=%q", err, stderr, webSearchCalls-beforeCalls, out)
-	}
-	if gotWebSearch.Query != "go 1.24" || gotWebSearch.Limit != 3 {
-		t.Fatalf("unexpected web.search request: %+v", gotWebSearch)
-	}
-	var wsResp contract.WebSearchResponse
-	if err := json.Unmarshal([]byte(out), &wsResp); err != nil || wsResp.Provider != contract.WebSearchBrave || len(wsResp.Results) != 1 || wsResp.Results[0].URL != "https://go.dev/doc/" {
-		t.Fatalf("unexpected web_search output: %q err=%v", out, err)
-	}
-	// Pretty-printed JSON and raw JSON input.
-	out, stderr, err = runCLI(scopeAgent, "mcp", "invoke", "--server", "dyna", "--tool", "web_search", "--pretty", `{"query":"pretty"}`)
-	if err != nil || stderr != "" || !strings.Contains(out, "\n  \"provider\": \"brave\"") {
-		t.Fatalf("builtin web_search pretty output: %q stderr=%q err=%v", out, stderr, err)
-	}
-	// Unknown JSON field is rejected before calling the socket.
-	beforeCalls = webSearchCalls
-	if _, _, err := runCLI(scopeBox, "mcp", "invoke", "--server", "dyna", "--tool", "web_search", `{"query":"ok","extra":1}`); err == nil || webSearchCalls != beforeCalls {
-		t.Fatalf("unknown field should fail locally without calling web.search: err=%v calls=%d", err, webSearchCalls-beforeCalls)
-	}
-	// Non-builtin tool on dyna or unexpected --binding does NOT dispatch to web.search.
-	beforeCalls = webSearchCalls
-	if _, _, err := runCLI(scopeBox, "mcp", "invoke", "--server", "dyna", "--tool", "other", `{}`); err != nil || webSearchCalls != beforeCalls || got.Server != "dyna" || got.Tool != "other" {
-		t.Fatalf("non-builtin dyna tool should fall through to normal MCP invoke: err=%v calls=%d got=%+v", err, webSearchCalls-beforeCalls, got)
-	}
-	beforeCalls = webSearchCalls
-	if _, _, err := runCLI(scopeBox, "mcp", "invoke", "--server", "dyna", "--tool", "web_search", "--binding", "unexpected", `{"query":"ok"}`); err != nil || webSearchCalls != beforeCalls || got.Binding != "unexpected" {
-		t.Fatalf("unexpected binding should not use builtin web.search shortcut: err=%v calls=%d got=%+v", err, webSearchCalls-beforeCalls, got)
+	// Web search is a command on both shell sockets.
+	for _, scope := range []cliScope{scopeBox, scopeAgent} {
+		before := webSearchCalls
+		out, stderr, err = runCLI(scope, "web", "go 1.24", "--limit", "3")
+		if err != nil || stderr != "" || webSearchCalls != before+1 || gotWebSearch.Query != "go 1.24" || gotWebSearch.Limit != 3 || !strings.Contains(out, "https://go.dev/doc/") {
+			t.Fatalf("web in %s: %s %s %v %+v", scope, out, stderr, err, gotWebSearch)
+		}
 	}
 	// Room server with colliding tool name `web_search` still routes through normal MCP invoke.
-	beforeCalls = webSearchCalls
+	beforeCalls := webSearchCalls
 	if _, _, err := runCLI(scopeBox, "mcp", "invoke", "--server", "brave", "--tool", "web_search", `{"query":"room"}`); err != nil || webSearchCalls != beforeCalls || got.Server != "brave" || got.Tool != "web_search" {
 		t.Fatalf("room server web_search should route to MCP invoke: err=%v calls=%d got=%+v", err, webSearchCalls-beforeCalls, got)
 	}
@@ -263,7 +228,7 @@ func TestMCPInvokeReadShowAndSearchCLI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("mcp --help (%s): %v", sc, err)
 		}
-		for _, sub := range []string{"invoke", "read", "show", "search"} {
+		for _, sub := range []string{"list", "invoke", "read", "show", "search"} {
 			if !strings.Contains(help, sub) {
 				t.Fatalf("scope %s mcp --help missing %s:\n%s", sc, sub, help)
 			}

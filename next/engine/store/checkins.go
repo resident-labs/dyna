@@ -55,13 +55,12 @@ func todoRooms(ctx context.Context, q sqlQuery, now time.Time) ([]contract.RoomI
 		UNION SELECT s.room FROM turns t JOIN sessions s ON s.id=t.session WHERE t.ended_at IS NULL AND t.started_at<=?) ORDER BY id`, now.Add(-room.TodoAsk).UnixMilli())
 }
 
-// wakesQuery finds the sessions of a room that something Dyna sees for itself will wake: a waking input or an operation, a
+// wakesQuery finds the sessions of a room that something Dyna sees for itself will wake: an operation, a
 // timed subscription due within the hour, CI on a PR of theirs (?2 allows for a push that CI has not picked up yet), or a
 // message they sent that its reader has not answered. A reader whose box failed, or whose turn has been silent since ?3, counts
-// for nothing. What else a session holds is in responsibilityQuery.
+// for nothing. A waking input is in checkinFacts, and what else a session holds in responsibilityQuery.
 var wakesQuery = `WITH ours(id) AS (SELECT id FROM sessions WHERE room=?1 AND closed_at IS NULL)
-	SELECT d.to_id FROM deliveries d WHERE d.to_kind='session' AND d.to_id IN ours AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken')
-	UNION SELECT o.by_id FROM operations o WHERE o.by_kind='session' AND o.by_id IN ours AND o.state IN ('pending','approved','running')
+	SELECT o.by_id FROM operations o WHERE o.by_kind='session' AND o.by_id IN ours AND o.state IN ('pending','approved','running')
 	UNION SELECT wake_id FROM subscriptions WHERE wake_kind='session' AND wake_id IN ours AND enabled=1 AND every_ms>0 AND due_at BETWEEN 1 AND ?4
 	UNION SELECT p.session FROM pr_owners p WHERE p.session IN ours AND p.state='open' AND (p.ci='pending' OR p.ci IN ('','none')
 		AND EXISTS (SELECT 1 FROM turns t WHERE t.session=p.session AND t.ended_at>?2))
@@ -76,8 +75,9 @@ var wakesQuery = `WITH ours(id) AS (SELECT id FROM sessions WHERE room=?1 AND cl
 var checkinFacts = `SELECT s.id,COALESCE(s.parent,''),s.name,s.state='closing',s.created_at,` + modelRetrying + `,b.state,b.updated_at,
 	COALESCE(t.id,''),COALESCE(t.started_at,0),MAX(COALESCE(t.started_at,0),COALESCE(t.active_at,0)),COALESCE(t.ended_at,0),COALESCE(t.outcome,''),
 	t.id IS NOT NULL AND t.ended_at IS NULL AND EXISTS (SELECT 1 FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_kind='session' AND d.to_id=s.id AND d.turn=t.id AND e.type='discord.message'),
+	EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken')),
 	COALESCE(l.steps,'[]'),COALESCE(l.nudged,0),COALESCE(l.told,0),COALESCE(l.asked,''),
-	CASE WHEN EXISTS (SELECT 1 FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_kind='session' AND d.to_id=s.id AND d.seq>l.nudge_seq AND e.from_kind!='engine' AND e.from_id!=s.id) THEN 0 ELSE COALESCE(l.nudges,0) END,
+	COALESCE(l.nudges,0),
 	EXISTS (SELECT 1 FROM task_sessions m JOIN task_cycles c ON c.lead=m.lead WHERE m.session=s.id AND c.state!='running'),
 	COALESCE(c.reported_at,0),
 	EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.seq=c.report_seq AND d.state IN ('pending','taken')),
@@ -108,7 +108,7 @@ func (s *Store) readCheckinRoom(ctx context.Context, q sqlQuery, id contract.Roo
 		var steps string
 		var over bool // its task has ended, so nothing is left to do
 		if err := rows.Scan(&s.ID, &s.Parent, &s.Name, &s.Closing, &created, &s.Retrying, &s.Box, &boxChanged,
-			&s.Turn, &started, &active, &ended, &s.Outcome, &s.Discord, &steps, &s.Nudged, &s.Told, &s.Asked, &s.Nudges, &over,
+			&s.Turn, &started, &active, &ended, &s.Outcome, &s.Discord, &s.Wakes, &steps, &s.Nudged, &s.Told, &s.Asked, &s.Nudges, &over,
 			&reported, &s.Unread, &s.Failure, &s.FailureTold, &s.BoxID, &s.Host, &s.BoxQuiet); err != nil {
 			return nil, err
 		}
@@ -142,7 +142,7 @@ func (s *Store) readCheckinRoom(ctx context.Context, q sqlQuery, id contract.Roo
 	}
 	for i := range sessions {
 		s := &sessions[i]
-		s.Wakes = s.Box != contract.BoxFailed && s.Box != contract.BoxLost && (slices.Contains(woken, s.ID) || slices.ContainsFunc(held[s.ID], func(item contract.Responsibility) bool {
+		s.Wakes = s.Box != contract.BoxFailed && s.Box != contract.BoxLost && (s.Wakes || slices.Contains(woken, s.ID) || slices.ContainsFunc(held[s.ID], func(item contract.Responsibility) bool {
 			switch item.Kind {
 			case contract.ResponsibilityShellJob, contract.ResponsibilityHostJob, contract.ResponsibilityWorkflow, contract.ResponsibilityQuestion:
 				return true
@@ -298,11 +298,10 @@ func (s *Store) sendTodoNotices(ctx context.Context, tx *sql.Tx, id contract.Roo
 		}
 	}
 	for _, to := range plan.Nudge {
-		seq, err := s.wakeNotice(ctx, tx, id, to, contract.SessionNotice{Session: to, Text: room.NudgeText(byID[to].Steps)}, newEvent)
-		if err != nil {
+		if _, err := s.wakeNotice(ctx, tx, id, to, contract.SessionNotice{Session: to, Text: room.NudgeText(byID[to].Steps)}, newEvent); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE todos SET nudged=1,nudges=?,nudge_seq=? WHERE session=?", byID[to].Nudges+1, seq, to); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE todos SET nudged=1,nudges=nudges+1 WHERE session=?", to); err != nil {
 			return err
 		}
 	}

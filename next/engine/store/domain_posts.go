@@ -86,6 +86,10 @@ func (s *Store) InsertDelivery(ctx context.Context, tx *sql.Tx, seq int64, body 
 		}
 	}
 	if d.To.Kind == contract.PrincipalSession {
+		// Somebody else wrote, so Dyna may nudge the session again.
+		if _, err := tx.ExecContext(ctx, "UPDATE todos SET nudges=0 WHERE session=?1 AND nudges>0 AND (SELECT from_kind!='engine' AND from_id!=?1 FROM events WHERE seq=?2)", d.To.Session, seq); err != nil {
+			return err
+		}
 		s.wakePending = append(s.wakePending, d.To.Session)
 	}
 	return err

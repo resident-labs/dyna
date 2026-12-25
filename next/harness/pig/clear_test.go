@@ -29,7 +29,7 @@ func TestNewConversationStartsFreshAndKeepsOldFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "Goal: keep this"}}); err != nil {
+	if err := h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_todos", Text: "Goal: keep this"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.Start(ctx, "turn_1", []contract.TurnInput{{Delivery: 1, Text: "secret code: pineapple"}}, func() {}); err != nil {
@@ -66,7 +66,7 @@ func TestNewConversationStartsFreshAndKeepsOldFile(t *testing.T) {
 	if newFile == oldFile {
 		t.Fatalf("expected a new session file path, still got %s", newFile)
 	}
-	if err := h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "Goal: keep this"}}); err != nil {
+	if err := h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_todos", Text: "Goal: keep this"}}); err != nil {
 		t.Fatal(err)
 	}
 	res, err := h.Start(ctx, "turn_2", []contract.TurnInput{{Delivery: 2, Text: "what is the secret code?"}}, func() {})
