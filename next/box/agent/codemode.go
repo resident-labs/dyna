@@ -693,7 +693,8 @@ func typeArguments(t reflect.Type) string {
 		if name == "" || name == "-" {
 			continue
 		}
-		if options != "" || field.Type.Kind() == reflect.Pointer {
+		// A session's own room is the default wherever it names one.
+		if options != "" || field.Type.Kind() == reflect.Pointer || field.Type == reflect.TypeFor[contract.RoomID]() {
 			name += "?"
 		}
 		fields = append(fields, name+": "+typeName(field.Type))

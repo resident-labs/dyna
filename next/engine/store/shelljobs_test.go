@@ -139,3 +139,25 @@ func TestEndTurnReconcilesJobsThatAlreadyReported(t *testing.T) {
 		}
 	}
 }
+
+// What a script says with notify wakes its agent, reaches one that works, and stays when a status or the end follows.
+func TestScriptNotify(t *testing.T) {
+	ctx := context.Background()
+	s, _ := endTurnFixture(t, nil, contract.PostCreated{})
+	say := func(id contract.EventID, text string) {
+		t.Helper()
+		if err := s.ShellJobRunning(ctx, "child", "j", contract.Event{ID: id, Room: "room", From: endTurnChild, Time: time.Unix(1001, 0), Body: contract.ShellJobRunning{Session: "child", Job: "j", Text: text}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say("one", "found it")
+	say("status", "")
+	say("two", "and more")
+	if err := s.ShellJobEnded(ctx, "child", "j", contract.Event{ID: "end", Room: "room", From: endTurnChild, Time: time.Unix(1002, 0), Body: contract.ShellJobEnded{Session: "child", Job: "j", End: contract.ShellJobEnd{Kind: contract.ShellJobExited}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := s.writer.QueryRow(`SELECT group_concat(id||wake,' ') FROM (SELECT e.id,d.wake FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_id='child' AND e.type LIKE 'shell.job.%' ORDER BY d.seq)`).Scan(&got); err != nil || got != "one1 two1 end1" {
+		t.Fatalf("%q %v", got, err)
+	}
+}
