@@ -355,6 +355,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		}, func(ctx context.Context, req contract.HandoffResultRequest) (contract.HandoffResultResponse, *contract.Error) {
 			return a.service.HandoffResult(ctx, caller, req)
 		})
+		conversationCall(mux, contract.MethodTodoSet, pinCheck, func(contract.TodoSetRequest) (Pin, *contract.Error) { return Pin{}, nil }, func(ctx context.Context, req contract.TodoSetRequest) (contract.TodoSetResponse, *contract.Error) {
+			return a.service.TodoSet(ctx, caller, req)
+		})
 		conversationCall(mux, contract.MethodBoxNotice, pinCheck, func(contract.BoxNoticeRequest) (Pin, *contract.Error) { return Pin{}, nil }, func(ctx context.Context, req contract.BoxNoticeRequest) (contract.BoxNoticeResponse, *contract.Error) {
 			return a.service.BoxNotice(ctx, caller, req)
 		})

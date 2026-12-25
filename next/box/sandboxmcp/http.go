@@ -65,14 +65,11 @@ const callTimeout = 24 * time.Hour
 
 const coreBashDiscoveryNote = " Run Dyna orchestration (`dyna --help`), GitHub (`gh -R owner/repo ...`), and room MCP tools under `/box/mcp` (discover with `/box/mcp/search <query>`, inspect `<tool> --help`, invoke directly). " + contract.SessionRecovery
 
-// EnableCoreTools marks the five core sandbox tools for eager Antigravity loading
+// EnableCoreTools marks a session's tools for eager Antigravity loading
 // and embeds self-contained CLI/MCP discovery guidance in the bash tool description
 // so it survives automatic intra-turn compaction.
 func (s *Server) EnableCoreTools() {
 	for i := range s.list {
-		if !slices.Contains(contract.CoreTools, s.list[i].Name) {
-			continue
-		}
 		s.list[i].Meta["antigravity/alwaysLoad"] = true
 		if s.list[i].Name == "bash" && !strings.Contains(s.list[i].Description, "/box/mcp/search") {
 			s.list[i].Description += coreBashDiscoveryNote

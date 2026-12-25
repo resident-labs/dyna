@@ -20,13 +20,13 @@ import (
 )
 
 func TestSandboxMCPCoreToolsHasNoToolSearchByDefault(t *testing.T) {
-	srv := sandboxmcp.New(sessionTools(compute.New(nil).Bind(contract.ToolScope{Dir: t.TempDir()})), func() contract.TurnID { return "t1" })
+	srv := sandboxmcp.New(sessionTools(compute.New(nil).Bind(contract.ToolScope{Dir: t.TempDir()}), nil), func() contract.TurnID { return "t1" })
 	var names []string
 	for _, tool := range srv.Tools() {
 		names = append(names, tool.Name)
 	}
 	slices.Sort(names)
-	want := []string{"bash", "edit", "job", "read", "write"}
+	want := []string{"bash", "edit", "job", "read", "todo", "write"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("sandboxmcp core tools = %v, want %v", names, want)
 	}

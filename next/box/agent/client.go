@@ -398,6 +398,11 @@ func (c *Client) DeliveryDone(ctx context.Context, turn contract.TurnID, id cont
 	return json.Unmarshal(data, &contract.DeliveryDoneResponse{})
 }
 
+// TodoSet replaces the session's list of steps.
+func (c *Client) TodoSet(ctx context.Context, req contract.TodoSetRequest) (contract.TodoSetResponse, error) {
+	return request[contract.TodoSetRequest, contract.TodoSetResponse](ctx, c, contract.MethodTodoSet, req)
+}
+
 func (c *Client) TranscriptAppend(ctx context.Context, req contract.TranscriptAppendRequest) (contract.TranscriptAppendResponse, error) {
 	return request[contract.TranscriptAppendRequest, contract.TranscriptAppendResponse](ctx, c, contract.MethodTranscriptAppend, req)
 }
