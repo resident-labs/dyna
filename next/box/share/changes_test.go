@@ -21,18 +21,19 @@ import (
 	"github.com/resident-labs/dyna/harness/testutil"
 )
 
-func TestDirectChanges(t *testing.T) {
+func testShare(t *testing.T) (string, string, fs.Fs, func() changes) {
+	t.Helper()
 	root := t.TempDir()
 	socket := filepath.Join(t.TempDir(), "dav")
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, root, socket) }()
-	defer func() {
+	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	testutil.Eventually(t, 5*time.Second, "share server", func() bool { _, err := os.Stat(socket); return err == nil })
 	remote, err := webdav.NewFs(ctx, "share", "", configmap.Simple{"url": "http://localhost", "vendor": "rclone", "unix_socket": socket})
 	if err != nil {
@@ -41,7 +42,7 @@ func TestDirectChanges(t *testing.T) {
 	client := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}}
-	defer client.CloseIdleConnections()
+	t.Cleanup(client.CloseIdleConnections)
 	read := func() changes {
 		req, _ := http.NewRequestWithContext(ctx, "DYNA-CHANGES", "http://share/", nil)
 		resp, err := client.Do(req)
@@ -55,6 +56,12 @@ func TestDirectChanges(t *testing.T) {
 		}
 		return c
 	}
+	return root, socket, remote, read
+}
+
+func TestDirectChanges(t *testing.T) {
+	root, _, remote, read := testShare(t)
+	ctx := t.Context()
 	const shared = "room/shared"
 	const old = shared + "/tree"
 	const nested = old + "/nested"
@@ -72,7 +79,7 @@ func TestDirectChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	testutil.Eventually(t, time.Second, "a single directory notice for a burst", func() bool { c := read(); return len(c.Dirs) == 1 && c.Dirs[nested] })
+	testutil.Eventually(t, time.Second, "one notice each for the directory and its parent", func() bool { c := read(); return len(c.Dirs) == 2 && c.Dirs[nested] && c.Dirs[old] })
 	if err := os.Rename(filepath.Join(root, old), filepath.Join(root, shared, "moved")); err != nil {
 		t.Fatal(err)
 	}
@@ -149,4 +156,70 @@ func TestListingInvalidation(t *testing.T) {
 		}
 		testutil.Eventually(t, 3*poll, fmt.Sprintf("refresh in mode %d", i), func() bool { _, err := tree.Stat(name); return err == nil })
 	}
+}
+
+func TestUnlistedChildTime(t *testing.T) {
+	root, socket, remote, _ := testShare(t)
+	const child = "room/shared/child"
+	dir := filepath.Join(root, child)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	yesterday := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(dir, yesterday, yesterday); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cache := &listings{Fs: remote}
+	opt := vfscommon.Opt
+	opt.DirCacheTime = fs.Duration(time.Hour)
+	tree := vfs.New(ctx, cache, &opt)
+	defer tree.Shutdown()
+	top, _ := tree.Root()
+	done := make(chan struct{})
+	cache.dirs.Store("initial", time.Now())
+	go func() { defer close(done); cache.follow(ctx, socket, top) }()
+	defer func() { cancel(); <-done }()
+	// Let the initial server handshake flush an unrelated listing first.
+	testutil.Eventually(t, 3*poll, "initial handshake", func() bool { _, ok := cache.dirs.Load("initial"); return !ok })
+	node, err := tree.Stat(child)
+	if err != nil || !node.ModTime().Equal(yesterday) {
+		t.Fatalf("initial time: %v %v", node, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "new"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Eventually(t, dirCacheTime, "child time in parent listing", func() bool {
+		node, err := tree.Stat(child)
+		return err == nil && node.ModTime().After(yesterday)
+	})
+}
+
+func TestUnreadableDirectoryDoesNotDisableNotices(t *testing.T) {
+	root, _, remote, read := testShare(t)
+	const dir = "room/shared/private"
+	path := filepath.Join(root, dir)
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0700)
+	if _, err := os.ReadDir(path); err == nil {
+		t.Skip("test user can read mode 000 directories")
+	}
+	before := read()
+	_, _ = remote.List(t.Context(), dir)
+	if _, err := remote.List(t.Context(), "room/shared"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "room/shared/new"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Eventually(t, time.Second, "notices continue for readable directories", func() bool {
+		c := read()
+		return c.Server == before.Server && c.Dirs["room/shared"]
+	})
 }

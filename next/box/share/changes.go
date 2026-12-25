@@ -62,6 +62,10 @@ func serveChanges(ctx context.Context, root, socket, dav string) error {
 						server = rand.Text()
 					}
 					recent[filepath.Dir(ev.Name)] = time.Now()
+					if ev.Has(fsnotify.Create | fsnotify.Remove | fsnotify.Rename) {
+						// The directory's own modification time is in its parent's listing.
+						recent[filepath.Dir(filepath.Dir(ev.Name))] = time.Now()
+					}
 					if watched[ev.Name] && ev.Has(fsnotify.Remove|fsnotify.Rename) {
 						recent[ev.Name] = time.Now()
 						delete(watched, ev.Name)
@@ -91,6 +95,30 @@ func serveChanges(ctx context.Context, root, socket, dav string) error {
 			}
 		}()
 	}
+	watch := func(name string) bool {
+		resolved, err := filepath.EvalSymlinks(name)
+		mu.Lock()
+		defer mu.Unlock()
+		if server == "" {
+			return false
+		}
+		if err != nil || resolved != name {
+			recent[name] = time.Now()
+			return false
+		}
+		if err := watcher.Add(name); err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+				recent[name] = time.Now()
+			} else {
+				// Give the watches back: the limit is shared with the user's other programs.
+				server = ""
+				watcher.Close()
+			}
+			return false
+		}
+		watched[name] = true
+		return true
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "DYNA-CHANGES" {
 			mu.Lock()
@@ -114,22 +142,21 @@ func serveChanges(ctx context.Context, root, socket, dav string) error {
 				// Watch before reading, including the very first listing of a new folder.
 				// Don't let an older server-side listing predate its watch.
 				name := filepath.Join(root, encoder.OS.FromStandardPath(dir))
-				resolved, e := filepath.EvalSymlinks(name)
-				mu.Lock()
-				if server != "" {
-					if e == nil && resolved == name {
-						e = watcher.Add(name)
-					}
-					switch {
-					case errors.Is(e, os.ErrNotExist), e == nil && resolved != name:
+				if watch(name) {
+					// A host that only lists the parent still sees each child's
+					// modification time. Watch one level down, never recursively.
+					children, err := os.ReadDir(name)
+					if err != nil {
+						mu.Lock()
 						recent[name] = time.Now()
-					case e != nil:
-						server = ""
-					default:
-						watched[name] = true
+						mu.Unlock()
+					}
+					for _, child := range children {
+						if child.IsDir() {
+							watch(filepath.Join(name, child.Name()))
+						}
 					}
 				}
-				mu.Unlock()
 				if _, e := rc.Calls.Get("vfs/forget").Fn(ctx, rc.Params{"fs": ":local,skip_links:" + root, "file": dir + "/entry"}); e != nil {
 					mu.Lock()
 					server = ""
