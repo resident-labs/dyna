@@ -11,7 +11,7 @@ import (
 )
 
 func TestAdmissionNoticeOncePerPendingSpell(t *testing.T) {
-	r := newGoalRig(t)
+	r := newTreeRig(t)
 	if err := r.st.AddHost(r.ctx, box.Host{Name: "desktop", State: box.HostReady, CPUs: 8, MemBytes: 2 * box.GiB, DiskBytes: 100 * box.GiB, CIScale: 1, CheckedAt: r.now()}); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestAdmissionNoticeOncePerPendingSpell(t *testing.T) {
 	}
 }
 
-func mustSessionBox(t *testing.T, r *goalRig, id contract.SessionID) contract.BoxID {
+func mustSessionBox(t *testing.T, r *treeRig, id contract.SessionID) contract.BoxID {
 	t.Helper()
 	s, err := r.st.Session(r.ctx, id)
 	if err != nil {
@@ -111,7 +111,7 @@ func TestAdmissionHostSharedAccounting(t *testing.T) {
 }
 
 func TestHostListReservationsAndFreeDisk(t *testing.T) {
-	r := newGoalRig(t)
+	r := newTreeRig(t)
 	r.exec("UPDATE hosts SET disk_bytes=?, disk_total=?,disk_floor=? WHERE name='host'", 111*box.GiB, 930*box.GiB, 93*box.GiB)
 	for _, who := range []contract.Principal{ownerCaller, asSession(r.child)} {
 		list, p := r.s.HostList(r.ctx, who, contract.HostListRequest{})
@@ -134,7 +134,7 @@ func TestHostListReservationsAndFreeDisk(t *testing.T) {
 // A CI runner on the host is counted in the notice's numbers but never listed as a holder: it has no room or session to name,
 // and looking one up failed the whole pass, which held back every admission and failure notice.
 func TestAdmissionNoticeBesideACIRunner(t *testing.T) {
-	r := newGoalRig(t)
+	r := newTreeRig(t)
 	r.s.reconciler.SetRunners(&fakeRunners{placed: []box.Box{{ID: "runner-0", Host: "host", Image: box.RunnerImage, State: contract.BoxReady, Size: contract.BoxSize{CPUs: 8, MemBytes: 16 * box.GiB}}}})
 	b, err := r.st.Box(r.ctx, mustSessionBox(t, r, r.child))
 	if err != nil {
@@ -157,7 +157,7 @@ func TestAdmissionNoticeBesideACIRunner(t *testing.T) {
 }
 
 func TestHostListCountsCIRunners(t *testing.T) {
-	r := newGoalRig(t)
+	r := newTreeRig(t)
 	runners := &fakeRunners{}
 	for i := range 3 {
 		runners.placed = append(runners.placed, box.Box{ID: contract.BoxID(fmt.Sprintf("runner-%d", i)), Host: "host", Image: box.RunnerImage, State: contract.BoxReady, Size: contract.BoxSize{CPUs: 8, MemBytes: 16 * box.GiB}})

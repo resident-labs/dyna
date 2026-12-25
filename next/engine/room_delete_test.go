@@ -534,7 +534,7 @@ func TestRoomDeleteResumesAfterACrashAtEachStep(t *testing.T) {
 }
 
 func TestARoomSettingTakesTheRoomsNameOrID(t *testing.T) {
-	r := newGoalRig(t)
+	r := newTreeRig(t)
 	name, err := r.st.RoomNameOf(r.ctx, r.room)
 	if err != nil {
 		t.Fatal(err)

@@ -54,7 +54,7 @@ export type NoticeContext = { name: (session: string) => string };
 export function subject(event: Event): string | undefined {
   switch (event.type) {
     case "discord.files_retrieved": case "discord.message": case "discord.member.joined": case "discord.member.left": case "discord.channel.created": case "discord.channel.updated": case "discord.channel.deleted": case "discord.role.created": case "discord.role.updated": case "discord.role.deleted": case "host.switches_changed": case "engine.restarted": return undefined;
-    case "post.sent": case "git.main_updated": case "git.main_ci_finished": case "transcript.changed": case "connect.connector": case "account.failed": case "account.quota_low": case "room.paused": case "room.resumed": case "room.limits_changed": case "room.deleting": case "room.deleted": case "host.disk_low": case "conversation.read": case "post.created": case "image.built": case "image.failed": case "box.pressure": case "grant.expired": case "session.profile_changed": case "session.failed": case "goal.set": case "goal.item_changed": case "goal.ended": case "checkin.due": return undefined;
+    case "post.sent": case "git.main_updated": case "git.main_ci_finished": case "todo.changed": case "transcript.changed": case "connect.connector": case "account.failed": case "account.quota_low": case "room.paused": case "room.resumed": case "room.limits_changed": case "room.deleting": case "room.deleted": case "host.disk_low": case "conversation.read": case "post.created": case "image.built": case "image.failed": case "box.pressure": case "grant.expired": case "session.profile_changed": case "session.failed": case "goal.set": case "goal.item_changed": case "goal.ended": case "checkin.due": return undefined;
     case "service.changed": case "service.failed": case "service.message": case "hook.fired": case "hook.finished": case "hook.due": case "hook.digest": case "notice.posted": return undefined;
     case "council.changed": case "vote.asked": case "vote.closed": return undefined;
     case "workflow.changed": case "workflow.node": case "workflow.item": return undefined;
@@ -125,7 +125,7 @@ const preview = (text: string) => {
 
 // The prompt sections a session reads, in the owner's words; a section with no name here shows its key.
 const sectionNames: Record<string, string> = {
-  project_context: "AGENTS.md", dyna_goal: "Goal", dyna_profiles: "Profiles", dyna_room: "Room", dyna_contacts: "Contacts", dyna_discord: "Discord",
+  project_context: "AGENTS.md", dyna_goal: "Goal", dyna_todos: "Todos", dyna_profiles: "Profiles", dyna_room: "Room", dyna_contacts: "Contacts", dyna_discord: "Discord",
   dyna_workflows: "Workflows", dyna_time: "Time", dyna_usage: "Usage", dyna_context: "Context size", dyna_holds: "Holds",
   dyna_children: "Children", dyna_requests: "Requests", model_instructions: "Model guidance", skills: "Skills", deferred_tools: "Deferred tools",
   tools: "Tools", rules: "Rules", preamble: "System prompt", cwd: "Working folder",
@@ -310,7 +310,9 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     case "workflow.ended": return say("workflow", `Workflow ${event.body.name} ${event.body.state}`, { row: true });
     // The run strip and graph show these live updates.
     case "workflow.changed": case "workflow.node": case "workflow.item": return undefined;
-    // Goals show in About and the session list.
+    // A list shows in About and the session list.
+    case "todo.changed": return undefined;
+    // Sessions had goals before they had lists, and a task still starts and ends with one.
     case "goal.set": return say("goal", `New goal: ${event.body.text}`, quiet);
     case "goal.item_changed": return say("goal", `Goal item ${event.body.state}: ${event.body.text}`, quiet);
     case "goal.ended": return say("goal", `Goal ${event.body.state}: ${event.body.summary}`, quiet);

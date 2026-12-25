@@ -24,7 +24,7 @@ export function confirmRestart(session: string, name: string, opener?: HTMLEleme
     }) });
 }
 
-export const clearNote = "It forgets this conversation; its files, goal and children stay.";
+export const clearNote = "It forgets this conversation; its files, list and children stay.";
 
 export function confirmClear(session: string, name: string, opener?: HTMLElement | null): Promise<boolean> {
   return confirm({

@@ -188,8 +188,8 @@ INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updat
 	}
 }
 
-// Restarting a failed box wakes its session when the session holds an open goal, and the stored notice says so.
-func TestRestartWakesOnlyForAnOpenGoal(t *testing.T) {
+// Restarting a failed box wakes its session when its list has steps left, and the stored notice says so.
+func TestRestartWakesOnlyForAnUnfinishedList(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(t.TempDir())
 	if err != nil {
@@ -199,7 +199,7 @@ func TestRestartWakesOnlyForAnOpenGoal(t *testing.T) {
 	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
 INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('h','','ready',1,1,1,0);
 INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('work','r','work',NULL,'p','open','',0),('idle','r','idle',NULL,'p','open','',0);
-INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',1,'work','g','d','active',0,0),('r',2,'idle','g','d','done',0,0);
+INSERT INTO todos(session,steps) VALUES('work','[{"text":"g","state":"open"}]'),('idle','[{"text":"g","state":"done"}]');
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want,due_at,failures) VALUES('bw','work','h','image','agent','failed','error','slice',0,0,'stop',100,3),('bi','idle','h','image','agent','failed','error','slice',0,0,'stop',100,3)`)
 	if err != nil {
 		t.Fatal(err)
@@ -232,13 +232,9 @@ INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updat
 			t.Fatal(err)
 		}
 		for _, e := range stored {
-			if body := e.Body.(contract.SessionRestarted); body.Session == id && body.OpenGoal != want {
+			if body := e.Body.(contract.SessionRestarted); body.Session == id && body.Unfinished != want {
 				t.Fatalf("%s: stored notice %+v", id, body)
 			}
-		}
-		var open bool
-		if err := s.Read().QueryRowContext(ctx, openGoalSQL, id).Scan(&open); err != nil || open != want {
-			t.Fatalf("%s: open goal %v: %v", id, open, err)
 		}
 	}
 }

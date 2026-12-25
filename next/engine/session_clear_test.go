@@ -307,10 +307,9 @@ func TestSessionClearEndToEndFreshConversation(t *testing.T) {
 		t.Fatal("BoxHello should not report Fresh=true after turn 2 consumed the clear")
 	}
 
-	// Session's goal is still active.
-	goals, problem := s.GoalList(ctx, owner, contract.GoalListRequest{Room: room, Session: worker})
-	if problem != nil || len(goals.Goals) != 1 {
-		t.Fatalf("session goal was not preserved: %+v (%v)", goals, problem)
+	// The list is kept.
+	if steps, err := s.store.Todo(ctx, worker); err != nil || len(steps) != 1 {
+		t.Fatalf("the list was not kept: %+v (%v)", steps, err)
 	}
 }
 

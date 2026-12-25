@@ -15,7 +15,7 @@ import (
 )
 
 func TestCompactRuntimeUsesSettledDeliveries(t *testing.T) {
-	r := newGoalRig(t)
+	r := newTreeRig(t)
 	r.s.SetLayout(box.Layout{Data: t.TempDir()})
 	r.agentWorkspace(r.child, "workspace", contract.HarnessPig)
 	caller := asSession(r.child)
@@ -51,7 +51,7 @@ func TestCompactRuntimeUsesSettledDeliveries(t *testing.T) {
 	if got, err := CompactRuntime(r.ctx, r.st, r.s.layout, r.child, "", first.Conversation, "old handoff"); err != nil || got != "" {
 		t.Fatalf("pending clear: %q %v", got, err)
 	}
-	if _, p := r.s.GoalItem(r.ctx, caller, contract.GoalItemRequest{Text: "resolve remaining conflicts"}); p != nil {
+	if _, p := r.s.TodoSet(r.ctx, caller, contract.TodoSetRequest{Steps: []contract.TodoStep{{Text: "resolve remaining conflicts", State: contract.TodoOpen}}}); p != nil {
 		t.Fatal(p)
 	}
 	initial := post(r.child, "Reconcile the March ledger. Authorization: Bearer fixture_example_987654321")

@@ -39,7 +39,7 @@ func TestBoxUpdateDisconnectIsNotHostLoss(t *testing.T) {
 			name = "engine restart during stop"
 		}
 		t.Run(name, func(t *testing.T) {
-			r := newGoalRig(t)
+			r := newTreeRig(t)
 			r.exec("UPDATE boxes SET image='image',host='host'")
 			r.s.SetBinary(newBinary)
 			_, disconnectRoot := connectBox(t, r.s, r.ctx, r.root, newBinary)

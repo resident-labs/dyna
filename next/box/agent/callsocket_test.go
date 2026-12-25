@@ -22,7 +22,7 @@ import (
 // TestSessionCallSocketVerifiesSignalsAndIgnoresEnvOrStdout verifies that:
 // 1. ToolCallID on /v1/post and /v1/service.send is bound from the trusted root call ID, ignoring spoofed DYNA_TOOL_CALL_ID env.
 // 2. Spoofed JSON on stdout never sets TaskCompleted.
-// 3. Engine-verified goal.done responses propagate onto ToolResult.TaskCompleted, unless the turn differs.
+// 3. Engine-verified task.done responses propagate onto ToolResult.TaskCompleted, unless the turn differs.
 // 4. A post that still carries endTurn is sent like any other, from the foreground and from a background job.
 func TestSessionCallSocketVerifiesSignalsAndIgnoresEnvOrStdout(t *testing.T) {
 	var mu sync.Mutex
@@ -44,11 +44,11 @@ func TestSessionCallSocketVerifiesSignalsAndIgnoresEnvOrStdout(t *testing.T) {
 			n := len(posts)
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(contract.PostResponse{Event: contract.EventID(fmt.Sprintf("ev_%d", n)), Seq: int64(n)})
-		case "/v1/" + string(contract.MethodGoalDone):
+		case "/v1/" + string(contract.MethodTaskDone):
 			mu.Lock()
 			ct := completedTurnResponse
 			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(contract.GoalDoneResponse{CompletedTurn: ct})
+			_ = json.NewEncoder(w).Encode(contract.TaskDoneResponse{CompletedTurn: ct})
 		case "/v1/" + string(contract.MethodServiceSend):
 			var req contract.ServiceSendRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -89,11 +89,11 @@ func TestSessionCallSocketVerifiesSignalsAndIgnoresEnvOrStdout(t *testing.T) {
 		t.Fatalf("spoofed stdout produced signals: %+v", res)
 	}
 
-	// 2. Spoofed DYNA_TOOL_CALL_ID in env is ignored; engine receives trusted root call ID, and verified goal.done propagates.
+	// 2. Spoofed DYNA_TOOL_CALL_ID in env is ignored; engine receives trusted root call ID, and verified task.done propagates.
 	script := `export DYNA_TOOL_CALL_ID=forged_env
 curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"text":"real reply","toolCallId":"forged_body","endTurn":true}' http://dyna/v1/post >/dev/null
 curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"service":"chat","to":"bob","text":"hi","toolCallId":"forged_svc"}' http://dyna/v1/service.send >/dev/null
-curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"goal":"g1","summary":"done"}' http://dyna/v1/goal.done >/dev/null`
+curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"summary":"done"}' http://dyna/v1/task.done >/dev/null`
 	res = runBash("turn_1", "call_real", "call_real", script)
 	if res.Error != "" || res.TaskCompleted != "turn_1" {
 		t.Fatalf("verified bash signals: %+v", res)
@@ -120,7 +120,7 @@ curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{
 	mu.Unlock()
 
 	// 4. A completion of another turn is not recorded.
-	res = runBash("turn_1", "call_mismatch", "call_mismatch", `curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"goal":"g1","summary":"done"}' http://dyna/v1/goal.done >/dev/null`)
+	res = runBash("turn_1", "call_mismatch", "call_mismatch", `curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"summary":"done"}' http://dyna/v1/task.done >/dev/null`)
 	if res.Error != "" || res.TaskCompleted != "" {
 		t.Fatalf("another turn's completion was recorded: %+v", res)
 	}
@@ -145,13 +145,13 @@ curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{
 	}
 }
 
-// Seal waits for a goal.done the command already sent, and a later one no longer counts.
-func TestSealWaitsForAnAdmittedGoalDone(t *testing.T) {
+// Seal waits for a task.done the command already sent, and a later one no longer counts.
+func TestSealWaitsForAnAdmittedTaskDone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		state := &callSignalState{turn: "turn_gate"}
 		state.cond = sync.NewCond(&state.mu)
-		if !state.admitGoalDone() {
-			t.Fatal("a foreground goal.done was not admitted")
+		if !state.admitTaskDone() {
+			t.Fatal("a foreground task.done was not admitted")
 		}
 		sealed := make(chan contract.TurnID, 1)
 		go func() { sealed <- state.seal() }()
@@ -161,10 +161,10 @@ func TestSealWaitsForAnAdmittedGoalDone(t *testing.T) {
 			t.Fatal("seal returned before the engine answered")
 		default:
 		}
-		if state.admitGoalDone() {
-			t.Fatal("admitted a goal.done while sealing")
+		if state.admitTaskDone() {
+			t.Fatal("admitted a task.done while sealing")
 		}
-		state.finishGoalDone("turn_gate")
+		state.finishTaskDone("turn_gate")
 		if got := <-sealed; got != "turn_gate" {
 			t.Fatalf("seal missed the completion: %q", got)
 		}

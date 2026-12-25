@@ -61,7 +61,7 @@ func runConversationTools(t *testing.T, model *pigtest.Model, tool http.HandlerF
 }
 
 func TestConversationTaskCompletion(t *testing.T) {
-	done := pigtest.Block{Tool: "bash", Input: `{"command":"dyna goal done --summary 73"}`}
+	done := pigtest.Block{Tool: "bash", Input: `{"command":"dyna task done 73"}`}
 	for _, tc := range []struct {
 		name    string
 		calls   []pigtest.Block

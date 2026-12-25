@@ -82,7 +82,7 @@ func TestAnAgentsStepsShowForItAndNotAmongTheSessionsOwn(t *testing.T) {
 
 // An old box can reconnect with an agent that no longer has a caller.
 func TestLegacyAgentIsStoppedOnReconnectAndCannotPost(t *testing.T) {
-	r := newGoalRig(t)
+	r := newTreeRig(t)
 	if err := r.st.Write(r.ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO agents(id,session,turn,name,state,started_at) VALUES('call_1',?,'turn_a','advisor','running',1)`, r.root)
 		return err

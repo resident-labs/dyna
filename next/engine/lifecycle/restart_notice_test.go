@@ -45,43 +45,43 @@ func (rig *hostRig) notices() (wakes []bool) {
 	return wakes
 }
 
-// stop leaves the box of s stopped and meant to run, as after a host reboot, with an open goal if goal is set.
-func (rig *hostRig) stop(goal bool, reason string) {
+// stop leaves the box of s stopped and meant to run, as after a host reboot, with a step left on its list if unfinished is set.
+func (rig *hostRig) stop(unfinished bool, reason string) {
 	rig.t.Helper()
 	q := `UPDATE boxes SET state='stopped',want='run',reason='` + reason + `' WHERE id='b'`
-	if goal {
-		q += `;INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',1,'s','g','d','active',0,0)`
+	if unfinished {
+		q += `;INSERT INTO todos(session,steps) VALUES('s','[{"text":"g","state":"open"}]')`
 	}
 	if err := rig.st.Write(rig.ctx, func(tx *sql.Tx) error { _, err := tx.Exec(q); return err }); err != nil {
 		rig.t.Fatal(err)
 	}
 }
 
-// An idle box that restarts on a new image tells its session, and the notice starts a turn only when the session holds an open
-// goal.
-func TestImageUpdateRecreateWakesOnlyForAnOpenGoal(t *testing.T) {
-	for _, goal := range []bool{true, false} {
+// An idle box that restarts on a new image tells its session, and the notice starts a turn only when its list has
+// steps left.
+func TestImageUpdateRecreateWakesOnlyForAnUnfinishedList(t *testing.T) {
+	for _, unfinished := range []bool{true, false} {
 		rig := newHostRig(t)
 		rig.r.boxes = restartedBoxes{image: "new"}
-		rig.stop(goal, "")
+		rig.stop(unfinished, "")
 		rig.pass()
 		wakes := rig.notices()
-		if len(wakes) != 1 || wakes[0] != goal {
-			t.Errorf("open goal %v: notices wake %v", goal, wakes)
+		if len(wakes) != 1 || wakes[0] != unfinished {
+			t.Errorf("unfinished %v: notices wake %v", unfinished, wakes)
 		}
 	}
 }
 
 // A box that stopped and starts again on the same image, as after a host reboot, tells its session the same way.
-func TestRestartAfterStopWakesOnlyForAnOpenGoal(t *testing.T) {
-	for _, goal := range []bool{true, false} {
+func TestRestartAfterStopWakesOnlyForAnUnfinishedList(t *testing.T) {
+	for _, unfinished := range []bool{true, false} {
 		rig := newHostRig(t)
 		rig.r.boxes = restartedBoxes{image: "image"}
-		rig.stop(goal, containerStoppedReason)
+		rig.stop(unfinished, containerStoppedReason)
 		rig.pass()
 		wakes := rig.notices()
-		if len(wakes) != 1 || wakes[0] != goal {
-			t.Errorf("open goal %v: notices wake %v", goal, wakes)
+		if len(wakes) != 1 || wakes[0] != unfinished {
+			t.Errorf("unfinished %v: notices wake %v", unfinished, wakes)
 		}
 	}
 }

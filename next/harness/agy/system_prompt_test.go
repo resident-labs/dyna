@@ -132,7 +132,7 @@ func TestSilentCheckpointRestoresInstructionsOnAcceptedPrompt(t *testing.T) {
 	}
 	sections := []contract.ContextSection{
 		{Key: contract.ContextSkills, Text: "available: audit"},
-		{Key: contract.ContextGoal, Text: "finish work"},
+		{Key: contract.ContextTodos, Text: "finish work"},
 		{Key: contract.ContextLoadedSkills, Text: "stale skill"},
 	}
 	h.SetPromptSections(ctx, sections)
@@ -234,7 +234,7 @@ func TestPiGAndAgySendTheSameHeadAndDelta(t *testing.T) {
 	for i, name := range []string{"first", "second"} {
 		if i == 1 {
 			sections[1].Text = "available: other"
-			sections[3] = contract.ContextSection{Key: contract.ContextGoal, Text: "new goal"}
+			sections[3] = contract.ContextSection{Key: contract.ContextTodos, Text: "new goal"}
 			sections[4].Text = c.SessionPrefix + "\n\nYour role: worker"
 		}
 		in := input(int64(i+1), "say "+name)

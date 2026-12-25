@@ -130,16 +130,7 @@ func TestContextContactsIgnoreSiblingActivity(t *testing.T) {
 		unchanged()
 	}
 	who := contract.Principal{Kind: contract.PrincipalSession, Session: sibling.Session}
-	goal, problem := r.s.GoalSet(ctx, who, contract.GoalSetRequest{Goal: "g2", Text: "new goal", DoneWhen: "finished"})
-	if problem != nil {
-		t.Fatal(problem)
-	}
-	unchanged()
-	if _, problem := r.s.GoalItem(ctx, who, contract.GoalItemRequest{Goal: goal.Goal, Text: "new item"}); problem != nil {
-		t.Fatal(problem)
-	}
-	unchanged()
-	if _, problem := r.s.GoalSet(ctx, who, contract.GoalSetRequest{Goal: goal.Goal, Text: "changed goal"}); problem != nil {
+	if _, problem := r.s.TodoSet(ctx, who, contract.TodoSetRequest{Steps: []contract.TodoStep{{Text: "new step", State: contract.TodoDoing}}}); problem != nil {
 		t.Fatal(problem)
 	}
 	unchanged()

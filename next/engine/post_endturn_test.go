@@ -27,7 +27,7 @@ func TestAPostIgnoresEndTurn(t *testing.T) {
 	}
 }
 
-func TestACPTaskGoalDoneSettlesViaEngineStop(t *testing.T) {
+func TestACPTaskDoneSettlesViaEngineStop(t *testing.T) {
 	s, room, root, ctx := setupRoot(t)
 	by := contract.Principal{Kind: contract.PrincipalSession, Session: root}
 	made, e := s.TaskStart(ctx, by, taskRequest())
@@ -46,10 +46,10 @@ func TestACPTaskGoalDoneSettlesViaEngineStop(t *testing.T) {
 	}
 	sqlExec(t, s.store, `UPDATE turns SET harness='agy' WHERE id=?`, turn)
 
-	// Calling GoalDone (the same API path as `dyna goal done`) records CompletedTurn and requests engine turn stop.
-	done, problem := s.GoalDone(ctx, lead, contract.GoalDoneRequest{Summary: "verified on acp"})
+	// Calling TaskDone (the same API path as `dyna task done`) records CompletedTurn and requests engine turn stop.
+	done, problem := s.TaskDone(ctx, lead, contract.TaskDoneRequest{Summary: "verified on acp"})
 	if problem != nil || done.CompletedTurn != turn {
-		t.Fatalf("GoalDone: resp=%+v problem=%+v", done, problem)
+		t.Fatalf("TaskDone: resp=%+v problem=%+v", done, problem)
 	}
 	if stopped, err := s.store.StopRequested(ctx, lead.Session); err != nil || stopped != turn {
 		t.Fatalf("expected engine stop request for %s, got %q (%v)", turn, stopped, err)

@@ -26,10 +26,10 @@ export function closeNote(names: string[]): string {
 }
 
 const holdingNames: Record<ResponsibilityKind, string> = {
-  turn: "turn", shell_job: "shell job", host_job: "host job", terminal: "terminal", workflow: "workflow run", goal: "goal", pr: "PR", issue: "issue", question: "question", child: "child session",
+  turn: "turn", shell_job: "shell job", host_job: "host job", terminal: "terminal", workflow: "workflow run", todo: "step", pr: "PR", issue: "issue", question: "question", child: "child session",
 };
-// Each of these shows elsewhere: the turn in the thread, jobs under the header's icon, and goals in the list just above.
-const shownElsewhere: ResponsibilityKind[] = ["turn", "shell_job", "host_job", "goal"];
+// Each of these shows elsewhere: the turn in the thread, jobs under the header's icon, and its steps in the list just above.
+const shownElsewhere: ResponsibilityKind[] = ["turn", "shell_job", "host_job", "todo"];
 
 // A PR or issue reads as org/repo#6216, and links to it on GitHub.
 function githubItem(kind: "pr" | "issue", id?: string): { label: string; href: string } | undefined {
@@ -37,7 +37,7 @@ function githubItem(kind: "pr" | "issue", id?: string): { label: string; href: s
   return match ? { label: `${match[1]}#${match[2]}`, href: `https://github.com/${match[1]}/${kind === "pr" ? "pull" : "issues"}/${match[2]}` } : undefined;
 }
 const holdLabels: Record<ResponsibilityKind, [one: string, many: string]> = {
-  turn: ["Turn", "Turns"], shell_job: ["Shell job", "Shell jobs"], host_job: ["Host job", "Host jobs"], terminal: ["Terminal", "Terminals"], workflow: ["Workflow run", "Workflow runs"], goal: ["Goal", "Goals"],
+  turn: ["Turn", "Turns"], shell_job: ["Shell job", "Shell jobs"], host_job: ["Host job", "Host jobs"], terminal: ["Terminal", "Terminals"], workflow: ["Workflow run", "Workflow runs"], todo: ["Step", "Steps"],
   pr: ["PR", "PRs"], issue: ["Issue", "Issues"], question: ["Question", "Questions"], child: ["Child session", "Child sessions"],
 };
 
@@ -60,7 +60,7 @@ export function holdRows(items: Responsibility[], sessionHref: (name: string) =>
   });
 }
 
-// What a close hands over, as "This hands 2 goals and 1 PR to root." Nothing to hand over needs no sentence.
+// What a close hands over, as "This hands 2 PRs and 1 issue to root." Nothing to hand over needs no sentence.
 export function handNote(handed: Responsibility[], to: string): string {
   const counts = new Map<ResponsibilityKind, number>();
   for (const item of handed) counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);

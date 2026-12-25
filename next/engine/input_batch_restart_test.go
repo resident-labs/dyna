@@ -8,7 +8,7 @@ import (
 )
 
 func TestInputBatchEngineRestartKeepsOriginalDeadline(t *testing.T) {
-	r := newGoalRig(t)
+	r := newTreeRig(t)
 	ticks := make(chan time.Time, 1)
 	armed := make(chan time.Duration, 2)
 	timer := func(d time.Duration) (<-chan time.Time, func()) { armed <- d; return ticks, func() {} }

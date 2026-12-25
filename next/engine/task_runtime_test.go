@@ -115,10 +115,10 @@ func TestTaskComputeRejectsQueuedWorkButAcceptsOutstandingAnswer(t *testing.T) {
 	}
 }
 
-func TestTaskGoalDoneThroughRuntime(t *testing.T) {
+func TestTaskDoneThroughRuntime(t *testing.T) {
 	s, c, turn := taskRuntimeTurn(t)
 	ctx := t.Context()
-	got, p := s.GoalDone(ctx, boxCaller(c.Session), contract.GoalDoneRequest{Goal: "g42", Summary: "73"})
+	got, p := s.TaskDone(ctx, boxCaller(c.Session), contract.TaskDoneRequest{Summary: "73"})
 	if p != nil || got.CompletedTurn != turn {
 		t.Fatalf("completion: %+v %v", got, p)
 	}
@@ -151,7 +151,7 @@ func TestOnlySelfCompletionEndsATaskTurn(t *testing.T) {
 			case "expired":
 				sqlExec(t, s.store, `UPDATE task_cycles SET deadline=2 WHERE lead=?`, c.Session)
 			}
-			got, problem := s.GoalDone(ctx, caller, contract.GoalDoneRequest{Goal: "g42", Summary: "verified"})
+			got, problem := s.TaskDone(ctx, caller, contract.TaskDoneRequest{Summary: "verified"})
 			if got.CompletedTurn != "" || (problem != nil) != (mode == "expired") {
 				t.Fatalf("completion: %+v %v", got, problem)
 			}
@@ -184,7 +184,7 @@ func TestTaskLegacyCompletionRequiresExactReceiptAndRefusal(t *testing.T) {
 			s, c, turn := taskRuntimeTurn(t)
 			ctx, caller := t.Context(), boxCaller(c.Session)
 			if tc.complete {
-				if _, p := s.GoalDone(ctx, caller, contract.GoalDoneRequest{Summary: "73"}); p != nil {
+				if _, p := s.TaskDone(ctx, caller, contract.TaskDoneRequest{Summary: "73"}); p != nil {
 					t.Fatal(p)
 				}
 			}

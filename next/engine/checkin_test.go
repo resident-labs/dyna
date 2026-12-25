@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,9 +16,9 @@ import (
 	"github.com/resident-labs/dyna/room"
 )
 
-// goalRig is a real store and service with a clock the test moves: root, a lead under it, and a child under the lead
-// that holds one goal. The lead holds none, so each test adds only what it is about.
-type goalRig struct {
+// treeRig is a real store and service with a clock the test moves: root, a lead under it, and a child under the lead
+// started for one goal. Nobody has a list, so each test adds only what it is about.
+type treeRig struct {
 	t                 *testing.T
 	s                 *Service
 	st                *store.Store
@@ -31,9 +32,9 @@ type goalRig struct {
 
 var ownerCaller = contract.Principal{Kind: contract.PrincipalOwner}
 
-func newGoalRig(t *testing.T) *goalRig {
+func newTreeRig(t *testing.T) *treeRig {
 	t.Helper()
-	r := &goalRig{t: t, dir: t.TempDir(), ctx: context.Background(), clock: &atomic.Int64{}}
+	r := &treeRig{t: t, dir: t.TempDir(), ctx: context.Background(), clock: &atomic.Int64{}}
 	r.clock.Store(time.Unix(100000, 0).UnixMilli())
 	r.open()
 	t.Cleanup(func() {
@@ -66,7 +67,7 @@ func newGoalRig(t *testing.T) *goalRig {
 	return r
 }
 
-func (r *goalRig) open() {
+func (r *treeRig) open() {
 	r.t.Helper()
 	st, err := store.Open(r.dir)
 	if err != nil {
@@ -78,7 +79,7 @@ func (r *goalRig) open() {
 }
 
 // restart is an engine restart: the store closes, and a new service opens the same folder.
-func (r *goalRig) restart() {
+func (r *treeRig) restart() {
 	r.t.Helper()
 	if err := r.st.Close(); err != nil {
 		r.t.Fatal(err)
@@ -86,11 +87,11 @@ func (r *goalRig) restart() {
 	r.open()
 }
 
-func (r *goalRig) now() time.Time { return time.UnixMilli(r.clock.Load()) }
+func (r *treeRig) now() time.Time { return time.UnixMilli(r.clock.Load()) }
 
-func (r *goalRig) advance(d time.Duration) { r.clock.Add(d.Milliseconds()) }
+func (r *treeRig) advance(d time.Duration) { r.clock.Add(d.Milliseconds()) }
 
-func (r *goalRig) exec(query string, args ...any) {
+func (r *treeRig) exec(query string, args ...any) {
 	r.t.Helper()
 	if err := r.st.Write(r.ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(r.ctx, query, args...)
@@ -101,7 +102,7 @@ func (r *goalRig) exec(query string, args ...any) {
 }
 
 // begin dispatches a session's waiting inputs into a new turn, which stays open.
-func (r *goalRig) begin(session contract.SessionID) contract.TurnID {
+func (r *treeRig) begin(session contract.SessionID) contract.TurnID {
 	r.t.Helper()
 	if deadline, err := r.st.InputBatchDeadline(r.ctx, session); err != nil {
 		r.t.Fatal(err)
@@ -122,7 +123,7 @@ func (r *goalRig) begin(session contract.SessionID) contract.TurnID {
 	return id
 }
 
-func (r *goalRig) end(session contract.SessionID, turn contract.TurnID, outcome contract.TurnOutcome, cause contract.FailureCause, final string) {
+func (r *treeRig) end(session contract.SessionID, turn contract.TurnID, outcome contract.TurnOutcome, cause contract.FailureCause, final string) {
 	r.t.Helper()
 	request := contract.TurnOutputRequest{Turn: turn, Outcome: outcome, Cause: cause, Final: final}
 	if outcome == contract.TurnFailed {
@@ -134,13 +135,13 @@ func (r *goalRig) end(session contract.SessionID, turn contract.TurnID, outcome 
 }
 
 // turn runs one completed turn over whatever waits for the session.
-func (r *goalRig) turn(session contract.SessionID, final string) {
+func (r *treeRig) turn(session contract.SessionID, final string) {
 	r.t.Helper()
 	r.end(session, r.begin(session), contract.TurnCompleted, "", final)
 }
 
 // notice gives a session an engine notice that owes no reply, as a finished job would.
-func (r *goalRig) notice(session contract.SessionID) {
+func (r *treeRig) notice(session contract.SessionID) {
 	r.t.Helper()
 	event, err := r.s.event(r.room, contract.Principal{Kind: contract.PrincipalEngine}, contract.ShellJobEnded{Session: session, Job: "job_1"})
 	if err != nil {
@@ -151,7 +152,7 @@ func (r *goalRig) notice(session contract.SessionID) {
 	}
 }
 
-func (r *goalRig) pass() {
+func (r *treeRig) pass() {
 	r.t.Helper()
 	if err := r.s.FailureNotices(r.ctx); err != nil {
 		r.t.Fatal(err)
@@ -161,7 +162,7 @@ func (r *goalRig) pass() {
 	}
 }
 
-func eventBodies[T any](r *goalRig, kind contract.EventType, to contract.SessionID) []T {
+func eventBodies[T any](r *treeRig, kind contract.EventType, to contract.SessionID) []T {
 	r.t.Helper()
 	rows, err := r.st.Read().QueryContext(r.ctx, "SELECT e.body FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_kind='session' AND d.to_id=? AND e.type=? ORDER BY d.seq", to, kind)
 	if err != nil {
@@ -183,163 +184,44 @@ func eventBodies[T any](r *goalRig, kind contract.EventType, to contract.Session
 	return out
 }
 
-func (r *goalRig) checkins(to contract.SessionID) []contract.CheckinDue {
-	r.t.Helper()
-	return eventBodies[contract.CheckinDue](r, "checkin.due", to)
-}
-
-func (r *goalRig) failures(to contract.SessionID) []contract.SessionFailed {
+func (r *treeRig) failures(to contract.SessionID) []contract.SessionFailed {
 	r.t.Helper()
 	return eventBodies[contract.SessionFailed](r, "session.failed", to)
 }
 
-func (r *goalRig) wantCheckins(to contract.SessionID, want int) {
+// todo writes a session's list, given as "state text" or "waiting text: reason".
+func (r *treeRig) todo(session contract.SessionID, steps ...string) {
 	r.t.Helper()
-	if got := r.checkins(to); len(got) != want {
-		r.t.Fatalf("%d check-ins, want %d: %+v", len(got), want, got)
+	var list []contract.TodoStep
+	for _, step := range steps {
+		state, text, _ := strings.Cut(step, " ")
+		text, reason, _ := strings.Cut(text, ": ")
+		list = append(list, contract.TodoStep{Text: text, State: contract.TodoState(state), For: reason})
+	}
+	if _, e := r.s.TodoSet(r.ctx, asSession(session), contract.TodoSetRequest{Steps: list}); e != nil {
+		r.t.Fatal(e)
 	}
 }
 
-func TestStalledChildReachesParentThenRootAndStops(t *testing.T) {
-	r := newGoalRig(t)
-	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Text: "port step"}); e != nil {
-		t.Fatal(e)
+// told lists what Dyna itself wrote to a session.
+func (r *treeRig) told(session contract.SessionID) []string {
+	r.t.Helper()
+	var texts []string
+	for _, notice := range eventBodies[contract.SessionNotice](r, "session.notice", session) {
+		texts = append(texts, notice.Text)
 	}
-	r.turn(r.child, "working on it")
-	r.turn(r.lead, "good")
-
-	r.advance(room.CheckinIdle - 2*time.Minute)
-	r.pass()
-	r.wantCheckins(r.lead, 0)
-
-	r.advance(2 * time.Minute)
-	r.pass()
-	r.wantCheckins(r.lead, 1)
-	r.wantCheckins(r.root, 0)
-	report := r.checkins(r.lead)[0].Children
-	if len(report) != 1 || report[0].Session != r.child || report[0].State != contract.CheckinIdle || report[0].Goal != "g1" || report[0].Text != "ship the port" {
-		t.Fatalf("report %+v", report)
-	}
-	var wake bool
-	if err := r.st.Read().QueryRowContext(r.ctx, "SELECT d.wake FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_id=? AND e.type='checkin.due'", r.lead).Scan(&wake); err != nil || !wake {
-		t.Fatalf("wake %v: %v", wake, err)
-	}
-
-	// The lead reads it and does nothing. The same stall does not come back to it.
-	r.turn(r.lead, "not now")
-	r.advance(room.CheckinInterval + time.Minute)
-	r.pass()
-	r.wantCheckins(r.lead, 1)
-	r.wantCheckins(r.root, 0)
-
-	r.advance(room.CheckinEscalate)
-	r.pass()
-	r.wantCheckins(r.root, 1)
-	r.wantCheckins(r.lead, 1)
-	if up := r.checkins(r.root)[0].Children; len(up) != 1 || up[0].Parent != "lead" {
-		t.Fatalf("escalated report %+v", up)
-	}
-
-	// Root has it; nobody hears of it again.
-	r.turn(r.root, "looking")
-	r.advance(24 * time.Hour)
-	r.pass()
-	r.wantCheckins(r.root, 1)
-	r.wantCheckins(r.lead, 1)
+	return texts
 }
 
-func TestSettledGoalChecklistDoesNotStall(t *testing.T) {
-	r := newGoalRig(t)
-	for i, state := range []contract.GoalItemState{contract.GoalItemDone, contract.GoalItemDropped} {
-		if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Text: "settled step"}); e != nil {
-			t.Fatal(e)
-		}
-		if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Item: i + 1, State: state}); e != nil {
-			t.Fatal(e)
-		}
+func (r *treeRig) wantTold(session contract.SessionID, want ...string) {
+	r.t.Helper()
+	if got := r.told(session); !slices.Equal(got, want) {
+		r.t.Fatalf("told %q, want %q", got, want)
 	}
-	r.turn(r.child, "all current steps settled; waiting for new input")
-	r.turn(r.lead, "noted")
-	r.advance(room.CheckinIdle + time.Minute)
-	r.pass()
-	r.wantCheckins(r.lead, 0)
-	r.wantCheckins(r.root, 0)
-
-	// A standing goal stays active, and adding real work restores check-ins.
-	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Text: "new work"}); e != nil {
-		t.Fatal(e)
-	}
-	r.advance(room.CheckinIdle + time.Minute)
-	r.pass()
-	r.wantCheckins(r.lead, 1)
-	if got := r.checkins(r.lead)[0].Children; len(got) != 1 || got[0].Session != r.child || got[0].Open != 1 {
-		t.Fatalf("report %+v", got)
-	}
-}
-
-func TestZeroItemGoalCleanTurnDoesNotStall(t *testing.T) {
-	r := newGoalRig(t)
-	r.turn(r.child, "standing by between tasks")
-	r.turn(r.lead, "noted")
-	r.advance(room.CheckinIdle + time.Minute)
-	r.pass()
-	r.wantCheckins(r.lead, 0)
-	r.wantCheckins(r.root, 0)
-
-	// Adding open work to the 0-item goal restores check-ins.
-	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Text: "open step"}); e != nil {
-		t.Fatal(e)
-	}
-	r.advance(room.CheckinIdle + time.Minute)
-	r.pass()
-	r.wantCheckins(r.lead, 1)
-	if got := r.checkins(r.lead)[0].Children; len(got) != 1 || got[0].Goal != "g1" || got[0].Open != 1 {
-		t.Fatalf("report %+v, want g1 with 1 open item", got)
-	}
-}
-
-func TestTrackedPRDoesNotStall(t *testing.T) {
-	r := newGoalRig(t)
-	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Text: "wait for CI"}); e != nil {
-		t.Fatal(e)
-	}
-	r.exec("INSERT INTO pr_owners(repo,number,session,goal,approved_head,state,head,ci,merge) VALUES('owner/repo',42,?,'g1','','open','abc','pending','clean')", r.child)
-	r.turn(r.child, "opened PR, waiting on CI")
-	r.turn(r.lead, "noted")
-	r.advance(room.CheckinIdle + time.Minute)
-	r.pass()
-	r.wantCheckins(r.lead, 0)
-	r.wantCheckins(r.root, 0)
-}
-
-func TestRestartKeepsTheClocks(t *testing.T) {
-	r := newGoalRig(t)
-	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Text: "port step"}); e != nil {
-		t.Fatal(e)
-	}
-	r.turn(r.child, "working on it")
-	r.turn(r.lead, "good")
-	r.advance(room.CheckinIdle + time.Minute)
-	r.pass()
-	r.wantCheckins(r.lead, 1)
-	r.turn(r.lead, "fine")
-
-	r.restart()
-	r.pass()
-	r.advance(room.CheckinInterval + time.Minute)
-	r.pass()
-	r.wantCheckins(r.lead, 1)
-	r.wantCheckins(r.root, 0)
-
-	r.restart()
-	r.advance(room.CheckinEscalate)
-	r.pass()
-	r.wantCheckins(r.root, 1)
-	r.wantCheckins(r.lead, 1)
 }
 
 // askAs has a session ask the owner.
-func (r *goalRig) askAs(session contract.SessionID, blocked bool) {
+func (r *treeRig) askAs(session contract.SessionID, blocked bool) {
 	r.t.Helper()
 	grantAsk(r.t, r.s, r.ctx, r.room, session)
 	if _, e := r.s.QuestionAsk(r.ctx, asSession(session), contract.QuestionAskRequest{Text: "which one?", Meanwhile: "the next item", Blocked: blocked}); e != nil {
@@ -347,176 +229,8 @@ func (r *goalRig) askAs(session contract.SessionID, blocked bool) {
 	}
 }
 
-func TestGoalAuthority(t *testing.T) {
-	r := newGoalRig(t)
-	sibling, e := r.s.SessionStart(r.ctx, asSession(r.root), contract.SessionStartRequest{Room: r.room, Name: "sibling", Profile: "test"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	stranger, e := r.s.RoomCreate(r.ctx, ownerCaller, contract.RoomCreateRequest{Name: "other", RootProfile: "test"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	var strangerRoot contract.SessionID
-	if err := r.st.Read().QueryRowContext(r.ctx, "SELECT id FROM sessions WHERE room=?", stranger.Room).Scan(&strangerRoot); err != nil {
-		t.Fatal(err)
-	}
-	const goal = contract.GoalID("g1") // held by child, under lead, under root
-	item := contract.GoalItemRequest{Goal: goal, Text: "a step"}
-	journal := contract.GoalJournalRequest{Goal: goal, Text: "a note"}
-	done := contract.GoalDoneRequest{Goal: goal, Summary: "over", Drop: true}
-	edit := contract.GoalSetRequest{Goal: goal, Text: "changed"}
-	try := func(caller contract.Principal, roomID contract.RoomID) map[string]*contract.Error {
-		out := map[string]*contract.Error{}
-		i, j, d, s := item, journal, done, edit
-		i.Room, j.Room, d.Room, s.Room = roomID, roomID, roomID, roomID
-		_, out["item"] = r.s.GoalItem(r.ctx, caller, i)
-		_, out["journal"] = r.s.GoalJournal(r.ctx, caller, j)
-		_, out["set"] = r.s.GoalSet(r.ctx, caller, s)
-		_, out["done"] = r.s.GoalDone(r.ctx, caller, d)
-		return out
-	}
-	for name, caller := range map[string]contract.Principal{"sibling": asSession(sibling.Session), "engine": {Kind: contract.PrincipalEngine}} {
-		for action, problem := range try(caller, r.room) {
-			if problem == nil || problem.Code != contract.ErrForbidden {
-				t.Fatalf("%s %s: %v", name, action, problem)
-			}
-		}
-	}
-	for action, problem := range try(asSession(strangerRoot), r.room) {
-		if problem == nil || problem.Code != contract.ErrForbidden {
-			t.Fatalf("other room %s: %v", action, problem)
-		}
-	}
-	// Named from another room, the same number is another goal: the caller's own room has none.
-	for action, problem := range try(asSession(strangerRoot), "") {
-		if problem == nil || problem.Code != contract.ErrNotFound {
-			t.Fatalf("own room %s: %v", action, problem)
-		}
-	}
-	// A child cannot touch its parent's goal, and nobody gives work upward.
-	lead, e := r.s.GoalSet(r.ctx, ownerCaller, contract.GoalSetRequest{Room: r.room, Session: r.lead, Text: "lead it", DoneWhen: "merged"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: lead.Goal, Text: "x"}); e == nil || e.Code != contract.ErrForbidden || !strings.Contains(e.Message, "ask your parent") {
-		t.Fatalf("child on parent's goal: %v", e)
-	}
-	if _, e := r.s.GoalSet(r.ctx, asSession(r.child), contract.GoalSetRequest{Session: r.lead, Text: "x", DoneWhen: "y"}); e == nil || e.Code != contract.ErrForbidden {
-		t.Fatalf("goal for a parent: %v", e)
-	}
-	// Root holds no goals, whoever asks, and the refusal says what to do.
-	for _, caller := range []contract.Principal{asSession(r.root), ownerCaller} {
-		req := contract.GoalSetRequest{Room: r.room, Session: r.root, Text: "x", DoneWhen: "y"}
-		if _, e := r.s.GoalSet(r.ctx, caller, req); e == nil || e.Code != contract.ErrInvalid || !strings.Contains(e.Message, "root holds no goals") {
-			t.Fatalf("root holder: %v", e)
-		}
-	}
-	if _, e := r.s.GoalSet(r.ctx, asSession(r.root), contract.GoalSetRequest{Text: "x", DoneWhen: "y"}); e == nil || !strings.Contains(e.Message, "root holds no goals") {
-		t.Fatalf("root's own goal: %v", e)
-	}
-	// The holder, an ancestor and the owner may all work on it.
-	for _, caller := range []contract.Principal{asSession(r.child), asSession(r.lead), asSession(r.root), ownerCaller} {
-		if _, e := r.s.GoalItem(r.ctx, caller, contract.GoalItemRequest{Room: r.room, Goal: goal, Text: "a step"}); e != nil {
-			t.Fatalf("%+v: %v", caller, e)
-		}
-	}
-	if _, e := r.s.GoalDone(r.ctx, asSession(r.child), contract.GoalDoneRequest{Goal: goal, Summary: "done"}); e == nil || e.Code != contract.ErrInvalid || !strings.Contains(e.Message, "4 open items (1, 2, 3, 4); set each to done or dropped with goal item") {
-		t.Fatalf("done with open items: %v", e)
-	}
-	if _, e := r.s.GoalDone(r.ctx, ownerCaller, contract.GoalDoneRequest{Room: r.room, Goal: goal, Summary: "not needed", Drop: true}); e != nil {
-		t.Fatal(e)
-	}
-	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: goal, Text: "late"}); e == nil || e.Code != contract.ErrInvalid {
-		t.Fatalf("item on an ended goal: %v", e)
-	}
-}
-
-func TestGoalLifecycleThroughTheAPI(t *testing.T) {
-	r := newGoalRig(t)
-	child := asSession(r.lead)
-	own, e := r.s.GoalSet(r.ctx, child, contract.GoalSetRequest{ClientID: "retry", Text: "write tests", DoneWhen: "tests pass"})
-	if e != nil {
-		t.Fatal(e)
-	}
-	again, e := r.s.GoalSet(r.ctx, child, contract.GoalSetRequest{ClientID: "retry", Text: "write tests", DoneWhen: "tests pass"})
-	if e != nil || again.Goal != own.Goal {
-		t.Fatalf("retry: %+v %v", again, e)
-	}
-	first, e := r.s.GoalItem(r.ctx, child, contract.GoalItemRequest{Goal: own.Goal, Text: "unit"})
-	if e != nil || first.Item != 1 {
-		t.Fatalf("item %+v: %v", first, e)
-	}
-	if _, e := r.s.GoalItem(r.ctx, child, contract.GoalItemRequest{Goal: own.Goal, Item: 1, State: contract.GoalItemDone}); e != nil {
-		t.Fatal(e)
-	}
-	if _, e := r.s.GoalItem(r.ctx, child, contract.GoalItemRequest{Goal: own.Goal, Item: 9, State: contract.GoalItemDone}); e == nil || e.Code != contract.ErrNotFound || e.Message != "goal "+string(own.Goal)+" has no item 9; goal list shows its items" {
-		t.Fatalf("missing item: %v", e)
-	}
-	if _, e := r.s.GoalItem(r.ctx, child, contract.GoalItemRequest{Goal: own.Goal, Item: 1, State: "maybe"}); e == nil || e.Code != contract.ErrInvalid {
-		t.Fatalf("bad state: %v", e)
-	}
-	if _, e := r.s.GoalJournal(r.ctx, child, contract.GoalJournalRequest{Text: "first"}); e != nil {
-		t.Fatal(e)
-	}
-	journal, e := r.s.GoalJournal(r.ctx, child, contract.GoalJournalRequest{Goal: own.Goal, Text: "second"})
-	if e != nil || len(journal.Entries) != 2 || journal.Entries[0].Text != "second" || journal.Entries[0].By.Session != r.lead {
-		t.Fatalf("journal %+v: %v", journal, e)
-	}
-	// An omitted goal is the caller's own; a caller that holds none is told to name one.
-	if _, e := r.s.GoalDone(r.ctx, asSession(r.root), contract.GoalDoneRequest{Summary: "all pass"}); e == nil || e.Message != "you hold no goal, so name one; goal list shows the room's goals" {
-		t.Fatalf("done with no goal held: %v", e)
-	}
-	if _, e := r.s.GoalDone(r.ctx, child, contract.GoalDoneRequest{Summary: "all pass"}); e != nil {
-		t.Fatal(e)
-	}
-	list, e := r.s.GoalList(r.ctx, asSession(r.root), contract.GoalListRequest{})
-	if e != nil || len(list.Goals) != 1 || list.Goals[0].ID != "g1" || list.Goals[0].DoneWhen != "the port is merged" || list.Goals[0].Session != r.child {
-		t.Fatalf("active goals %+v: %v", list, e)
-	}
-	all, e := r.s.GoalList(r.ctx, ownerCaller, contract.GoalListRequest{Room: r.room, All: true, Session: r.lead})
-	if e != nil || len(all.Goals) != 1 || all.Goals[0].State != contract.GoalDone || all.Goals[0].Summary != "all pass" {
-		t.Fatalf("all goals %+v: %v", all, e)
-	}
-	ended := all.Goals[0]
-	if len(ended.Items) != 1 || ended.Items[0].State != contract.GoalItemDone {
-		t.Fatalf("items %+v", ended.Items)
-	}
-}
-
-func TestGoalJournalReturnsTheNewestFiveAndCountsTheRest(t *testing.T) {
-	r := newGoalRig(t)
-	child := asSession(r.child)
-	var last contract.GoalJournalResponse
-	for i := 1; i <= 7; i++ {
-		var e *contract.Error
-		last, e = r.s.GoalJournal(r.ctx, child, contract.GoalJournalRequest{Goal: "g1", Text: strings.Repeat("x", i)})
-		if e != nil {
-			t.Fatal(e)
-		}
-	}
-	if len(last.Entries) != 5 || last.Older != 2 || last.Entries[0].Text != "xxxxxxx" || last.Entries[4].Text != "xxx" {
-		t.Fatalf("journal %+v", last)
-	}
-	read, e := r.s.GoalJournal(r.ctx, child, contract.GoalJournalRequest{Goal: "g1"})
-	if e != nil || len(read.Entries) != 5 || read.Older != 2 {
-		t.Fatalf("read %+v: %v", read, e)
-	}
-}
-
-func TestGoalListTakesASessionName(t *testing.T) {
-	r := newGoalRig(t)
-	named, e := r.s.GoalList(r.ctx, asSession(r.root), contract.GoalListRequest{Session: "child"})
-	if e != nil || len(named.Goals) != 1 || named.Goals[0].Session != r.child {
-		t.Fatalf("by name %+v: %v", named, e)
-	}
-	if _, e := r.s.GoalList(r.ctx, asSession(r.root), contract.GoalListRequest{Session: "nobody"}); e == nil || e.Code != contract.ErrNotFound {
-		t.Fatalf("unknown name: %v", e)
-	}
-}
-
 func TestSessionListTakesAParentName(t *testing.T) {
-	r := newGoalRig(t)
+	r := newTreeRig(t)
 	listed, e := r.s.SessionList(r.ctx, asSession(r.root), contract.SessionListRequest{Room: r.room, Parent: "lead"})
 	if e != nil || len(listed.Sessions) != 1 || listed.Sessions[0].ID != r.child {
 		t.Fatalf("children of lead %+v: %v", listed, e)
@@ -526,17 +240,232 @@ func TestSessionListTakesAParentName(t *testing.T) {
 	}
 }
 
-func TestGoalSetTakesASessionName(t *testing.T) {
-	r := newGoalRig(t)
-	set, e := r.s.GoalSet(r.ctx, asSession(r.root), contract.GoalSetRequest{Session: "lead", Text: "lead it", DoneWhen: "merged"})
+const nudged = "You still have 2 open steps, “Run all tests” and “Open the PR”, and you're not waiting for anything. Keep going, or change the list."
+
+func TestAnAgentThatStopsTooEarlyIsNudgedAndThenItsBossHears(t *testing.T) {
+	r := newTreeRig(t)
+	r.todo(r.child, "done Fix it", "doing Run all tests", "open Open the PR")
+	r.turn(r.child, "working on it")
+	r.turn(r.lead, "good")
+	r.pass()
+	r.wantTold(r.child) // a job or a CI run gets a minute to show up
+	r.advance(room.TodoSettle)
+	r.pass()
+	r.wantTold(r.child, nudged)
+	r.pass() // the nudge is on its way
+	r.restart()
+	r.todo(r.child, "done Fix it", "doing Run all tests", "open Open the PR") // the same list is no change
+	r.turn(r.child, "still here")
+	r.turn(r.lead, "hm")
+	r.advance(room.TodoSettle)
+	r.pass()
+	r.pass()
+	r.wantTold(r.child, nudged)
+	r.wantTold(r.lead, "child stopped with 2 open steps, “Run all tests” and “Open the PR”, and nothing is running.")
+	r.turn(r.lead, "noted")
+	r.advance(24 * time.Hour)
+	r.restart()
+	r.pass()
+	r.wantTold(r.child, nudged)
+	if got := r.told(r.lead); len(got) != 1 {
+		t.Fatalf("told again: %q", got)
+	}
+	r.wantTold(r.root)
+}
+
+// An agent that answers each nudge by rewriting its list would otherwise keep itself going for good.
+func TestNudgesDoNotLoop(t *testing.T) {
+	r := newTreeRig(t)
+	r.turn(r.child, "started")
+	r.turn(r.lead, "good")
+	for i := range 10 {
+		r.todo(r.child, "open Step "+string(rune('a'+i)))
+		r.advance(room.TodoSettle)
+		r.pass()
+		if i < room.TodoNudges {
+			r.turn(r.child, "")
+		}
+	}
+	if got := r.told(r.child); len(got) != room.TodoNudges {
+		t.Fatalf("%d nudges, want %d", len(got), room.TodoNudges)
+	}
+	if got := r.told(r.lead); len(got) == 0 {
+		t.Fatal("its boss heard nothing")
+	}
+	r.turn(r.lead, "noted")
+	if _, e := r.s.Post(r.ctx, asSession(r.lead), contract.PostRequest{Text: "Please go on.", Mentions: []string{"child"}}); e != nil {
+		t.Fatal(e)
+	}
+	r.turn(r.child, "ok")
+	r.todo(r.child, "open One more")
+	r.advance(room.TodoSettle)
+	r.pass()
+	if got := r.told(r.child); len(got) != room.TodoNudges+1 {
+		t.Fatalf("%d nudges after somebody wrote, want %d", len(got), room.TodoNudges+1)
+	}
+}
+
+func TestWaitingStepsReachTheBossTogether(t *testing.T) {
+	r := newTreeRig(t)
+	other, e := r.s.SessionStart(r.ctx, asSession(r.lead), contract.SessionStartRequest{Room: r.room, Name: "other", Profile: "test", Brief: "help"})
 	if e != nil {
 		t.Fatal(e)
 	}
-	listed, e := r.s.GoalList(r.ctx, asSession(r.root), contract.GoalListRequest{Session: r.lead})
-	if e != nil || len(listed.Goals) != 1 || listed.Goals[0].ID != set.Goal {
-		t.Fatalf("lead's goals %+v: %v", listed, e)
+	r.exec("UPDATE boxes SET state='ready',want='run'")
+	r.todo(r.child, "waiting Run all tests: the CI runner is down", "open Open the PR")
+	r.turn(r.child, "waiting")
+	r.turn(r.lead, "good")
+	r.advance(5 * time.Minute)
+	r.todo(other.Session, "waiting Read the log: access to the host", "waiting Pick a name: @user")
+	r.turn(other.Session, "waiting")
+	r.turn(r.lead, "good")
+	r.pass()
+	r.wantTold(r.lead)
+	r.advance(room.TodoWait - 5*time.Minute)
+	r.pass()
+	r.wantTold(r.lead, "child has been waiting for 30 minutes on “Run all tests”: the CI runner is down.\nother has been waiting for 25 minutes on “Read the log”: access to the host.")
+	r.wantTold(r.child)
+	r.turn(r.lead, "noted")
+	r.advance(24 * time.Hour)
+	r.pass()
+	if got := r.told(r.lead); len(got) != 1 {
+		t.Fatalf("told again: %q", got)
 	}
-	if _, e := r.s.GoalSet(r.ctx, asSession(r.root), contract.GoalSetRequest{Session: "nobody", Text: "x", DoneWhen: "y"}); e == nil || e.Code != contract.ErrNotFound || !strings.Contains(e.Message, "nobody") {
-		t.Fatalf("unknown name: %v", e)
+}
+
+func TestWhatDynaSeesRunningKeepsAnAgentAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sql  string
+		want bool // nudged
+	}{
+		{"nothing", "SELECT ?1", true},
+		{"a job", "UPDATE sessions SET shell_jobs=1 WHERE id=?1", false},
+		{"CI on its PR", "INSERT INTO pr_owners(repo,number,session,goal,approved_head,state,head,ci) VALUES('owner/repo',42,?1,'','','open','abc','pending')", false},
+		{"a PR whose CI has ended", "INSERT INTO pr_owners(repo,number,session,goal,approved_head,state,head,ci) VALUES('owner/repo',42,?1,'','','open','abc','success')", true},
+		{"a PR CI has not picked up yet", "INSERT INTO pr_owners(repo,number,session,goal,approved_head,state,head) VALUES('owner/repo',42,?1,'','','open','abc')", false},
+		{"a question", "INSERT INTO questions(id,room,session,text,state,asked_at) SELECT 'q',room,id,'which one?','pending',0 FROM sessions WHERE id=?1", false},
+		{"a stopped turn", "UPDATE turns SET outcome='stopped' WHERE session=?1", false},
+		{"a paused room", "UPDATE rooms SET paused_at=1 WHERE id=(SELECT room FROM sessions WHERE id=?1)", false},
+		{"a wake within the hour", "INSERT INTO subscriptions(id,scope,session,every_ms,wake_kind,wake_id,run_image,run_size,created_at,due_at) VALUES('sub','session',?1,1800000,'session',?1,'','',0,100001000)", false},
+		{"a wake tomorrow", "INSERT INTO subscriptions(id,scope,session,every_ms,wake_kind,wake_id,run_image,run_size,created_at,due_at) VALUES('sub','session',?1,86400000,'session',?1,'','',0,186400000)", true},
+		{"a list without open steps", "UPDATE todos SET steps='[{\"text\":\"a\",\"state\":\"done\"}]' WHERE session=?1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTreeRig(t)
+			r.todo(r.child, "open Run all tests", "open Open the PR")
+			r.turn(r.child, "")
+			r.turn(r.lead, "good")
+			r.exec(tc.sql, r.child)
+			r.advance(room.TodoSettle)
+			r.pass()
+			if got := len(r.told(r.child)) == 1; got != tc.want {
+				t.Fatalf("nudged %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAMessageThatIsBeingAnsweredCountsAsRunning(t *testing.T) {
+	r := newTreeRig(t)
+	r.turn(r.child, "started")
+	r.turn(r.lead, "good")
+	r.todo(r.root, "open Write the report")
+	r.notice(r.root)
+	r.turn(r.root, "")
+	if _, e := r.s.Post(r.ctx, asSession(r.root), contract.PostRequest{Text: "How far are you?", Mentions: []string{"lead"}}); e != nil {
+		t.Fatal(e)
+	}
+	r.advance(room.TodoSettle)
+	r.pass()
+	r.wantTold(r.root) // the message is unread
+	turn := r.begin(r.lead)
+	r.advance(time.Minute)
+	r.pass()
+	r.wantTold(r.root) // and is being read
+	r.end(r.lead, turn, contract.TurnCompleted, "", "")
+	r.pass()
+}
+
+func TestAWorkingAgentBelowKeepsItsBossAloneUntilItHangs(t *testing.T) {
+	r := newTreeRig(t)
+	r.todo(r.lead, "open Put it together")
+	r.notice(r.lead)
+	r.turn(r.lead, "")
+	turn := r.begin(r.child)
+	r.todo(r.child, "doing Fix it")
+	for range 6 {
+		r.advance(20 * time.Minute)
+		if _, e := r.s.TurnActivity(r.ctx, asSession(r.child), contract.TurnActivityRequest{Turn: turn, Label: "git push"}); e != nil {
+			t.Fatal(e)
+		}
+		r.pass()
+	}
+	r.wantTold(r.lead)
+	r.advance(room.CheckinHung + time.Minute)
+	r.pass()
+	if got := r.told(r.lead); len(got) != 1 || !strings.HasPrefix(got[0], "You still have 1 open step, “Put it together”,") {
+		t.Fatalf("a hung turn below: %q", got)
+	}
+}
+
+func TestALongTurnIsAskedForAListOnce(t *testing.T) {
+	r := newTreeRig(t)
+	turn := r.begin(r.child)
+	for range 4 {
+		r.advance(10 * time.Minute)
+		if _, e := r.s.TurnActivity(r.ctx, asSession(r.child), contract.TurnActivityRequest{Turn: turn, Label: "go test"}); e != nil {
+			t.Fatal(e)
+		}
+		r.pass()
+	}
+	r.wantTold(r.child, room.TodoAskText)
+	var wakes int
+	if err := r.st.Read().QueryRow("SELECT COUNT(*) FROM deliveries d JOIN events e ON e.seq=d.seq WHERE e.type='session.notice' AND d.wake=1").Scan(&wakes); err != nil || wakes != 0 {
+		t.Fatalf("%d of them wake: %v", wakes, err)
+	}
+}
+
+func TestAListOnlyNamesItsOwnAgentAndKeepsItsLimits(t *testing.T) {
+	r := newTreeRig(t)
+	for name, steps := range map[string][]contract.TodoStep{
+		"a list has at most 12 steps":        slices.Repeat([]contract.TodoStep{{Text: "a", State: contract.TodoOpen}}, 13),
+		"step 1 has no text":                 {{Text: " ", State: contract.TodoOpen}},
+		"step 2 is longer than 50 words":     {{Text: "a", State: contract.TodoOpen}, {Text: strings.Repeat("a ", 51), State: contract.TodoOpen}},
+		"step 1 is waiting; say in for what": {{Text: "a", State: contract.TodoWaiting}},
+		"the state of step 1 must be open":   {{Text: "a", State: "blocked"}},
+	} {
+		if _, e := r.s.TodoSet(r.ctx, asSession(r.child), contract.TodoSetRequest{Steps: steps}); e == nil || e.Code != contract.ErrInvalid || !strings.HasPrefix(e.Message, name) {
+			t.Errorf("%s: %v", name, e)
+		}
+	}
+	if _, e := r.s.TodoSet(r.ctx, ownerCaller, contract.TodoSetRequest{}); e == nil || e.Code != contract.ErrForbidden {
+		t.Errorf("the owner has no list: %v", e)
+	}
+	r.todo(r.child, "done Fix it", "waiting Open the PR: @user")
+	section := func() string {
+		got, e := r.s.ContextSnapshot(r.ctx, asSession(r.child), contract.ContextSnapshotRequest{Section: contract.ContextTodos})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if len(got.Sections) == 0 {
+			return ""
+		}
+		return got.Sections[0].Text
+	}
+	since := r.now().UTC().Format("Jan 2 15:04 UTC")
+	want := "- [done] Fix it\n- [waiting since " + since + " for @user] Open the PR"
+	if got := section(); got != want {
+		t.Fatalf("section %q", got)
+	}
+	r.advance(time.Hour)
+	r.todo(r.child, "done Fix it", "waiting Open the PR: @user")
+	r.restart()
+	if got := section(); got != want {
+		t.Fatalf("after the same list and a restart: %q", got)
+	}
+	r.todo(r.child)
+	if got := section(); got != "" {
+		t.Fatalf("a cleared list: %q", got)
 	}
 }

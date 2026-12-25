@@ -550,11 +550,11 @@ test("activity labels follow the running turn and never reach a window", async (
     room.apply(label("t", "ran go test"));
     assert.equal(room.activity.get("s"), "ran go test");
     assert.equal(room.activityKinds.get("s"), "tool");
-    assert.deepEqual(room.steps.get("s"), ["read spec.md", "ran go test"]);
+    assert.deepEqual(room.todos.get("s"), ["read spec.md", "ran go test"]);
     room.apply(event(2, { type: "turn.ended", body: { session: "s", turn: "t", outcome: "completed", usage } }));
     assert.equal(room.activity.has("s"), false);
     assert.equal(room.activityKinds.has("s"), false);
-    assert.equal(room.steps.has("s"), false);
+    assert.equal(room.todos.has("s"), false);
     assert.equal(feedWindow.ordered.some(item => item.type === "turn.activity"), false);
   } finally { server.restore(); }
 });
@@ -612,27 +612,18 @@ test("a room opens when its PR list does not load", async () => {
   } finally { globalThis.fetch = original; }
 });
 
-test("a session's goals load with the room and follow goal events", async () => {
-  const listed = { lastRead: 0, name: "Agent", parent: "", profile: "p", box: "b", boxState: "ready", computer: "stopped", goal: "the start text", startedAt: "", hadJobs: false } as const;
-  const server = engine(0, [{ id: "s", ...listed }]);
-  const inner = globalThis.fetch;
-  const goal = (text: string) => ({ id: "g1", room: "r", session: "s", text, doneWhen: "it ships", state: "active", items: [{ number: 1, text: "a step", state: "open" }], created: "", updated: "" });
-  let goals = [goal("first")];
-  globalThis.fetch = async (input, init) => String(input).endsWith("/goal.list") ? new Response(JSON.stringify({ goals })) : inner(input, init);
+test("a session's list loads with the room and follows changes", async () => {
+  const listed = { lastRead: 0, name: "Agent", parent: "", profile: "p", box: "b", boxState: "ready", computer: "stopped", goal: "", startedAt: "", hadJobs: false } as const;
+  const server = engine(0, [{ id: "s", ...listed, steps: [{ text: "Fix it", state: "doing" }] }]);
   try {
-    const room = new RoomStore("r", () => () => {});
-    await room.open();
-    await new Promise(resolve => setTimeout(resolve));
-    assert.equal(room.goals.get("s")?.[0].text, "first");
-    goals = [goal("second")];
-    room.apply(event(1, { type: "goal.set", body: { goal: "g1", session: "s", text: "second" } }));
-    await new Promise(resolve => setTimeout(resolve));
-    assert.equal(room.goals.get("s")?.[0].text, "second");
-    goals = [];
-    room.apply(event(2, { type: "goal.ended", body: { goal: "g1", session: "s", state: "done", summary: "shipped" } }));
-    await new Promise(resolve => setTimeout(resolve));
-    assert.equal(room.goals.has("s"), false);
-  } finally { globalThis.fetch = inner; server.restore(); }
+    const room = new RoomStore("r");
+    await room.load();
+    assert.equal(room.todos.get("s")?.[0].text, "Fix it");
+    room.apply(event(1, { type: "todo.changed", body: { session: "s", steps: [{ text: "Fix it", state: "done" }] } }));
+    assert.equal(room.todos.get("s")?.[0].state, "done");
+    room.apply(event(2, { type: "todo.changed", body: { session: "s", steps: [] } }));
+    assert.equal(room.todos.has("s"), false);
+  } finally { server.restore(); }
 });
 
 test("a lost box's open turn is not running, and comes back with the box", async () => {

@@ -11,8 +11,8 @@
 
   const clientId = crypto.randomUUID();
   let parent = $state(untrack(() => sessions.find(item => !item.parent)?.session ?? ""));
-  let repo = $state(""), profile = $state(""), brief = $state(""), goal = $state("");
-  let showGoal = $state(false), busy = $state(false), attempted = $state(false);
+  let repo = $state(""), profile = $state(""), brief = $state("");
+  let busy = $state(false), attempted = $state(false);
   let repos: RoomRepo[] = $state([]);
   let loaded = $state(false), failure = $state("");
 
@@ -33,7 +33,7 @@
     await call("session.start", {
       clientId, room, parent: parent || undefined,
       repo: repos.length >= 2 ? repo : undefined, profile,
-      brief: brief.trim() || undefined, goal: goal.trim() || undefined,
+      brief: brief.trim() || undefined,
     }).then(result => onstarted(result.session, brief.trim()), (error: unknown) => {
       failure = error instanceof Error ? error.message : "The session could not start. Try again.";
       busy = false;
@@ -63,11 +63,6 @@
     <textarea bind:value={brief} rows="6"></textarea>
     <small>Its first message. Markdown works, as in the composer.</small>
   </label>
-  {#if showGoal}
-    <label>Goal <span class="muted">optional</span><input bind:value={goal} /></label>
-  {:else}
-    <button type="button" class="add" onclick={() => showGoal = true}>+ &nbsp;Add a goal</button>
-  {/if}
   {#if failure}<p class="error" role="alert">{failure}</p>{/if}
   {#if attempted && !profile && loaded}<p class="error" role="alert">Choose a profile.</p>{/if}
   <div class="actions">

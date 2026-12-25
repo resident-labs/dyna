@@ -23,7 +23,6 @@ type parityClient struct {
 	sessionListReq  contract.SessionListRequest
 	sessionListResp contract.SessionListResponse
 	sessionStartRes contract.SessionStartResponse
-	goalDoneResp    contract.GoalDoneResponse
 	postResp        contract.PostResponse
 	eventsReq       contract.EventsListRequest
 	eventsResp      contract.EventsListResponse
@@ -44,10 +43,6 @@ func (p *parityClient) SessionList(_ context.Context, q contract.SessionListRequ
 func (p *parityClient) SessionStart(_ context.Context, q contract.SessionStartRequest) (contract.SessionStartResponse, error) {
 	p.start = q
 	return p.sessionStartRes, nil
-}
-func (p *parityClient) GoalDone(_ context.Context, q contract.GoalDoneRequest) (contract.GoalDoneResponse, error) {
-	p.goalDone = q
-	return p.goalDoneResp, nil
 }
 func (p *parityClient) Post(_ context.Context, q contract.PostRequest) (contract.PostResponse, error) {
 	p.post = q
@@ -99,7 +94,7 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 	}{
 		{[]string{"", "room", "room repo", "host", "session", "service", "pool"}, parentNote},
 		{[]string{"room repo add", "room set", "account", "account list", "profile", "profile set", "session set-branch", "host set", "owner", "device", "connect", "agy", "vibe", "websearch", "addon", "room signing", "signing", "signing key"}, directNote},
-		{[]string{"goal", "post", "pr", "room repo list", "engine", "proxy", "proxy reset", "web", "web search", "agy seed", "computer start", "subscription events"}, ""},
+		{[]string{"post", "pr", "room repo list", "engine", "proxy", "proxy reset", "web", "web search", "agy seed", "computer start", "subscription events"}, ""},
 		{[]string{"host relocate-engine", "workflow", "workflow node", "op", "op list"}, ""},
 	} {
 		for _, path := range tc.paths {
@@ -135,7 +130,7 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 			t.Fatalf("box help should hide %q:\n%s", strings.TrimSpace(hidden), boxTop)
 		}
 	}
-	for _, visible := range []string{"Dyna agent harness", "commands", "post", "session", "goal", "pr", "issue", "search", "history", "transcript", "workflow", "bash"} {
+	for _, visible := range []string{"Dyna agent harness", "commands", "post", "session", "pr", "issue", "search", "history", "transcript", "workflow", "bash"} {
 		if !strings.Contains(boxTop, visible) {
 			t.Fatalf("box help missing agent command %q:\n%s", visible, boxTop)
 		}
@@ -170,7 +165,7 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 	}
 
 	agentTop := helpOf(scopeAgent)
-	for _, visible := range []string{"commands", "post", "session", "goal", "search", "history", "transcript"} {
+	for _, visible := range []string{"commands", "post", "session", "search", "history", "transcript"} {
 		if !strings.Contains(agentTop, visible) {
 			t.Fatalf("agent help missing read/post command %q:\n%s", visible, agentTop)
 		}
@@ -431,24 +426,6 @@ func TestSessionListAndStartParity(t *testing.T) {
 	}
 	if started.Session != "ses_2" || started.Box != "box_2" {
 		t.Fatalf("session start resp: %+v", started)
-	}
-}
-
-func TestGoalDoneOutputsResponseAndReadsStdin(t *testing.T) {
-	p := &parityClient{goalDoneResp: contract.GoalDoneResponse{CompletedTurn: "turn_99"}}
-	out, err := execParityCLI(p, "all checks green\n", "goal", "done", "g1673")
-	if err != nil {
-		t.Fatalf("goal done: %v (%s)", err, out)
-	}
-	if p.goalDone != (contract.GoalDoneRequest{Goal: "g1673", Summary: "all checks green"}) {
-		t.Fatalf("goal done req: %+v", p.goalDone)
-	}
-	var got contract.GoalDoneResponse
-	if err := json.Unmarshal([]byte(out), &got); err != nil {
-		t.Fatalf("goal done json %q: %v", out, err)
-	}
-	if got.CompletedTurn != "turn_99" {
-		t.Fatalf("goal done resp: %+v", got)
 	}
 }
 

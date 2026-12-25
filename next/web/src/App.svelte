@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { currentStep, forUser, progress, waitingFor } from "./lib/todos.ts";
   import VoiceWidget from "./lib/voice/VoiceWidget.svelte";
   import { type CommandContext } from "./lib/composer-commands.ts";
   import { roomIsLive } from "./lib/source.ts";
@@ -635,11 +636,11 @@
     }
   };
   // A row's line: what needs the owner, else what the session works on.
-  const rowLine = (id: string) => status(id) || goalLine(id);
-  // What the session works on, for its row in the list: the first open item of its first goal, or that goal.
-  const goalLine = (id: string) => {
-    const goal = store?.goals.get(id)?.at(-1);
-    return goal?.items?.find(item => item.state === "open")?.text ?? goal?.text ?? "";
+  const rowLine = (id: string) => status(id) || stepLine(id);
+  // What a quiet session works on, for its row in the list: the step that waits for the user, the step it is on, or what it was started for.
+  const stepLine = (id: string) => {
+    const steps = store?.todos.get(id), asks = steps?.find(forUser);
+    return asks ? `${waitingFor(asks)} · ${asks.text}` : currentStep(steps) || store?.sessions.get(id)?.goal || "";
   };
   // A DM's header says the status word in every state, as the live line can be scrolled out of view; the live line and
   // About say what the session does. A failed session has no live line, so the header gives its reason.
@@ -978,7 +979,7 @@
           onclick={openSession} oncontextmenu={event => act(event, item.session, item.parent, new DOMRect(event.clientX, event.clientY), "start")}
           onkeydown={event => { void walkTree(event); if (parent) fold(event, item.session); }}
           aria-current={session === item.session ? "page" : undefined} title={item.profile} style:padding-left="{34 + depth * 20 + (hidden ? String(hidden).length * 7 : 0)}px">
-          <SessionRow name={item.name} root={!item.parent} {state} {dot} line={[helpers ? count(helpers, "helper") : "", rowLine(item.session)].filter(Boolean).join(" · ")} {mark} /></a>
+          <SessionRow name={item.name} root={!item.parent} {state} {dot} line={[helpers ? count(helpers, "helper") : "", rowLine(item.session)].filter(Boolean).join(" · ")} {mark} progress={progress(store?.todos.get(item.session))} /></a>
           {#if jobs(item.session)}<button type="button" class="watch" aria-label={`${item.name}'s background jobs, ${jobs(item.session)} running`}
             title={`${item.name}'s background jobs, ${jobs(item.session)} running`} onclick={async event => { if (!wide.current) await showPanel(false, event.detail > 0); void jobsTool?.show(item.session); }}><Icon name="terminal" /></button>{/if}
           {#if attention.can("computers") && store?.computers.has(item.session)}<button type="button" class="watch" class:open={watching === item.session} data-watch={item.session} aria-label={`Watch ${item.name}'s computer`}

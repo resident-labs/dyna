@@ -367,7 +367,7 @@ func TestPromptSectionsChangeThroughAContextUpdate(t *testing.T) {
 	h := open(t, model)
 	set := func(text string) {
 		t.Helper()
-		if err := h.SetPromptSections(context.Background(), []contract.ContextSection{{Key: contract.ContextGoal, Text: text}}); err != nil {
+		if err := h.SetPromptSections(context.Background(), []contract.ContextSection{{Key: contract.ContextTodos, Text: text}}); err != nil {
 			t.Fatal(err)
 		}
 	}

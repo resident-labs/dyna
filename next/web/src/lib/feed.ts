@@ -273,7 +273,7 @@ export const eventGroups: Record<Event["type"], string> = {
   "engine.restarted": "engine restarts",
   "service.changed": "service changes", "service.failed": "service failures", "service.message": "feed messages", "service.sent": "messages sent to feed",
   "council.changed": "council changes", "vote.asked": "votes asked", "vote.closed": "votes closed",
-  "session.failed": "failure notices", "goal.set": "goals set", "goal.item_changed": "goal items changed", "goal.ended": "goals ended", "checkin.due": "check-ins",
+  "session.failed": "failure notices", "todo.changed": "list changes", "goal.set": "goals set", "goal.item_changed": "goal items changed", "goal.ended": "goals ended", "checkin.due": "check-ins",
 };
 
 // A full moment for a title, such as "Oct 31, 2026, 4:48 AM".

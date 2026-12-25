@@ -31,7 +31,7 @@ func TestModelInstructionsFollowTransfersAndSurviveSnapshots(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := h.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextGoal, Text: "g1: keep this too"}}); err != nil {
+		if err := h.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextTodos, Text: "g1: keep this too"}}); err != nil {
 			t.Fatal(err)
 		}
 		start(t, h, "next")
@@ -111,7 +111,7 @@ func TestModelInstructionsSurviveCompactingTransfer(t *testing.T) {
 	}
 	defer h.Close()
 	ctx := context.Background()
-	if err := h.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextGoal, Text: "Goal marker."}}); err != nil {
+	if err := h.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextTodos, Text: "Goal marker."}}); err != nil {
 		t.Fatal(err)
 	}
 	longTurns(t, model, h)
@@ -163,7 +163,7 @@ func TestResumedSessionUpdatesModelInstructions(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx := context.Background()
-			goal := []contract.ContextSection{{Key: contract.ContextGoal, Text: "Goal marker."}}
+			goal := []contract.ContextSection{{Key: contract.ContextTodos, Text: "Goal marker."}}
 			if err := h.SetPromptSections(ctx, goal); err != nil {
 				t.Fatal(err)
 			}

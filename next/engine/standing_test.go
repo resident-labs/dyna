@@ -181,7 +181,7 @@ func TestStandingRestartAndFreshCycle(t *testing.T) {
 	}
 	first := tick()
 	dispatch("first")
-	if got, p := s.GoalDone(ctx, boxCaller(lead), contract.GoalDoneRequest{Summary: "verified"}); p != nil || got.CompletedTurn != "first" {
+	if got, p := s.TaskDone(ctx, boxCaller(lead), contract.TaskDoneRequest{Summary: "verified"}); p != nil || got.CompletedTurn != "first" {
 		t.Fatalf("completion: %+v %v", got, p)
 	}
 	if q, err := st.Settlements(ctx); err != nil || len(q) != 0 {
@@ -275,7 +275,7 @@ func TestStandingSealsRetiredProviderEvenOnResume(t *testing.T) {
 	if _, err := s.store.ClaimWorker(ctx, c, turn); err != nil {
 		t.Fatal(err)
 	}
-	if _, p := s.GoalDone(ctx, boxCaller(lead), contract.GoalDoneRequest{Summary: "verified"}); p != nil {
+	if _, p := s.TaskDone(ctx, boxCaller(lead), contract.TaskDoneRequest{Summary: "verified"}); p != nil {
 		t.Fatal(p)
 	}
 	ended, err := s.event(c.Room, boxCaller(lead), contract.TurnEnded{Session: lead, Turn: turn, Outcome: contract.TurnCompleted})
@@ -398,7 +398,7 @@ func TestStandingAlarmAndUncertainStopSuspendOnce(t *testing.T) {
 	if len(start.Inputs) != 1 || !start.Fresh || !strings.Contains(start.Inputs[0].Text, r.Brief) {
 		t.Fatalf("fresh work: %+v", start)
 	}
-	if _, p := s.GoalDone(ctx, boxCaller(lead), contract.GoalDoneRequest{Summary: "done"}); p != nil {
+	if _, p := s.TaskDone(ctx, boxCaller(lead), contract.TaskDoneRequest{Summary: "done"}); p != nil {
 		t.Fatal(p)
 	}
 	stop()
