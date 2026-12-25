@@ -152,6 +152,8 @@ type PostCreated struct {
 	ToolCallID     string       `json:"toolCallId,omitempty"`
 	// Context is read before Text by the recipient and not shown in the feed.
 	Context string `json:"context,omitempty"`
+	// Council is what the council and the owner said in the feed before this post, for a member that wasn't part of it.
+	Council string `json:"council,omitempty"`
 	// Hook names the subscription whose Run wrote this post. The engine sends it, but the text is the script's.
 	Hook SubscriptionID `json:"hook,omitempty"`
 	// Via names the workflow run, and its node, that an owner's post to itself carries: a run's result, a script's post(), an

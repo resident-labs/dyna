@@ -40,7 +40,7 @@ func (s *Service) DiscordCheck(ctx context.Context, caller contract.Principal, r
 		if err != nil {
 			return contract.DiscordCheckResponse{}, failure(err)
 		}
-		if tree.Root() != caller.Session {
+		if !tree.IsMember(caller.Session) {
 			return contract.DiscordCheckResponse{}, forbidden()
 		}
 	}

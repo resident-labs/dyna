@@ -23,11 +23,11 @@ func (s *Store) CompletedTaskTurn(ctx context.Context, room contract.RoomID, ses
 // taskAuthority runs in the creation or cancellation write, even when a
 // request was already checked by the API. New leads are direct root children.
 func taskAuthority(ctx context.Context, q sqlQuery, room contract.RoomID, caller contract.Principal, parent contract.SessionID) error {
-	var root contract.SessionID
-	if err := q.QueryRowContext(ctx, `SELECT id FROM sessions WHERE room=? AND parent IS NULL AND state='open' AND closed_at IS NULL`, room).Scan(&root); err != nil {
+	tree, err := loadTree(ctx, q, room)
+	if err != nil {
 		return err
 	}
-	if parent != "" && parent != root || caller.Kind != contract.PrincipalOwner && (caller.Kind != contract.PrincipalSession || caller.Session != root) {
+	if parent != "" && !tree.IsMember(parent) || caller.Kind != contract.PrincipalOwner && (caller.Kind != contract.PrincipalSession || !tree.IsMember(caller.Session)) {
 		return ErrTreeForbidden
 	}
 	return nil

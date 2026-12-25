@@ -47,8 +47,9 @@ type DiscordRoute struct {
 	Session contract.SessionID `json:"session"`
 }
 
+// DiscordRoutes lists the mappings. One to a member of the council reaches whichever member is picked now.
 func (s *Store) DiscordRoutes(ctx context.Context, room contract.RoomID) ([]DiscordRoute, error) {
-	rows, err := s.Read().QueryContext(ctx, `SELECT guild,channel,room,instructions,policy,policy_resolved,bots,CASE WHEN EXISTS(SELECT 1 FROM sessions WHERE id=d.session AND closed_at IS NULL) THEN session ELSE COALESCE((SELECT id FROM sessions WHERE room=d.room AND parent IS NULL AND closed_at IS NULL), '') END FROM discord_routes d WHERE ?='' OR room=? ORDER BY guild,channel`, room, room)
+	rows, err := s.Read().QueryContext(ctx, `SELECT guild,channel,room,instructions,policy,policy_resolved,bots,CASE WHEN EXISTS(SELECT 1 FROM sessions WHERE id=d.session AND closed_at IS NULL AND parent IS NOT NULL) THEN session ELSE COALESCE(`+pickMember("d.room")+`, '') END FROM discord_routes d WHERE ?='' OR room=? ORDER BY guild,channel`, room, room)
 	if err != nil {
 		return nil, err
 	}

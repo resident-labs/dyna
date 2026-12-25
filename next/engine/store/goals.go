@@ -113,7 +113,7 @@ func openGoal(ctx context.Context, tx *sql.Tx, tree room.Tree, caller contract.P
 
 // checkHolder refuses a holder the caller cannot give work to, or one that cannot take it.
 func checkHolder(ctx context.Context, tx *sql.Tx, tree room.Tree, caller contract.Principal, holder contract.SessionID) error {
-	if holder == tree.Root() && holder != "" {
+	if tree.IsMember(holder) {
 		return &GoalRefusal{Message: "root holds no goals; name the session that will do the work"}
 	}
 	if !tree.HoldsGoals(holder) {
@@ -484,7 +484,7 @@ func (s *Store) GoalJournal(ctx context.Context, room contract.RoomID, goal cont
 // so listing root's shows the goals that have no holder.
 func (s *Store) ListGoals(ctx context.Context, room contract.RoomID, req contract.GoalListRequest) ([]contract.Goal, error) {
 	rows, err := s.Read().QueryContext(ctx, `SELECT number,COALESCE(session,''),text,done_when,state,summary,created_at,updated_at FROM goals
-		WHERE room=?1 AND (?2 OR state='active') AND (?3='' OR session=?3 OR (session IS NULL AND ?3=(SELECT id FROM sessions WHERE room=?1 AND parent IS NULL))) ORDER BY state='active' DESC, number DESC LIMIT ?4`, room, req.All, req.Session, goalListLimit)
+		WHERE room=?1 AND (?2 OR state='active') AND (?3='' OR session=?3 OR (session IS NULL AND ?3 IN (SELECT id FROM sessions WHERE room=?1 AND parent IS NULL))) ORDER BY state='active' DESC, number DESC LIMIT ?4`, room, req.All, req.Session, goalListLimit)
 	if err != nil {
 		return nil, err
 	}

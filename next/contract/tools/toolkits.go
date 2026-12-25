@@ -30,6 +30,7 @@ var toolkits = map[string]Toolkit{
 	"pool":         {Name: "pool", Title: "Node pools", Destructive: true, OpenWorld: true},
 	"post":         {Name: "post", Title: "Posts", Destructive: true},
 	"pr":           {Name: "pr", Title: "Pull requests", Destructive: true, OpenWorld: true, Description: prHelp},
+	"council":      {Name: "council", Title: "Members and votes of a room run by a council"},
 	"question":     {Name: "question", Title: "Questions for the owner"},
 	"room":         {Name: "room", Title: "Rooms", Destructive: true},
 	"service":      {Name: "service", Title: "Services", OpenWorld: true},

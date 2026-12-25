@@ -289,7 +289,7 @@ func (s *Service) Decide(ctx context.Context, who contract.Principal, id contrac
 			return err
 		}
 		allowed := false
-		if entry.Holds != nil && tree.Above(who.Session, op.By.Session) {
+		if entry.Holds != nil && tree.Manages(who.Session, op.By.Session) {
 			args, err := entry.Decode(record.Args)
 			if err != nil {
 				return err
@@ -298,7 +298,7 @@ func (s *Service) Decide(ctx context.Context, who contract.Principal, id contrac
 			if err != nil {
 				return err
 			}
-		} else if entry.RootApproves != "" && tree.Root() == who.Session {
+		} else if entry.RootApproves != "" && tree.IsMember(who.Session) {
 			_, allowed, err = s.Store.RoomRootApproves(ctx, op.Room, entry.RootApproves)
 			if err != nil {
 				return err
@@ -522,7 +522,8 @@ func (s *Service) List(ctx context.Context, who contract.Principal, room contrac
 	return out, nil
 }
 
-// Decider computes the nearest current holder above the requester; empty means the owner.
+// Decider computes the nearest current holder above the requester; empty means the owner. Any member may decide what one of
+// them is asked.
 func (s *Service) Decider(ctx context.Context, op contract.Operation) (contract.SessionID, error) {
 	entry := s.Kinds[op.Kind]
 	if op.By.Kind != contract.PrincipalSession {
@@ -539,6 +540,9 @@ func (s *Service) Decider(ctx context.Context, op contract.Operation) (contract.
 				return "", err
 			}
 			if holds {
+				if tree.IsMember(parent) {
+					return tree.Answers(parent), nil
+				}
 				return parent, nil
 			}
 		}
@@ -548,7 +552,7 @@ func (s *Service) Decider(ctx context.Context, op contract.Operation) (contract.
 			return "", err
 		}
 		if on {
-			return tree.Root(), nil
+			return tree.Answers(op.By.Session), nil
 		}
 	}
 	return "", nil

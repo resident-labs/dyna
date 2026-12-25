@@ -24,8 +24,8 @@ type DeliveryInput struct {
 
 func (t Tree) Deliveries(in DeliveryInput) []contract.Delivery {
 	recipients := in.Recipients
-	if !in.HasMentions && len(recipients) == 0 && in.Surface == contract.SurfaceFeed && in.Event.From.Kind == contract.PrincipalOwner && t.root != "" {
-		recipients = []Recipient{{Session: t.root, Explicit: true}}
+	if !in.HasMentions && len(recipients) == 0 && in.Surface == contract.SurfaceFeed && in.Event.From.Kind == contract.PrincipalOwner && t.Root() != "" {
+		recipients = []Recipient{{Session: t.Root(), Explicit: true}}
 	}
 	var out []contract.Delivery
 	seen := make(map[contract.SessionID]int)

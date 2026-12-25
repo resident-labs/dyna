@@ -25,7 +25,7 @@ func checkPRStack(ctx context.Context, q sqlQuery, repo contract.RepoName, prs [
 		if err != nil {
 			return err
 		}
-		if count != 1 || !available || !(owner == caller || tree.Above(caller, owner)) {
+		if count != 1 || !available || !(owner == caller || tree.Manages(caller, owner)) {
 			return fmt.Errorf("PR #%d must have one unambiguous, open, unstacked owner that is you or your open descendant", n)
 		}
 	}

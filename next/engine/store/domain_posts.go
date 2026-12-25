@@ -45,8 +45,8 @@ func (s *Store) InsertDelivery(ctx context.Context, tx *sql.Tx, seq int64, body 
 		case contract.PostCreated:
 			// A workflow worker may need an answer before it finishes. Its post is a self-delivery, even at root.
 			worker := body.Via != nil && body.Via.Run != "" && body.Via.Node != ""
-			// Non-null common parents identify siblings. Roots are siblings
-			// only across rooms, never merely because both parent fields are null.
+			// Non-null common parents identify siblings. Members run the whole
+			// room, so what one writes to anyone else in it is immediate too.
 			if err := tx.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id) AS (
  SELECT parent FROM sessions WHERE id=?1 AND parent IS NOT NULL
  UNION SELECT s.parent FROM sessions s JOIN ancestors a ON s.id=a.id WHERE s.parent IS NOT NULL)
@@ -55,7 +55,7 @@ func (s *Store) InsertDelivery(ctx context.Context, tx *sql.Tx, seq int64, body 
  JOIN rooms sr ON sr.id=sender.room JOIN rooms rr ON rr.id=recipient.room
  WHERE e.seq=?2 AND e.from_kind='session' AND sender.state='open' AND sender.closed_at IS NULL
  AND recipient.state='open' AND recipient.closed_at IS NULL AND sr.state!='deleting' AND rr.state!='deleting'
- AND ((sender.room=recipient.room AND (sender.id IN (SELECT id FROM ancestors)
+ AND ((sender.room=recipient.room AND (sender.id IN (SELECT id FROM ancestors) OR (sender.parent IS NULL AND sender.id!=recipient.id)
  OR (?3 AND sender.id=recipient.id)
  OR (sender.parent IS NOT NULL AND sender.parent=recipient.parent)))
  OR (sender.room!=recipient.room AND sender.parent IS NULL AND recipient.parent IS NULL)))`, d.To.Session, seq, worker).Scan(&immediate); err != nil {
@@ -166,7 +166,7 @@ func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries [
 				return err
 			}
 			var target contract.SessionID
-			if err := tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE room=? AND parent IS NULL AND closed_at IS NULL`, event.Room).Scan(&target); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE room=? AND parent IS NULL AND closed_at IS NULL ORDER BY id=? DESC LIMIT 1`, event.Room, deliveries[0].To.Session).Scan(&target); err != nil {
 				return err
 			}
 			if event.From.Kind != contract.PrincipalSession || parent.Valid || sourceRoom == event.Room || len(deliveries) != 1 || deliveries[0].To.Session != target || deliveries[0].To.Kind != contract.PrincipalSession || deliveries[0].Surface != contract.SurfaceFeed || deliveries[0].Reply.Kind != contract.ReplyPost || len(post.Mentions) != 1 || post.Mentions[0] != deliveries[0].To || post.Home.Kind != contract.ConversationFeed || post.Home.Session != "" || post.ReplyTo != "" || len(post.Attachments) != 0 || strings.TrimSpace(post.Text) == "" {

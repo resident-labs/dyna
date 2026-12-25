@@ -60,6 +60,35 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 		return renderDiscordRole("changed ("+strings.Join(b.Changed, ", ")+")", contract.DiscordRoleCreated{Server: b.Server, Role: b.Role, Name: b.Name}), nil
 	case contract.SessionProfileChanged:
 		return fmt.Sprintf("Your model is now %s.", b.Profile), nil
+	case contract.CouncilChanged:
+		if !b.Member {
+			return "The owner took you off the council. You're in the crew now, and another member took over your jobs.", nil
+		}
+		return "You're a member of this room's council. Your perspective: " + b.Perspective, nil
+	case contract.VoteAsked:
+		perspective := ""
+		if len(b.Members) == 1 && b.Members[0].Perspective != "" {
+			perspective = " Your perspective: " + b.Members[0].Perspective + "\n\nThat's where you look first. Name any other serious problem you see too."
+		}
+		return fmt.Sprintf("A vote is being held. Give your answer and your reasons.%s\n\n%s\n\nTry things out where you can instead of only reading. Answer before %s with dyna council answer %s yes|fix|no --reason \"...\". fix means yes, but fix this. fix and no name what breaks. Nobody sees your answer until all are in.", perspective, b.Question, b.Closes.UTC().Format("15:04 UTC"), b.Vote), nil
+	case contract.VoteClosed:
+		words := map[contract.VoteAnswer]string{contract.VoteYes: "yes", contract.VoteFix: "yes, but fix this", contract.VoteNo: "no", "": "no answer in time"}
+		var lines []string
+		for _, a := range b.Answers {
+			line := a.Name + ": " + words[a.Answer]
+			if a.Reason != "" {
+				line += ". " + a.Reason
+			}
+			lines = append(lines, line)
+		}
+		head := "The vote didn't pass, so nothing changes."
+		switch {
+		case b.Late:
+			head = "A late answer to a closed vote. Treat a problem it names like any other you find while you work."
+		case b.Passed:
+			head = "The vote passed. For each problem named, fix it or write one line on why it stands. There is no second round."
+		}
+		return head + "\n\n" + b.Question + "\n\n" + strings.Join(lines, "\n"), nil
 	case contract.SessionRenamed:
 		var parts []string
 		if b.Previous != "" {
@@ -79,6 +108,9 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 			text = outside.Wrap(outside.Room(cmp.Or(string(b.Source.RoomName), string(b.Source.Room)), b.Source.SessionName), text)
 		} else if b.Hook != "" {
 			text = outside.Wrap(outside.Subscription(string(b.Hook)), text)
+		}
+		if b.Council != "" {
+			text = "Said in the feed before this, which you weren't part of:\n" + b.Council + "\n\nThe message to you:\n\n" + text
 		}
 		if b.Context != "" {
 			if b.Spoken {

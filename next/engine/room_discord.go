@@ -160,11 +160,16 @@ func (s *Service) RoomDiscord(ctx context.Context, caller contract.Principal, re
 				s.discordDirectory.Apply("CHANNEL_CREATE", result.Body)
 			}
 		}
-		name := req.Session
-		if name == "" {
-			name = "root"
+		tree, err := s.store.RoomTree(ctx, room)
+		if err != nil {
+			return contract.RoomDiscordResponse{}, failure(err)
 		}
-		session, err := s.store.SessionByName(ctx, room, name)
+		var session store.Session
+		if req.Session == "" || req.Session == "root" || req.Session == "council" {
+			session, err = s.store.Session(ctx, tree.Root())
+		} else {
+			session, err = s.store.SessionByName(ctx, room, req.Session)
+		}
 		if err != nil {
 			return contract.RoomDiscordResponse{}, invalid("answering session is not open in this room")
 		}
@@ -224,7 +229,7 @@ func (s *Service) DiscordInstructions(ctx context.Context, caller contract.Princ
 	if err != nil {
 		return contract.DiscordInstructionsResponse{}, failure(err)
 	}
-	if tree.Root() != caller.Session {
+	if !tree.IsMember(caller.Session) {
 		return contract.DiscordInstructionsResponse{}, forbidden()
 	}
 	if req.Text != nil && utf8.RuneCountInString(*req.Text) > 4000 {

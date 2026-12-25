@@ -51,7 +51,7 @@ func checkSessionName(name string) *contract.Error {
 		return invalid("session name cannot be a session ID")
 	}
 	switch name {
-	case "root", "parent", "children", "siblings", "everyone":
+	case "root", "council", "parent", "children", "siblings", "everyone":
 		// room.ParseAddress reads these names as roles, so no one could mention the session by its name.
 		return invalid("session name " + name + " is reserved for a mention role")
 	}
@@ -148,7 +148,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		return contract.SessionStartResponse{}, failure(err)
 	}
 	parent := contract.SessionID("")
-	if roomName == "" {
+	if roomName == "" && !req.Member {
 		if req.Parent != "" {
 			named, problem := s.resolveSession(ctx, caller, req.Parent)
 			if problem != nil {
@@ -167,9 +167,11 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		if err != nil {
 			return contract.SessionStartResponse{}, failure(err)
 		}
-		p, err := s.store.Session(ctx, parent)
-		if err != nil {
-			return contract.SessionStartResponse{}, failure(err)
+		var p store.Session
+		if parent != "" {
+			if p, err = s.store.Session(ctx, parent); err != nil {
+				return contract.SessionStartResponse{}, failure(err)
+			}
 		}
 		repo, err = room.RepoForSession(repos, req.Repo, p.Repo)
 		if err != nil {
@@ -187,20 +189,20 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 	}
 	var composeName string
 	var composeFile *compose.File
-	if roomName == "" && taskEvery == 0 {
+	if roomName == "" && !req.Member && taskEvery == 0 {
 		var problem *contract.Error
 		if composeName, composeFile, problem = s.startCompose(ctx, req, repo); problem != nil {
 			return contract.SessionStartResponse{}, problem
 		}
 	}
-	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, TaskDuration: taskDuration, TaskEvery: taskEvery, Compose: composeName, GPU: req.GPU}
+	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, TaskDuration: taskDuration, TaskEvery: taskEvery, Compose: composeName, GPU: req.GPU, Perspective: req.Perspective}
 	event, err := s.event(req.Room, caller, contract.SessionStarted{Session: session.ID, Name: req.Name, Parent: parent, Profile: req.Profile, Goal: req.Goal, DoneWhen: req.DoneWhen, Brief: req.Brief})
 	if err != nil {
 		return contract.SessionStartResponse{}, failure(err)
 	}
 	// Root's children are mostly leads, which coordinate and sometimes run a test suite.
 	sizeName := contract.BoxSizeAgent
-	if parent != "" && parent == tree.Root() {
+	if tree.IsMember(parent) {
 		sizeName = contract.BoxSizeSmall
 	}
 	if req.Size != "" {
@@ -385,6 +387,18 @@ func (s *Service) SessionClose(ctx context.Context, caller contract.Principal, r
 	if problem != nil {
 		return contract.SessionCloseResponse{}, problem
 	}
+	if !req.WithHelpers {
+		tree, err := s.store.RoomTree(ctx, session.Room)
+		if err != nil {
+			return contract.SessionCloseResponse{}, failure(err)
+		}
+		// A council's crew is one flat list, where a helper is easy to overlook.
+		if order, err := tree.CloseOrder(session.ID); err == nil && tree.Council() {
+			if err := s.store.RefuseWorkingHelpers(ctx, session.ID, order); err != nil {
+				return contract.SessionCloseResponse{}, councilProblem(err)
+			}
+		}
+	}
 	return s.closeSession(ctx, session, false, false)
 }
 
@@ -408,7 +422,7 @@ func (s *Service) SessionResponsibilities(ctx context.Context, caller contract.P
 		return response, failure(err)
 	}
 	if order, err := tree.CloseOrder(session.ID); err == nil {
-		if response.Close, err = s.store.ClosePlan(ctx, order, tree.Parent(session.ID), tree.Parent(session.ID) == tree.Root()); err != nil {
+		if response.Close, err = s.store.ClosePlan(ctx, order, tree.Parent(session.ID), tree.IsMember(tree.Parent(session.ID))); err != nil {
 			return response, failure(err)
 		}
 	}
@@ -426,7 +440,7 @@ func (s *Service) closeSession(ctx context.Context, session store.Session, disca
 	if err != nil {
 		return plan, forbidden()
 	}
-	if plan, err = s.store.ClosePlan(ctx, order, tree.Parent(session.ID), tree.Parent(session.ID) == tree.Root()); err != nil {
+	if plan, err = s.store.ClosePlan(ctx, order, tree.Parent(session.ID), tree.IsMember(tree.Parent(session.ID))); err != nil {
 		return plan, failure(err)
 	}
 	if dormant {

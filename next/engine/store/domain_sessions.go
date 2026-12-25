@@ -127,6 +127,14 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 				return err
 			}
 		}
+		if parent == "" && session.NewRoomName == "" {
+			if err := checkCouncilCaller(ctx, tx, event); err != nil {
+				return err
+			}
+			if err := s.nameRoot(ctx, tx, event); err != nil {
+				return err
+			}
+		}
 		var parentID *contract.SessionID
 		if parent != "" {
 			parentID = &parent
@@ -143,7 +151,7 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 			return err
 		}
 		response.Name = session.Name
-		_, err := tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,repo,profile,state,goal,created_at,compose) VALUES(?,?,?,?,?,?,?,?,?,?)", session.ID, session.Room, session.Name, parentID, session.Repo, session.Profile, "open", goal, event.Time.UnixMilli(), session.Compose)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,repo,profile,state,goal,created_at,compose,perspective) VALUES(?,?,?,?,?,?,?,?,?,?,?)", session.ID, session.Room, session.Name, parentID, session.Repo, session.Profile, "open", goal, event.Time.UnixMilli(), session.Compose, session.Perspective)
 		if err != nil {
 			return err
 		}

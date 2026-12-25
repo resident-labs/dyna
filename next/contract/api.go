@@ -306,6 +306,7 @@ type SessionSummary struct {
 	Name         string          `json:"name"`
 	OldName      string          `json:"oldName,omitempty"` // the name before its last rename, which mentions still reach
 	Parent       SessionID       `json:"parent"`
+	Perspective  string          `json:"perspective,omitempty"` // where a council member looks first
 	Profile      ProfileName     `json:"profile"`
 	Repo         RepoName        `json:"repo,omitempty"`   // the session's selected repository, if any
 	Branch       string          `json:"branch,omitempty"` // its newest recorded branch on Repo, once assigned
@@ -589,6 +590,8 @@ type SessionStartRequest struct {
 	Parent   SessionID   `json:"parent,omitempty"`
 	Repo     RepoName    `json:"repo,omitempty"`
 	Profile  ProfileName `json:"profile"`
+	Member      bool     `json:"-"` // engine-only: the session runs the room with its members, under none of them
+	Perspective string   `json:"-"` // a member's
 	Goal     string      `json:"goal" desc:"One line that says what the job is. It shows beside the session's name."`
 	DoneWhen string      `json:"doneWhen,omitempty"`
 	Brief    string      `json:"brief,omitempty"`
@@ -634,7 +637,8 @@ type SessionMoveRequest struct {
 type SessionMoveResponse struct{}
 
 type SessionCloseRequest struct {
-	Session SessionID `json:"session"`
+	Session     SessionID `json:"session"`
+	WithHelpers bool      `json:"withHelpers,omitempty" desc:"In a room run by a council, also close helpers that are still working. Without it such a close is refused."`
 }
 
 // SessionCloseResponse says what the close does with what its sessions hold. A close takes the session's subtree along.
