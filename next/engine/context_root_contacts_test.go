@@ -70,3 +70,66 @@ func TestContextRootContacts(t *testing.T) {
 		t.Fatalf("worker contacts = %+v, %v", res, problem)
 	}
 }
+
+// What a room wants reaches every other root whole, ahead of the siblings, and its own root in dyna_room.
+func TestRoomWants(t *testing.T) {
+	r := newGrantRig(t)
+	ctx := t.Context()
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	if err := r.s.store.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO rooms(id,name,created_at,cpus,mem_bytes,state) VALUES('tools','tools',1,1,1,'open')`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('tools-root','tools','root','test','open','',1)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	show := func(caller contract.Principal, section contract.ContextSectionKey) string {
+		t.Helper()
+		res, problem := r.s.ContextSnapshot(ctx, caller, contract.ContextSnapshotRequest{Section: section})
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		if len(res.Sections) == 0 {
+			return ""
+		}
+		return res.Sections[0].Text
+	}
+	setRoom := func(caller contract.Principal, room contract.RoomID, wants string) *contract.Error {
+		_, problem := r.s.RoomSet(ctx, caller, contract.RoomSetRequest{Room: room, Wants: &wants})
+		return problem
+	}
+	set := func(caller contract.Principal, wants string) *contract.Error { return setRoom(caller, "tools", wants) }
+	if problem := set(owner, " complaints about\nthe tools "); problem != nil {
+		t.Fatal(problem)
+	}
+	if got, want := show(r.root, contract.ContextContacts), "you: test\ntools:root wants: complaints about the tools\nsiblings: tools:root (test)"; got != want {
+		t.Fatalf("contacts = %q, want %q", got, want)
+	}
+	if got := show(r.worker, contract.ContextContacts); strings.Contains(got, "wants") {
+		t.Fatalf("worker contacts = %q", got)
+	}
+	session, err := r.s.store.Session(ctx, r.root.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if problem := setRoom(owner, session.Room, "bug reports"); problem != nil {
+		t.Fatal(problem)
+	}
+	if got := show(r.root, contract.ContextRoom); !strings.Contains(got, "asked to send you: bug reports") {
+		t.Fatalf("own room = %q", got)
+	}
+	if problem := set(owner, strings.Repeat("x", 201)); problem == nil {
+		t.Fatal("a text over 200 characters was accepted")
+	}
+	if problem := set(r.root, "everything"); problem == nil || problem.Code != contract.ErrForbidden {
+		t.Fatalf("a session changed it: %v", problem)
+	}
+	if problem := set(owner, ""); problem != nil {
+		t.Fatal(problem)
+	}
+	if got := show(r.root, contract.ContextContacts); strings.Contains(got, "wants") {
+		t.Fatalf("cleared contacts = %q", got)
+	}
+}

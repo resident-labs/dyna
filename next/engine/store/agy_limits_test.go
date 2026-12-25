@@ -629,10 +629,11 @@ func TestAgyPublishReleasesRetriesParkedOnTheOldAccount(t *testing.T) {
 	}
 }
 
+const dropRoomWants = `ALTER TABLE rooms DROP COLUMN wants;`
 const dropAgentResults = `ALTER TABLE agents DROP COLUMN result;
  ALTER TABLE agents DROP COLUMN dispatch_digest;`
 
-const dropAfter163 = dropAgentResults + dropQuotaNotice
+const dropAfter163 = dropRoomWants + dropAgentResults + dropQuotaNotice
 const dropQuotaNotice = `ALTER TABLE provider_activations DROP COLUMN quota_room;
  ALTER TABLE agy_limits DROP COLUMN notice_sent;
  ALTER TABLE agy_limits DROP COLUMN notice_room;

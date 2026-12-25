@@ -19,8 +19,9 @@ type ContextData struct {
 	PRs          []ContextPR
 	Accounts     []ContextAccount
 	Depth        int
-	// RootApproves is the root-approves kinds that are on in the session's room. It is read for the room's root only.
+	// RootApproves is the root-approves kinds that are on in the session's room, and Wants what the room asks other rooms' roots to send. Both are read for the room's root only.
 	RootApproves []contract.RootApproval
+	Wants        string
 }
 
 // ContextDataForSession reads a bounded number of indexed queries for one snapshot.
@@ -57,7 +58,7 @@ func (s *Store) ContextDataForSession(ctx context.Context, id contract.SessionID
 		return data, err
 	}
 	var approves string
-	if err = s.Read().QueryRowContext(ctx, "SELECT root_approves FROM rooms WHERE id=?", session.Room).Scan(&approves); err != nil {
+	if err = s.Read().QueryRowContext(ctx, "SELECT root_approves,wants FROM rooms WHERE id=?", session.Room).Scan(&approves, &data.Wants); err != nil {
 		return data, err
 	}
 	err = json.Unmarshal([]byte(approves), &data.RootApproves)
@@ -82,9 +83,10 @@ type ContextChild struct {
 }
 
 // ContextContact holds only a session's identity and profile, so activity never changes its contact entry.
-// Room is set for cross-room siblings only.
+// Room and Wants, what that room asks to be sent, are set for cross-room siblings only.
 type ContextContact struct {
 	Room    contract.RoomName
+	Wants   string
 	Name    string
 	Profile contract.ProfileName
 }
@@ -195,10 +197,10 @@ func (s *Store) ContextContacts(ctx context.Context, id contract.SessionID) (Con
 	if err != nil && err != sql.ErrNoRows {
 		return out, err
 	}
-	query := `SELECT '',name,profile FROM sessions WHERE parent=? AND id<>? AND closed_at IS NULL ORDER BY created_at,id`
+	query := `SELECT '','',name,profile FROM sessions WHERE parent=? AND id<>? AND closed_at IS NULL ORDER BY created_at,id`
 	args := []any{parentID, id}
 	if err == sql.ErrNoRows {
-		query = `SELECT r.name,s.name,s.profile FROM sessions s JOIN rooms r ON r.id=s.room JOIN sessions viewer ON viewer.id=? WHERE viewer.parent IS NULL AND s.parent IS NULL AND s.room<>viewer.room AND s.state='open' AND s.closed_at IS NULL AND r.state='open' ORDER BY s.created_at,s.id`
+		query = `SELECT r.name,r.wants,s.name,s.profile FROM sessions s JOIN rooms r ON r.id=s.room JOIN sessions viewer ON viewer.id=? WHERE viewer.parent IS NULL AND s.parent IS NULL AND s.room<>viewer.room AND s.state='open' AND s.closed_at IS NULL AND r.state='open' ORDER BY s.created_at,s.id`
 		args = []any{id}
 	} else {
 		out.Parent = &parent
@@ -210,7 +212,7 @@ func (s *Store) ContextContacts(ctx context.Context, id contract.SessionID) (Con
 	defer rows.Close()
 	for rows.Next() {
 		var sibling ContextContact
-		if err := rows.Scan(&sibling.Room, &sibling.Name, &sibling.Profile); err != nil {
+		if err := rows.Scan(&sibling.Room, &sibling.Wants, &sibling.Name, &sibling.Profile); err != nil {
 			return out, err
 		}
 		out.Siblings = append(out.Siblings, sibling)

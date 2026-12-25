@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
@@ -85,8 +87,8 @@ func (s *Service) RoomSet(ctx context.Context, caller contract.Principal, req co
 		}
 		return contract.RoomSetResponse{}, forbidden()
 	}
-	if len(req.RootApproves) == 0 && req.GitHubWrites == nil && req.GitSigning == nil && req.Browser == nil {
-		return contract.RoomSetResponse{}, invalid("set rootApproves, githubWrites, gitSigning or browser")
+	if len(req.RootApproves) == 0 && req.GitHubWrites == nil && req.GitSigning == nil && req.Browser == nil && req.Wants == nil {
+		return contract.RoomSetResponse{}, invalid("set rootApproves, githubWrites, gitSigning, browser or wants")
 	}
 	room, _, err := s.store.ResolveRoom(ctx, string(req.Room)) // the CLI passes a name or an ID
 	if err != nil {
@@ -96,6 +98,13 @@ func (s *Service) RoomSet(ctx context.Context, caller contract.Principal, req co
 	for kind := range req.RootApproves {
 		if !slices.Contains(contract.AllRootApprovals, kind) {
 			return contract.RoomSetResponse{}, invalid(fmt.Sprintf("rootApproves has no kind %q; the kinds are %v", kind, contract.AllRootApprovals))
+		}
+	}
+	var wants string
+	if req.Wants != nil {
+		// One line, since it is one entry in every other root's contacts.
+		if wants = strings.Join(strings.Fields(*req.Wants), " "); utf8.RuneCountInString(wants) > 200 {
+			return contract.RoomSetResponse{}, invalid("wants is at most 200 characters")
 		}
 	}
 	var writes contract.GitHubWrites
@@ -129,6 +138,11 @@ func (s *Service) RoomSet(ctx context.Context, caller contract.Principal, req co
 			if errors.Is(err, store.ErrNotFound) {
 				return contract.RoomSetResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: fmt.Sprintf("unknown browser profile %q", name)}
 			}
+			return contract.RoomSetResponse{}, failure(err)
+		}
+	}
+	if req.Wants != nil {
+		if err := s.store.SetRoomWants(ctx, req.Room, wants); err != nil {
 			return contract.RoomSetResponse{}, failure(err)
 		}
 	}

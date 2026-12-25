@@ -221,6 +221,8 @@ type RoomSetRequest struct {
 	GitSigning *bool `json:"gitSigning,omitempty"`
 	// Browser sets the room's shared browser profile. Empty turns it off. Nil leaves it as it is.
 	Browser *string `json:"browser,omitempty"`
+	// Wants says what the roots of other rooms should send this room's root, in the room's own words. Empty turns it off. Nil leaves it as it is.
+	Wants *string `json:"wants,omitempty"`
 }
 
 // RootApproval names the owner-class operations a room's root may also decide, when the owner allows it for the room.
