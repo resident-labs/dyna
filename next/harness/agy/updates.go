@@ -203,7 +203,7 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 				label += " " + first
 			}
 		}
-		t.startTool(id, name, raw, label)
+		t.startTool(h, id, name, raw, label)
 	}
 	if c.closed || (status != "completed" && status != "failed") {
 		return
@@ -263,7 +263,7 @@ func (h *Harness) MirrorSandbox() func() acp.Sandbox {
 					return false
 				}
 				t.lastUpdate = time.Now()
-				t.startTool(req.Call, req.Tool, req.Args, pig.ActivityLabel(req.Tool, req.Args))
+				t.startTool(h, req.Call, req.Tool, req.Args, pig.ActivityLabel(req.Tool, req.Args))
 				return true
 			},
 			Finish: func(req contract.ToolRequest, result contract.ToolResult) {
@@ -279,17 +279,19 @@ func (h *Harness) MirrorSandbox() func() acp.Sandbox {
 	}
 }
 
-func (t *turn) startTool(id, name string, args json.RawMessage, label string) {
+// startTool writes the call at once, with the text before it: the engine sends that text on, and the call may take long.
+func (t *turn) startTool(h *Harness, id, name string, args json.RawMessage, label string) {
 	t.answered = true
 	t.openCalls++
 	t.cur, t.textClosed = "", false
 	t.blocks = append(t.blocks, block{kind: "toolCall", call: pig.ToolCallBlock(id, name, args)})
 	t.activity(t.id, contract.ActivityTool, label)
+	t.flush(h)
 }
 
 func (t *turn) finishTool(h *Harness, id, name string, result contract.ToolResult) {
 	t.openCalls--
-	t.flush(h)
+	t.flush(h) // text that came while the tool ran
 	message := pig.ToolResultMessage(id, name, result)
 	message["detached"] = t.detached
 	if err := t.write(h, message); err != nil && t.err == nil {

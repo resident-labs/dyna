@@ -560,9 +560,6 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					body.Final = strings.TrimSpace(body.WaitingNotice + "\n\n" + body.Final)
 					event.Body = body
 				}
-				if vote, ok := event.Body.(contract.VoteAsked); ok {
-					event.Body = vote.For(session.ID)
-				}
 				text, err := room.RenderDelivery(event.Body)
 				if err != nil {
 					reason, cause = streamDeliveryRenderFailed, err

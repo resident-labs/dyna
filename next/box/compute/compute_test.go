@@ -143,7 +143,7 @@ func TestReadKeepsImageBytesAndTakesTheModelsLimit(t *testing.T) {
 
 // Read is capped as a PiG session caps it, and says so in its description, for every harness.
 func TestReadIsCappedAsTheSessionsRead(t *testing.T) {
-	if got := Tools(New(nil).Bind(contract.ToolScope{}), false, nil)[0].Description; !strings.Contains(got, "1000 lines or 25.0KB") {
+	if got := Tools(New(nil).Bind(contract.ToolScope{}), false, nil)[0].Description; !strings.Contains(got, "1,000 lines or 25 KB") {
 		t.Fatalf("read description %q", got)
 	}
 	e := newExecutor(t, shell.Config{})

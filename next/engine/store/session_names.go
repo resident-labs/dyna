@@ -40,11 +40,10 @@ func (s *Store) SessionNames(ctx context.Context, ids []contract.SessionID) (map
 	return names, rows.Err()
 }
 
-// SessionContextNames returns a session's room and parent names.
-func (s *Store) SessionContextNames(ctx context.Context, session contract.SessionID) (string, string, error) {
-	var room, parent string
-	err := s.Read().QueryRowContext(ctx, "SELECT r.name,COALESCE(p.name,'') FROM sessions s JOIN rooms r ON r.id=s.room LEFT JOIN sessions p ON p.id=s.parent WHERE s.id=?", session).Scan(&room, &parent)
-	return room, parent, err
+// SessionPromptFacts returns a session's room and parent names and its SOUL.md.
+func (s *Store) SessionPromptFacts(ctx context.Context, session contract.SessionID) (room, parent, soul string, err error) {
+	err = s.Read().QueryRowContext(ctx, "SELECT r.name,COALESCE(p.name,''),s.soul FROM sessions s JOIN rooms r ON r.id=s.room LEFT JOIN sessions p ON p.id=s.parent WHERE s.id=?", session).Scan(&room, &parent, &soul)
+	return room, parent, soul, err
 }
 
 // checkNameFree refuses a name that an open session in the room has.
@@ -140,4 +139,17 @@ func (s *Store) RenameSession(ctx context.Context, event contract.Event) (string
 		return s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: body.Session}, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}})
 	})
 	return body.Name, err
+}
+
+// SetSoul stores the SOUL.md in event's body. The session's next turn reads it as a changed prompt, so nothing wakes it.
+func (s *Store) SetSoul(ctx context.Context, event contract.Event) error {
+	body := event.Body.(contract.SessionSoulChanged)
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, "UPDATE sessions SET soul=? WHERE id=? AND closed_at IS NULL", body.Soul, body.Session)
+		if err := noRows(result, err, ErrNotFound); err != nil {
+			return err
+		}
+		_, err = s.AppendEvent(tx, event)
+		return err
+	})
 }

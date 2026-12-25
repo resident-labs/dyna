@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
@@ -89,6 +90,10 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		if e := s.roomAccess(ctx, caller, req.Room); e != nil {
 			return contract.SessionStartResponse{}, e
 		}
+	}
+	req.Soul = strings.TrimSpace(req.Soul)
+	if problem := contract.CheckSoul(req.Soul); problem != "" {
+		return contract.SessionStartResponse{}, invalid(problem)
 	}
 	if req.ClientID != "" && taskDuration == 0 {
 		response, err := s.store.SessionReplay(ctx, caller, req.ClientID)
@@ -192,8 +197,8 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 			return contract.SessionStartResponse{}, problem
 		}
 	}
-	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, TaskDuration: taskDuration, TaskEvery: taskEvery, Compose: composeName, GPU: req.GPU, Perspective: req.Perspective}
-	event, err := s.event(req.Room, caller, contract.SessionStarted{Session: session.ID, Name: req.Name, Parent: parent, Profile: req.Profile, Goal: req.Goal, DoneWhen: req.DoneWhen, Brief: req.Brief, Perspective: req.Perspective})
+	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, TaskDuration: taskDuration, TaskEvery: taskEvery, Compose: composeName, GPU: req.GPU, Member: req.Member, Soul: req.Soul}
+	event, err := s.event(req.Room, caller, contract.SessionStarted{Session: session.ID, Name: req.Name, Parent: parent, Profile: req.Profile, Goal: req.Goal, DoneWhen: req.DoneWhen, Brief: req.Brief, Soul: req.Soul})
 	if err != nil {
 		return contract.SessionStartResponse{}, failure(err)
 	}

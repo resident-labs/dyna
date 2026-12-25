@@ -62,15 +62,11 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 		return fmt.Sprintf("Your model is now %s.", b.Profile), nil
 	case contract.CouncilChanged:
 		if !b.Member {
-			return "The owner took you off the council. You're in the crew now, and another member took over your jobs.", nil
+			return "The user took you off the council. You're in the crew now, and another member took over your jobs.", nil
 		}
-		return "You're a member of this room's council. Your perspective: " + b.Perspective, nil
+		return "You're a member of this room's council now.", nil
 	case contract.VoteAsked:
-		perspective := ""
-		if len(b.Members) == 1 && b.Members[0].Perspective != "" {
-			perspective = " Your perspective: " + b.Members[0].Perspective + "\n\nThat's where you look first. Name any other serious problem you see too."
-		}
-		return fmt.Sprintf("A vote is being held. Give your answer and your reasons.%s\n\n%s\n\nTry things out where you can instead of only reading. Answer before %s with dyna council answer %s yes|fix|no --reason \"...\". fix means yes, but fix this. fix and no name what breaks. Nobody sees your answer until all are in.", perspective, b.Question, b.Closes.UTC().Format("15:04 UTC"), b.Vote), nil
+		return fmt.Sprintf("A vote is being held. Give your answer and your reasons.\n\n%s\n\nTry things out where you can instead of only reading. Answer before %s with dyna council answer %s yes|fix|no --reason \"...\". fix means yes, but fix this. fix and no name what breaks. Nobody sees your answer until all are in.", b.Question, b.Closes.UTC().Format("15:04 UTC"), b.Vote), nil
 	case contract.VoteClosed:
 		words := map[contract.VoteAnswer]string{contract.VoteYes: "yes", contract.VoteFix: "yes, but fix this", contract.VoteNo: "no", "": "no answer in time"}
 		var lines []string

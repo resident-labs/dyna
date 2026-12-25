@@ -43,10 +43,10 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		}
 		return err
 	}})
-	var roomID, parent, clientID, briefFile string
+	var roomID, parent, clientID, briefFile, soul string
 	var startJSON bool
 	var f sessionStartFlags
-	start := &cobra.Command{Use: "start", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	start := &cobra.Command{Use: "start", Short: "Start an agent with a box of its own", Long: "Start an agent with a box of its own.\n\nA new agent sees only its brief and AGENTS.md, so give it the goal, why it matters and what's known. Pick the profile by the kind of work.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		brief := f.brief
 		if briefFile != "" {
 			if cmd.Flags().Changed("brief") {
@@ -61,7 +61,7 @@ func sessionCommand(getClient func() client) *cobra.Command {
 			ClientID: clientID, Room: contract.RoomID(roomID), Parent: contract.SessionID(parent),
 			Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
 			Goal: f.goal, DoneWhen: f.doneWhen, Brief: brief, Size: contract.BoxSizeName(f.size),
-			SameHost: f.sameHost, Host: contract.HostName(f.host), GPU: contract.GPUGiB(f.gpu), Compose: f.compose,
+			SameHost: f.sameHost, Host: contract.HostName(f.host), GPU: contract.GPUGiB(f.gpu), Compose: f.compose, Soul: soul,
 		})
 		if err != nil {
 			return err
@@ -80,8 +80,20 @@ func sessionCommand(getClient func() client) *cobra.Command {
 	start.Flags().StringVar(&parent, "parent", "", "Parent session ID")
 	start.Flags().StringVar(&clientID, "client-id", "", "Retry key: the same key returns the first session")
 	start.Flags().StringVar(&briefFile, "brief-file", "", "Read the brief from a file, or '-' for stdin")
+	start.Flags().StringVar(&soul, "soul", "", "The agent's SOUL.md: who it is, how it acts and what its job is, in at most 200 words; a short helper needs none")
 	start.Flags().BoolVar(&startJSON, "json", false, "Print full JSON response ({session, name, box}) instead of the session ID alone")
 	f.bind(start)
+	session.AddCommand(&cobra.Command{Use: "soul SESSION [TEXT]", Short: "Replace an agent's SOUL.md", Long: "Replace an agent's SOUL.md, which says who it is, how it acts and what its job is, in at most 200 words. Pass TEXT, '-' or pipe stdin. An empty TEXT brings the default back. You can't change your own.", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
+		text, given, err := readArgOrStdin(cmd, args, 1)
+		if err != nil {
+			return err
+		}
+		if !given {
+			return fmt.Errorf("pass TEXT, or '-' to read stdin")
+		}
+		_, err = getClient().SessionSoul(cmd.Context(), contract.SessionSoulRequest{Session: contract.SessionID(args[0]), Soul: text})
+		return err
+	}})
 	var withHelpers bool
 	closeCmd := &cobra.Command{Use: "close SESSION", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		closed, err := getClient().SessionClose(cmd.Context(), contract.SessionCloseRequest{Session: contract.SessionID(args[0]), WithHelpers: withHelpers})

@@ -83,6 +83,7 @@ type client interface {
 	SessionClose(context.Context, contract.SessionCloseRequest) (contract.SessionCloseResponse, error)
 	SessionSetProfile(context.Context, contract.SessionSetProfileRequest) (contract.SessionSetProfileResponse, error)
 	SessionRename(context.Context, contract.SessionRenameRequest) (contract.SessionRenameResponse, error)
+	SessionSoul(context.Context, contract.SessionSoulRequest) (contract.SessionSoulResponse, error)
 	SessionSetSize(context.Context, contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, error)
 	SessionSetBranch(context.Context, contract.SessionSetBranchRequest) (contract.SessionSetBranchResponse, error)
 	SessionClear(context.Context, contract.SessionClearRequest) (contract.SessionClearResponse, error)
@@ -353,6 +354,11 @@ func (c *socketClient) SessionSetProfile(ctx context.Context, q contract.Session
 func (c *socketClient) SessionRename(ctx context.Context, q contract.SessionRenameRequest) (contract.SessionRenameResponse, error) {
 	return call[contract.SessionRenameRequest, contract.SessionRenameResponse](ctx, c, contract.MethodSessionRename, q)
 }
+
+func (c *socketClient) SessionSoul(ctx context.Context, q contract.SessionSoulRequest) (contract.SessionSoulResponse, error) {
+	return call[contract.SessionSoulRequest, contract.SessionSoulResponse](ctx, c, contract.MethodSessionSoul, q)
+}
+
 func (c *socketClient) SessionSetSize(ctx context.Context, q contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, error) {
 	return call[contract.SessionSetSizeRequest, contract.SessionSetSizeResponse](ctx, c, contract.MethodSessionSetSize, q)
 }

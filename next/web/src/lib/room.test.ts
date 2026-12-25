@@ -667,6 +667,17 @@ test("a box that returns reads back the open turn session.list left out", async 
   } finally { server.restore(); }
 });
 
+test("a SOUL.md loads with its session and follows a change", async () => {
+  const server = engine(0, [{ id: "s", lastRead: 0, name: "Agent", parent: "", profile: "p", box: "b", computer: "stopped", goal: "", startedAt: "", hadJobs: false, boxState: "ready", soul: "You test." }]);
+  try {
+    const room = new RoomStore("r", () => () => {});
+    await room.open();
+    assert.equal(room.sessions.get("s")?.soul, "You test.");
+    room.apply(event(1, { type: "session.soul_changed", body: { session: "s", soul: "You write docs." } }));
+    assert.equal(room.sessions.get("s")?.soul, "You write docs.");
+  } finally { server.restore(); }
+});
+
 test("archived crew events apply without a v1 workflow lookup", async () => {
   const original = globalThis.fetch;
   const asked: string[] = [];

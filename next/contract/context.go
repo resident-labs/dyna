@@ -36,6 +36,7 @@ const (
 	ContextProject      ContextSectionKey = "project_context"
 	ContextSkills       ContextSectionKey = "skills"
 	ContextLoadedSkills ContextSectionKey = "loaded_skills"
+	ContextRoomTools    ContextSectionKey = "room_tools" // the room's own tools in /box/mcp/tools
 	ContextCwd          ContextSectionKey = "cwd"
 )
 

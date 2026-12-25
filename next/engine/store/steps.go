@@ -15,7 +15,7 @@ const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT 
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
 	168: {
-		`ALTER TABLE sessions ADD COLUMN perspective TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE sessions ADD COLUMN soul TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE votes (id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), by_kind TEXT NOT NULL, by_id TEXT NOT NULL, question TEXT NOT NULL, closes_at INTEGER NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE TABLE vote_answers (vote TEXT NOT NULL REFERENCES votes(id) ON DELETE CASCADE, session TEXT NOT NULL REFERENCES sessions(id), answer TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, PRIMARY KEY(vote, session))`,
 	},

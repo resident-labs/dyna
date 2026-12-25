@@ -292,6 +292,34 @@ func (m *mcpCatalog) discoverOne(ctx context.Context, name, binding string) {
 	}
 }
 
+// roomToolNames lists the room's own tools as /box/mcp/tools names them, sorted. Dyna's built-in ones are in the prompt already.
+func (m *mcpCatalog) roomToolNames() []string {
+	m.mu.Lock()
+	servers := m.snapshotSharedLocked()
+	m.mu.Unlock()
+	count := map[string]int{}
+	for _, srv := range servers {
+		for _, tool := range srv.Tools {
+			count[tool.Name]++
+		}
+	}
+	var names []string
+	for _, srv := range servers {
+		if srv.Name == BuiltinMCPServer {
+			continue
+		}
+		for _, tool := range srv.Tools {
+			name := tool.Name
+			if count[name] > 1 {
+				name = srv.Name + ":" + name
+			}
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
 // snapshotSharedLocked builds the SHARED-ONLY (non-root-only) catalog snapshot for /box/mcp,
 // always including Dyna's built-in server alongside shared room MCP servers.
 // Root-only servers NEVER appear on /box/mcp; oversized servers are isolated so healthy peers

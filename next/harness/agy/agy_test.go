@@ -2116,6 +2116,9 @@ func TestMirroredSandboxLifecycleAndRetry(t *testing.T) {
 	if !call.Start(request) || active.openCalls != 1 || !active.answered || active.cur != "" || active.textClosed || active.lastUpdate.IsZero() {
 		t.Fatal("sandbox start missed tool lifecycle")
 	}
+	if h.entries != 1 || len(active.blocks) != 0 {
+		t.Fatal("the call waits for its result to be written")
+	}
 	h.toolUpdate(active, "cli", "", "", "", "completed", nil, nil, nil)
 	if active.openCalls != 1 {
 		t.Fatal("CLI receipt settled an executor call")
@@ -2131,7 +2134,8 @@ func TestMirroredSandboxLifecycleAndRetry(t *testing.T) {
 	// A cancellation can race a result and a retry can reuse the turn ID.
 	h.turn = &turn{id: "same", open: 1}
 	call.Finish(request, contract.ToolResult{Content: []contract.ToolContent{{Type: "image", Data: "late"}}})
-	if call.Start(request) || h.entries != 2 || len(h.turn.blocks) != 0 {
+	// The first call with its result, and the second call, which is written when it starts.
+	if call.Start(request) || h.entries != 3 || len(h.turn.blocks) != 0 {
 		t.Fatal("stale MCP request crossed the retry boundary")
 	}
 }

@@ -81,7 +81,8 @@ func (s *Service) TranscriptAppend(ctx context.Context, caller contract.Principa
 	}
 
 	var found []contract.EventBody
-	if err := s.indexTranscript(ctx, caller.Session, req.Path, file, acked, end, &found); err != nil {
+	var messages []said
+	if err := s.indexTranscript(ctx, caller.Session, req.Path, file, acked, end, &found, &messages); err != nil {
 		return contract.TranscriptAppendResponse{}, failure(err)
 	}
 	if err := s.syncWorkflow2Progress(ctx, caller, req.Path, file, end); err != nil {
@@ -96,6 +97,11 @@ func (s *Service) TranscriptAppend(ctx context.Context, caller contract.Principa
 		if err != nil {
 			log.Printf("transcript %s: record %s: %v", caller.Session, body.EventType(), err)
 		}
+	}
+	if session, err := s.store.Session(ctx, caller.Session); err != nil {
+		return contract.TranscriptAppendResponse{}, failure(err)
+	} else if err := s.deliverSaid(ctx, session, req.Path, messages); err != nil {
+		log.Printf("transcript %s: messages to agents: %v", caller.Session, err)
 	}
 	turns, err := s.store.TranscriptTurnsIntersecting(ctx, caller.Session, req.Path, acked, end)
 	if err != nil {
@@ -157,8 +163,8 @@ func (s *Service) TranscriptFetch(ctx context.Context, caller contract.Principal
 // indexTranscript records complete user records and the file acknowledgment in one transaction, and adds to found the
 // tool.failed and session.prompt_updated bodies the new records show. A prompt update comes just before the input it went
 // with, so the turn of that input starts at the update, and the update's event names that turn. Each append revisits only the
-// record the last one split, so an update waits for its input in promptUpdates.
-func (s *Service) indexTranscript(ctx context.Context, session contract.SessionID, path string, file *os.File, acked, end int64, found *[]contract.EventBody) error {
+// record the last one split, so an update waits for its input in promptUpdates. The session's own messages go to messages.
+func (s *Service) indexTranscript(ctx context.Context, session contract.SessionID, path string, file *os.File, acked, end int64, found *[]contract.EventBody, messages *[]said) error {
 	start := int64(0)
 	if acked > 0 {
 		const window = 16 << 20
@@ -239,6 +245,12 @@ func (s *Service) indexTranscript(ctx context.Context, session contract.SessionI
 		}
 		if json.Unmarshal(line, &entry) != nil {
 			continue
+		}
+		if !agents && entry.Type == "message" {
+			if m, ok := parseSaid(line); ok {
+				m.start = recordStart
+				*messages = append(*messages, m)
+			}
 		}
 		update, waiting := s.promptUpdates[session]
 		waiting = waiting && update.path == path

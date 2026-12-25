@@ -818,6 +818,9 @@ func TestBuiltinWebSearchCatalogDiscovery(t *testing.T) {
 	}
 	collided := cat.snapshotSharedLocked()
 	cat.mu.Unlock()
+	if got := cat.roomToolNames(); len(got) != 1 || got[0] != "brave:web_search" {
+		t.Fatalf("room tools = %v", got)
+	}
 
 	var out bytes.Buffer
 	if err := mcpfs.SearchServers(collided, []string{"--tools", "web_search"}, &out); err != nil || out.String() != "tools/brave:web_search\ntools/dyna:web_search\n" {

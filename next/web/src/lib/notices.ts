@@ -181,11 +181,12 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
       return say("compaction", line, { count: [line, `compactions by ${who}`] });
     }
     case "session.moved": return say("session", `${name(event.body.session)} moved under ${name(event.body.newParent)}`);
-    case "council.changed": return say("session", event.body.member ? `${name(event.body.session)} is on the council: ${event.body.perspective}` : `${name(event.body.session)} left the council and joined the crew`, { row: true });
+    case "council.changed": return say("session", event.body.member ? `${name(event.body.session)} is on the council` : `${name(event.body.session)} left the council and joined the crew`, { row: true });
     case "vote.asked": return say("question", `${event.from.kind === "owner" ? "You" : name(event.from.session ?? "")} asked the council: ${event.body.question}`, { row: true });
     case "vote.closed": return say("question", event.body.late ? `${(event.body.answers ?? []).map(voteAnswer).join("")} (a late answer to: ${event.body.question})`
       : `The council ${event.body.passed ? "agreed" : "did not agree"}: ${event.body.question}`, event.body.late ? {} : { row: true });
     case "session.cleared": return say("session", `Cleared ${name(event.body.session)}'s conversation`, { row: true });
+    case "session.soul_changed": return say("session", `${event.from.kind === "owner" ? "You" : name(event.from.session ?? "")} changed the SOUL.md of ${name(event.body.session)}`);
     case "session.renamed": return say("session", `${event.body.previous} is now ${event.body.name}`);
     case "session.size_changed": return say("session", `${name(event.body.session)}'s box is now ${event.body.size}`);
     // The engine records a profile or account change for the room, but it is about one session, whose lane shows it.

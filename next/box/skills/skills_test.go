@@ -33,8 +33,8 @@ func TestParseRefusesWhatPiWouldNotLoad(t *testing.T) {
 
 func TestBuiltInSkillsStructureAndContracts(t *testing.T) {
 	items := BuiltIn()
-	if len(items) != 12 {
-		t.Fatalf("expected 12 built-in skills, got %d", len(items))
+	if len(items) != 11 {
+		t.Fatalf("expected 11 built-in skills, got %d", len(items))
 	}
 	if !IsBuiltIn("dyna-extend") || IsBuiltIn("other") {
 		t.Fatal("IsBuiltIn")
@@ -109,9 +109,6 @@ func TestBuiltInSkillsStructureAndContracts(t *testing.T) {
 			"dyna service set", "dyna service secret set", "dyna service update",
 			"dyna service rollback", "dyna service logs", "dyna service send",
 			"dyna subscription add", "service.failed", "DYNA_FEED_SOCKET",
-		},
-		"dyna-sessions": {
-			"dyna pr open --head BRANCH --title", "CARGO_INCREMENTAL=0",
 		},
 		"dyna-workflows": {
 			"dyna workflow run", "--continue RUN", "dyna workflow node RUN KEY",

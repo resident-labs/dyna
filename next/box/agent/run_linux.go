@@ -212,6 +212,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	// Always run the bridge, including when the socket is late on a reconnect.
 	mcpCat := newMCPCatalog(ctx, computeCalls, mcpSockPath, b.AddonBundles(hello.Root))
 	mcpCat.workspace = workspace
+	computeCalls.RoomTools = mcpCat.roomToolNames
 	mcpCat.authFn = client.MCPAuthorize
 	mcpCat.notice = func(text string) { go notice(text) }
 	defer mcpCat.Close()

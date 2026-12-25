@@ -62,7 +62,7 @@ func TestContextPromptRecoversOnlyTheCallingSession(t *testing.T) {
 				}
 				return res.Sections[0].Text
 			}
-			if got := show(contract.ContextPreamble); got != start.Instructions || !strings.Contains(got, "# Your role: "+role) {
+			if got := show(contract.ContextPreamble); got != start.Instructions || strings.Contains(got, "# Your role: "+role) != (role != "root") {
 				t.Fatalf("preamble differs from %s turn start", role)
 			}
 			if got := show(contract.ContextSkills); !strings.Contains(got, "dyna-ci/SKILL.md") || strings.Contains(got, "dyna-rules/SKILL.md") != (role == "root") {

@@ -263,7 +263,7 @@ export class RoomStore {
     for (const session of list.sessions ?? []) {
       this.sessions.set(session.id, {
         session: session.id, name: session.name, parent: session.parent || undefined,
-        profile: session.profile, goal: session.goal || undefined, startedAt: session.startedAt, lastTurnAt: session.lastTurnAt,
+        profile: session.profile, goal: session.goal || undefined, soul: session.soul, startedAt: session.startedAt, lastTurnAt: session.lastTurnAt,
       });
       this.names.set(session.id, session.name);
       if (session.oldName) this.oldNames.set(session.id, session.oldName);
@@ -423,14 +423,19 @@ export class RoomStore {
       case "goal.set": case "goal.item_changed": case "goal.ended":
         void this.readGoals();
         break;
+      case "session.soul_changed": {
+        const changed = this.sessions.get(event.body.session);
+        if (changed) this.sessions.set(event.body.session, { ...changed, soul: event.body.soul });
+        break;
+      }
       case "session.profile_changed": {
         const changed = this.sessions.get(event.body.session);
         if (changed) this.sessions.set(event.body.session, { ...changed, profile: event.body.profile });
         break;
       }
       case "council.changed": {
-        const { session, perspective, parent } = event.body, changed = this.sessions.get(session);
-        if (changed) this.sessions.set(session, { ...changed, parent, perspective });
+        const { session, parent } = event.body, changed = this.sessions.get(session);
+        if (changed) this.sessions.set(session, { ...changed, parent });
         break;
       }
       case "session.moved": {

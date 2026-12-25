@@ -29,7 +29,7 @@ func councilProblem(err error) *contract.Error {
 // CouncilAdd adds a member: a new session, or one of the crew that keeps its conversation.
 func (s *Service) CouncilAdd(ctx context.Context, caller contract.Principal, req contract.CouncilAddRequest) (contract.CouncilAddResponse, *contract.Error) {
 	var response contract.CouncilAddResponse
-	if problem := contract.CheckPerspective(req.Perspective); problem != "" {
+	if problem := contract.CheckSoul(req.Soul); problem != "" {
 		return response, invalid(problem)
 	}
 	if problem := s.roomAdmin(ctx, caller, req.Room); problem != nil {
@@ -46,31 +46,23 @@ func (s *Service) CouncilAdd(ctx context.Context, caller contract.Principal, req
 		if req.Profile == "" {
 			req.Profile = members[0].Profile
 		}
-		started, problem := s.startSession(ctx, caller, contract.SessionStartRequest{Room: req.Room, Profile: req.Profile, Member: true, Perspective: req.Perspective}, "", 0, 0)
+		started, problem := s.startSession(ctx, caller, contract.SessionStartRequest{Room: req.Room, Profile: req.Profile, Member: true, Soul: req.Soul}, "", 0, 0)
 		return contract.CouncilAddResponse{Session: started.Session, Name: started.Name}, problem
 	}
 	session, problem := s.roomSession(ctx, req.Room, req.Session)
 	if problem != nil {
 		return response, problem
 	}
-	if problem := s.changeCouncil(ctx, caller, session, contract.CouncilChanged{Session: session.ID, Member: true, Perspective: req.Perspective}, s.store.Promote); problem != nil {
+	if problem := s.changeCouncil(ctx, caller, session, contract.CouncilChanged{Session: session.ID, Member: true}, s.store.Promote); problem != nil {
 		return response, problem
+	}
+	if req.Soul != "" {
+		if _, problem := s.SessionSoul(ctx, caller, contract.SessionSoulRequest{Session: session.ID, Soul: req.Soul}); problem != nil {
+			return response, problem
+		}
 	}
 	s.refreshBox(ctx, session)
 	return contract.CouncilAddResponse{Session: session.ID, Name: session.Name}, nil
-}
-
-// CouncilSet changes where a member looks first.
-func (s *Service) CouncilSet(ctx context.Context, caller contract.Principal, req contract.CouncilSetRequest) (contract.CouncilSetResponse, *contract.Error) {
-	var response contract.CouncilSetResponse
-	if problem := contract.CheckPerspective(req.Perspective); problem != "" {
-		return response, invalid(problem)
-	}
-	session, problem := s.resolveSession(ctx, caller, req.Session)
-	if problem != nil {
-		return response, problem
-	}
-	return response, s.changeCouncil(ctx, caller, session, contract.CouncilChanged{Session: session.ID, Member: true, Perspective: req.Perspective}, s.store.SetPerspective)
 }
 
 // CouncilRemove moves a member into the crew under another one, who takes over its jobs.

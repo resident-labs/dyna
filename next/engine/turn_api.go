@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -232,11 +233,11 @@ func (s *Service) currentPrompt(ctx context.Context, session store.Session, size
 // sessionPrompt describes the session and its compute, independent of where the model runs.
 // Unlike BoxHello it never acknowledges startup, seeds a checkout or forgets running jobs.
 func (s *Service) sessionPrompt(ctx context.Context, session store.Session, size contract.BoxSize, repos []contract.BoxRepo) (prompt.Vars, error) {
-	roomName, parentName, err := s.store.SessionContextNames(ctx, session.ID)
+	roomName, parentName, soul, err := s.store.SessionPromptFacts(ctx, session.ID)
 	if err != nil {
 		return prompt.Vars{}, err
 	}
-	vars := prompt.Vars{Role: prompt.Worker, Name: session.Name, ID: session.ID, Room: roomName, RoomID: session.Room, Parent: parentName, CPUs: size.CPUs, MemBytes: size.MemBytes}
+	vars := prompt.Vars{Role: prompt.Worker, Name: session.Name, ID: session.ID, Room: roomName, RoomID: session.Room, Parent: parentName, Soul: soul, CPUs: size.CPUs, MemBytes: size.MemBytes}
 	if len(repos) > 0 {
 		vars.Repo = &repos[0]
 	}
@@ -258,15 +259,9 @@ func (s *Service) sessionPrompt(ctx context.Context, session store.Session, size
 			return prompt.Vars{}, err
 		}
 		for _, m := range members {
-			if m.ID == session.ID {
-				vars.Perspective = m.Perspective
-				continue
+			if m.ID != session.ID {
+				vars.Council = append(vars.Council, m.Name)
 			}
-			line := m.Name
-			if m.Perspective != "" {
-				line += ": " + m.Perspective
-			}
-			vars.Council = append(vars.Council, line)
 		}
 		vars.Shared, vars.GlobalRules, vars.RoomRules = s.layout.Shared(session.Room), s.layout.Instructions(""), s.layout.Instructions(session.Room)
 	} else {
@@ -348,6 +343,13 @@ func (s *Service) TurnOutput(ctx context.Context, caller contract.Principal, req
 		}
 	}
 	req.OneWake = served == contract.HarnessAgy || served == contract.HarnessVibe && req.OneWake
+	last, err := s.finishSaid(ctx, session, req.Turn)
+	if err == nil && req.Outcome == contract.TurnCompleted {
+		req.Named, err = s.namedReplies(ctx, session, req.Turn, last)
+	}
+	if err != nil {
+		log.Printf("turn %s: messages to agents: %v", req.Turn, err)
+	}
 	if len(req.Data) > 0 {
 		return contract.TurnOutputResponse{}, invalid("turn output does not accept structured result data")
 	}
