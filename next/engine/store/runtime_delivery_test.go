@@ -131,7 +131,7 @@ func TestWorkerLossDoesNotRepeatAnUnacknowledgedWrite(t *testing.T) {
 }
 
 // Older migration fixtures start at the current schema and undo later steps.
-const dropAfter159 = dropAgentResults + dropQuotaNotice + dropRuntimeRecovery
+const dropAfter159 = dropRoomWants + dropAgentResults + dropQuotaNotice + dropRuntimeRecovery
 const dropRuntimeRecovery = `ALTER TABLE conversation_receipts DROP COLUMN confirmed_turn;
  ALTER TABLE deliveries DROP COLUMN runtime_retry;`
 

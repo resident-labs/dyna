@@ -258,6 +258,21 @@ func (s *Store) RoomGitSigning(ctx context.Context, room contract.RoomID) (bool,
 	return on, err
 }
 
+// SetRoomWants sets what an open room asks the roots of other rooms to send it.
+func (s *Store) SetRoomWants(ctx context.Context, room contract.RoomID, wants string) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, "UPDATE rooms SET wants=? WHERE id=? AND state='open'", wants, room)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err == nil && n == 0 {
+			return ErrRoomNotFound
+		}
+		return err
+	})
+}
+
 // SetRoomGitSigning switches an open room's git signing.
 func (s *Store) SetRoomGitSigning(ctx context.Context, room contract.RoomID, on bool) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {

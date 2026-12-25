@@ -153,6 +153,12 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 	if parent := data.Contacts.Parent; parent != nil {
 		lines = append(lines, fmt.Sprintf("parent: %s (%s)", parent.Name, parent.Profile))
 	}
+	// These come before the siblings, so a long list never cuts them.
+	for _, sibling := range data.Contacts.Siblings {
+		if sibling.Wants != "" {
+			lines = append(lines, fmt.Sprintf("%s:%s wants: %s", sibling.Room, sibling.Name, sibling.Wants))
+		}
+	}
 	var siblings []string
 	rootSiblings := len(data.Contacts.Siblings) > 0 && data.Contacts.Siblings[0].Room != ""
 	siblingLimit := min(20, len(data.Contacts.Siblings))
@@ -274,6 +280,9 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 			repos[i] = string(repo)
 		}
 		lines = append(lines, "GitHub writes: "+strings.Join(groups, ", ")+" on "+strings.Join(repos, ", "))
+	}
+	if data.Wants != "" {
+		lines = append(lines, "Other rooms' roots are asked to send you: "+data.Wants)
 	}
 	repos, err := s.store.RoomRepos(ctx, session.Room)
 	if err != nil {

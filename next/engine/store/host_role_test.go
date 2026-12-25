@@ -18,7 +18,7 @@ const dropHostRoleLedger = dropQuotaNotice + dropRuntimeRecovery + `
  ALTER TABLE agy_cutover_hosts DROP COLUMN exec_identity;
  ALTER TABLE agy_cutover DROP COLUMN begin_ledger;`
 
-const dropAfter153 = dropAgentResults + dropHostRoleLedger
+const dropAfter153 = dropRoomWants + dropAgentResults + dropHostRoleLedger
 
 func TestHostRoleUpgradeOnlyMarksKnownRoutes(t *testing.T) {
 	ctx := t.Context()

@@ -27,6 +27,7 @@ Read and save the current value before editing so you can undo it, then verify a
 | Add or drop a repo | `dyna room repo add\|remove ROOM owner/repo` (`--pr-events on` for all open PRs) | `dyna room repo list ROOM` | yours |
 | `runs-on: dyna-*` queued | `dyna room repo ci owner/repo --on [--max N] [--hosts A,B]` | `dyna_room` | yours |
 | Wrong placement host | `dyna room hosts ROOM --only [POOL,]HOST,…` | `dyna host list` | yours |
+| Other rooms should send you something, such as complaints about a tool you look after | `dyna room set ROOM --wants TEXT` (`""` clears) | `dyna_room` | yours |
 | Boxes wait on room cap | `dyna room limit ROOM --cpus N --mem SIZE` | `dyna room log` (`room.limits_changed`) | yours |
 | Rename session branch | `dyna session set-branch SESSION BRANCH` | `dyna session list` | yours |
 | Child needs a host | `dyna hostexec grant --host HOST --to SESSION --reason WHY` (in box) | `dyna host list` | yours |
