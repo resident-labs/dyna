@@ -126,15 +126,14 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 	}
 	tools := sessionTools(remote)
 	mux := http.NewServeMux()
-	var sandbox *sandboxmcp.Server
-
-	if hello.Harness != contract.HarnessPig {
-		sandbox = sandboxmcp.New(tools, runner.Turn)
-		if hello.Harness == contract.HarnessAgy {
-			sandbox.EnableCoreTools()
-		}
-		mux.Handle(agySandboxPath, sandbox)
+	sandbox := sandboxmcp.New(tools, runner.Turn)
+	switch hello.Harness {
+	case contract.HarnessAgy:
+		sandbox.EnableCoreTools()
+	case contract.HarnessPig:
+		sandbox.ServePiG()
 	}
+	mux.Handle(agySandboxPath, sandbox)
 	var server *conversationServer
 	if hello.Harness == contract.HarnessVibe {
 		server, err = serveScoped(ctx, runner.ModelPin, mux)
@@ -201,14 +200,13 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			return data, nil
 		}
 		completed := &taskCompletedTracker{}
+		remote.OnTaskCompleted = completed.Record
 		session, err := pig.Open(ctx, pig.Config{
 			Dir: cwd, AgentDir: agentDir, SessionDir: sessions, Model: hello.Model, CompactTokens: hello.CompactTokens,
 			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice, RestoreSkills: client.restoreSkills,
 			New: resume == "", Resume: resume, Bare: true, Tools: contract.CoreTools, SkipBuiltinTools: true,
 			TaskCompleted: completed.Completed,
-			Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
-				Tools: tools, Turn: runner.Turn, ReadImage: readImage, OnTaskCompleted: completed.Record,
-			})},
+			Extensions:    []extension.InlineExtension{dynaext.Images(readImage)}, Servers: []acp.MCPServer{sandboxServer(server)},
 		})
 		if err != nil {
 			return nil, err
@@ -230,7 +228,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		c.native = hs
 	case contract.HarnessAgy, contract.HarnessVibe:
 		servers := []acp.MCPServer{
-			{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers},
+			sandboxServer(server),
 		}
 
 		startup, cancel := context.WithTimeout(ctx, box.SessionStartupBudget)

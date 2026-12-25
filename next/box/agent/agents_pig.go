@@ -4,14 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/resident-labs/dyna/harness/acp"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 
-	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/resident-labs/dyna/box/compute"
-	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -70,9 +69,11 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, workspace []compute.Tool, github *http.Client, schema *jsonschema.Schema, toolCall func(), post sendAgentPost) (agentSession, error) {
 	tools, posting := workflowTools(ctx, workspace, turn, github, schema, post)
 	c.Workflow = true
-	c.Extensions = []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
-		Tools: tools, Turn: func() contract.TurnID { return contract.TurnID(turn.ID) }, Worker: true,
-	})}
+	server, err := servePigTools(ctx, tools, func() contract.TurnID { return contract.TurnID(turn.ID) })
+	if err != nil {
+		return nil, err
+	}
+	c.Servers = []acp.MCPServer{sandboxServer(server)}
 	c.Tools = slices.Concat(turn.Tools, compute.Names(tools[len(workspace):]))
 	if schema != nil {
 		c.ResultTool = resultTool
@@ -80,11 +81,12 @@ func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn
 	}
 	session, err := pig.Open(ctx, c)
 	if err != nil {
+		server.Close()
 		return nil, err
 	}
 	if c.SkipBuiltinTools {
 		if err := session.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextCwd, Text: turn.Dir}}); err != nil {
-			return nil, errors.Join(err, session.Close())
+			return nil, errors.Join(err, session.Close(), server.Close())
 		}
 	}
 	session.Activity = func(_ contract.TurnID, kind contract.ActivityKind, _ string) {
@@ -92,7 +94,7 @@ func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn
 			toolCall()
 		}
 	}
-	return posting.wrap(session), nil
+	return posting.wrap(&providerAgentSession{session, server}), nil
 }
 
 // workerConfig is what an in-box agent opens with, on the box-wide config: its own tree, its profile's model and compaction trigger, its own models.json

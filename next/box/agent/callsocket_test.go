@@ -14,13 +14,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/resident-labs/dyna/box/compute"
-	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/harness/pig"
-	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
 
 // TestSessionCallSocketVerifiesSignalsAndIgnoresEnvOrStdout verifies that:
@@ -218,48 +214,6 @@ func TestSessionCallSocketCleansUpOnRejectedRun(t *testing.T) {
 				t.Fatalf("leaked call socket(s) after rejected %s: %v", tc.name, entries)
 			}
 		})
-	}
-}
-
-func TestPiGBashTaskCompletedFromToolResult(t *testing.T) {
-	model := pigtest.NewModel(
-		[]pigtest.Block{{Tool: "bash", Input: `{"command":"dyna goal done"}`}},
-		[]pigtest.Block{{Text: "should never run"}},
-	)
-	dir := t.TempDir()
-	agentDir := pigtest.AgentDir(t, model, "")
-	sessions := t.TempDir()
-	completed := &taskCompletedTracker{}
-	disp := computeDispatcherFunc(func(_ context.Context, req contract.ToolRequest) contract.ToolResult {
-		return contract.ToolResult{
-			Content:       []contract.ToolContent{{Type: "text", Text: "done"}},
-			TaskCompleted: req.Turn,
-		}
-	})
-	var currentTurn contract.TurnID = "turn_pig_1"
-	h, err := pig.Open(t.Context(), pig.Config{
-		Dir: dir, AgentDir: agentDir, SessionDir: sessions,
-		Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow},
-		New:   true, Bare: true, SkipBuiltinTools: true,
-		TaskCompleted: completed.Completed,
-		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
-			Tools: sessionTools(disp), Turn: func() contract.TurnID { return currentTurn }, OnTaskCompleted: completed.Record,
-		})},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer h.Close()
-
-	res, err := h.Start(t.Context(), currentTurn, []contract.TurnInput{{Text: "go"}}, func() {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Outcome != contract.TurnCompleted || res.Final != "" {
-		t.Fatalf("PiG bash goal.done result: %+v", res)
-	}
-	if !completed.Completed(currentTurn) {
-		t.Fatal("PiG did not observe TaskCompleted from ToolResult")
 	}
 }
 

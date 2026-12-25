@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/MichaelKinsy/PiG/coding/mcpext"
+	"github.com/resident-labs/dyna/harness/acp"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,6 +49,8 @@ type Config struct {
 	// ModelsFile is the models.json the session reads in place of AgentDir's.
 	ModelsFile string
 	// Extensions load before package extensions and win name clashes.
+	// Servers are the MCP servers of the agent's tools.
+	Servers    []acp.MCPServer
 	Extensions []extension.InlineExtension
 	// Notice reports extension warnings and package load failures outside a turn.
 	Notice func(string)
@@ -122,7 +126,7 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 		AgentDir:     c.AgentDir,
 		ModelRuntime: models,
 		ResourceLoaderOptions: &coding.DefaultResourceLoaderOptions{
-			ExtensionFactories: c.Extensions,
+			ExtensionFactories: append(c.Extensions, tools(c.AgentDir, c.Servers)),
 			// The first extension to register a tool name keeps it, so the inline ones, Dyna's, load ahead of the packages'.
 			InlineExtensionsFirst: true,
 			// The engine's text is the whole head: it replaces the preamble, tools and rules, and the empty, non-nil list keeps PiG from reading APPEND_SYSTEM.md.
@@ -157,6 +161,25 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 		return nil, err
 	}
 	return h, nil
+}
+
+// tools connects the session to the MCP servers of its tools, which keep their plain names and are active from the start.
+func tools(agentDir string, servers []acp.MCPServer) extension.InlineExtension {
+	var entries []mcpext.McpServerEntry
+	for _, server := range servers {
+		var headers []string
+		for name, value := range server.Headers {
+			headers = append(headers, name, value)
+		}
+		entries = append(entries, mcpext.McpServerEntry{Name: server.Name, Config: extension.McpServerConfig{
+			Type: "http", URL: server.URL, Headers: extension.NewOrderedStrings(headers...), Exposure: extension.McpExposureDirect,
+		}})
+	}
+	return extension.NamedInlineExtension{Name: "tools", Factory: mcpext.CreateMcpExtension(mcpext.Options{
+		Host:       true,
+		AgentDir:   agentDir,
+		LoadConfig: func(context.Context) mcpext.LoadedMcpConfig { return mcpext.LoadedMcpConfig{Servers: entries} },
+	})}
 }
 
 // release closes the services, and the model runtime that was made for them.
@@ -306,6 +329,12 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 		return errors.Join(err, h.session.Close())
 	}
 	h.initialTools = slices.Clone(h.session.ActiveToolNames())
+	for _, name := range c.Tools {
+		if !slices.Contains(h.initialTools, name) {
+			h.stop()
+			return errors.Join(fmt.Errorf("the tool %s did not load", name), h.session.Close())
+		}
+	}
 	h.mu.Lock()
 	h.sessionFile = h.session.Path()
 	h.mu.Unlock()

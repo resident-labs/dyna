@@ -9,11 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MichaelKinsy/PiG/coding/extension"
-
 	"github.com/resident-labs/dyna/box/compute"
-	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
@@ -35,10 +33,15 @@ func TestStockClaudeSendsOnlyWorkspaceTools(t *testing.T) {
 	}
 	ctx := t.Context()
 	opus := contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "claude-opus-4-8", Thinking: contract.ThinkingLow}
+	tools, err := servePigTools(t.Context(), sessionTools(compute.New(nil).Bind(contract.ToolScope{})), func() contract.TurnID { return "turn" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tools.Close()
 	h, err := pig.Open(ctx, pig.Config{
 		Dir: t.TempDir(), AgentDir: dir, SessionDir: filepath.Join(dir, "sessions"), Model: opus, New: true,
 		Instructions: "You are a Dyna agent.", Bare: true, Tools: contract.CoreTools, SkipBuiltinTools: true,
-		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{Tools: sessionTools(compute.New(nil).Bind(contract.ToolScope{}))})},
+		Servers: []acp.MCPServer{sandboxServer(tools)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -91,11 +94,16 @@ func TestLocalPackageKeepsFiveToolContract(t *testing.T) {
 	model := pigtest.NewModel([]pigtest.Block{{Text: "done"}})
 	dir := pigtest.AgentDir(t, model, "")
 	pigtest.Packages(t, dir, pigtest.Package(t, pigtest.ToolExtension("fixture_tool", "from the package")))
+	tools, err := servePigTools(t.Context(), sessionTools(compute.New(nil).Bind(contract.ToolScope{})), func() contract.TurnID { return "turn" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tools.Close()
 	h, err := pig.Open(t.Context(), pig.Config{
 		Dir: t.TempDir(), AgentDir: dir, SessionDir: filepath.Join(dir, "sessions"),
 		Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model"}, New: true,
 		Instructions: "Dyna session", Tools: contract.CoreTools, SkipBuiltinTools: true,
-		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{Tools: sessionTools(compute.New(nil).Bind(contract.ToolScope{}))})},
+		Servers: []acp.MCPServer{sandboxServer(tools)},
 	})
 	if err != nil {
 		t.Fatal(err)

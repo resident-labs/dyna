@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/resident-labs/dyna/harness/acp"
 	"log"
 	"net"
 	"net/http"
@@ -287,6 +288,11 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			return err
 		}
 
+		toolServer, err := servePigTools(ctx, sessionTools(tools.Bind(contract.ToolScope{Dir: workdir})), turn)
+		if err != nil {
+			return err
+		}
+		defer toolServer.Close()
 		session, err := pig.Open(ctx, pig.Config{
 			Dir:               workdir,
 			AgentDir:          piDir,
@@ -300,7 +306,8 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			Tools:             contract.CoreTools,
 			SkipBuiltinTools:  true,
 			TaskCompleted:     completed.Completed,
-			Extensions:        []extension.InlineExtension{dynaext.Workspace(dynaext.Config{Tools: sessionTools(tools.Bind(contract.ToolScope{Dir: workdir})), Turn: turn, OnTaskCompleted: completed.Record})},
+			Extensions:        []extension.InlineExtension{dynaext.Images(nil)},
+			Servers:           []acp.MCPServer{sandboxServer(toolServer)},
 			Notice:            func(text string) { go notice(text) },
 		})
 		if err != nil {

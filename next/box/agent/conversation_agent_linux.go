@@ -62,7 +62,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 				server.Close()
 			}
 		}()
-		servers := []acp.MCPServer{{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers}}
+		servers := []acp.MCPServer{sandboxServer(server)}
 		activity := func(_ contract.TurnID, kind contract.ActivityKind, _ string) {
 			if kind == contract.ActivityTool {
 				toolCall()

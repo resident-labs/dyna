@@ -3,6 +3,9 @@ package dynaext
 import (
 	"context"
 	"fmt"
+	"github.com/resident-labs/dyna/box/sandboxmcp"
+	"github.com/resident-labs/dyna/harness/acp"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,6 +64,15 @@ func (b *session) turnID() contract.TurnID {
 	return contract.TurnID(fmt.Sprintf("turn_%d", b.turns.Load()))
 }
 
+// serve runs the MCP server of the tools.
+func serve(t *testing.T, tools []compute.Tool, turn func() contract.TurnID) []acp.MCPServer {
+	sandbox := sandboxmcp.New(tools, turn)
+	sandbox.ServePiG()
+	server := httptest.NewServer(sandbox)
+	t.Cleanup(server.Close)
+	return []acp.MCPServer{{Name: "sandbox", URL: server.URL}}
+}
+
 func newSession(t *testing.T, script ...[]pigtest.Block) *session {
 	t.Helper()
 	return newSessionShell(t, shell.Config{After: time.After}, script...)
@@ -80,7 +92,7 @@ func newSessionShell(t *testing.T, config shell.Config, script ...[]pigtest.Bloc
 		SessionDir: filepath.Join(agentDir, "sessions"),
 		Model:      contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow},
 		Bare:       true, SkipBuiltinTools: true, Tools: contract.CoreTools,
-		Extensions: []extension.InlineExtension{Workspace(Config{Tools: compute.Tools(b.tools, false, nil), Turn: b.turnID})},
+		Extensions: []extension.InlineExtension{Images(nil)}, Servers: serve(t, compute.Tools(b.tools, false, nil), b.turnID),
 	})
 	if err != nil {
 		t.Fatal(err)

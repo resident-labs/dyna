@@ -3,6 +3,9 @@ package agent
 import (
 	"context"
 	"crypto/rand"
+	"github.com/resident-labs/dyna/box/compute"
+	"github.com/resident-labs/dyna/box/sandboxmcp"
+	"github.com/resident-labs/dyna/harness/acp"
 	"net"
 	"net/http"
 	"sync"
@@ -34,6 +37,19 @@ func serveConversation(ctx context.Context, client *http.Client, pin func() (con
 	proxy := modelRoute(client.Transport)
 	mux.Handle("/v1/", proxy)
 	return serveScoped(ctx, pin, mux)
+}
+
+// sandboxServer names the tool server behind server to a harness.
+func sandboxServer(server *conversationServer) acp.MCPServer {
+	return acp.MCPServer{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers}
+}
+
+// servePigTools serves a PiG agent's tools on a listener of their own.
+func servePigTools(ctx context.Context, tools []compute.Tool, turn func() contract.TurnID) (*conversationServer, error) {
+	sandbox, mux := sandboxmcp.New(tools, turn), http.NewServeMux()
+	sandbox.ServePiG()
+	mux.Handle(agySandboxPath, sandbox)
+	return serveScoped(ctx, func() (contract.TurnID, string) { return turn(), "" }, mux)
 }
 
 // serveScoped grants no default routes. An ACP role gets only the MCP

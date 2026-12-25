@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// DefaultCallTimeout bounds a single tools/call when Endpoint.Timeout is zero.
+// DefaultCallTimeout bounds a single tools/call when Endpoint.Timeout is zero. A negative one sets no bound.
 const DefaultCallTimeout = 600 * time.Second
 
 type request struct {
@@ -62,6 +62,7 @@ type Result struct {
 	Content           []Content       `json:"content"`
 	IsError           bool            `json:"isError,omitempty"`
 	StructuredContent json.RawMessage `json:"structuredContent,omitempty"`
+	Meta              map[string]any  `json:"_meta,omitempty"`
 }
 
 // MCP requires structuredContent to be an object. PiG also uses Result
@@ -160,7 +161,7 @@ func (t *Transport) Serve(w http.ResponseWriter, r *http.Request, ep Endpoint) {
 	}
 	var req request
 	// Leave room for the JSON-RPC envelope. The engine enforces each field's own limit.
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
 	if err := dec.Decode(&req); err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(Response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &RPCError{-32700, "Parse error."}})
@@ -232,10 +233,13 @@ func (t *Transport) Serve(w http.ResponseWriter, r *http.Request, ep Endpoint) {
 		}
 		_ = json.Unmarshal(req.Params, &meta)
 		timeout := ep.Timeout
-		if timeout <= 0 {
+		if timeout == 0 {
 			timeout = DefaultCallTimeout
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		ctx, cancel := context.WithCancel(r.Context())
+		if timeout > 0 {
+			ctx, cancel = context.WithTimeout(r.Context(), timeout)
+		}
 		t.mu.Lock()
 		if t.pending == nil {
 			t.pending = make(map[string]context.CancelFunc)
