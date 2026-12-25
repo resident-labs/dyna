@@ -89,6 +89,7 @@ type fakeClient struct {
 	closed         contract.SessionCloseResponse
 	setProfile     contract.SessionSetProfileRequest
 	rename         contract.SessionRenameRequest
+	soul           contract.SessionSoulRequest
 	setSize        contract.SessionSetSizeRequest
 	setBranch      contract.SessionSetBranchRequest
 	clear          contract.SessionClearRequest
@@ -293,6 +294,11 @@ func (f *fakeClient) SessionSetProfile(_ context.Context, q contract.SessionSetP
 	f.setProfile = q
 	return contract.SessionSetProfileResponse{}, nil
 }
+func (f *fakeClient) SessionSoul(_ context.Context, q contract.SessionSoulRequest) (contract.SessionSoulResponse, error) {
+	f.soul = q
+	return contract.SessionSoulResponse{}, nil
+}
+
 func (f *fakeClient) SessionRename(_ context.Context, q contract.SessionRenameRequest) (contract.SessionRenameResponse, error) {
 	f.rename = q
 	return contract.SessionRenameResponse{Name: "Maeve"}, nil
@@ -548,6 +554,14 @@ func TestSessionSetProfileMapsArgs(t *testing.T) {
 		t.Fatalf("%+v", f.setProfile)
 	}
 }
+func TestSessionSoulMapsArgs(t *testing.T) {
+	f := &fakeClient{}
+	runCLI(t, f, "session", "soul", "Maeve", "You test.")
+	if f.soul != (contract.SessionSoulRequest{Session: "Maeve", Soul: "You test."}) {
+		t.Fatalf("%+v", f.soul)
+	}
+}
+
 func TestSessionRenameMapsArgsAndPrintsTheName(t *testing.T) {
 	f := &fakeClient{}
 	out := runCLI(t, f, "session", "rename", "fix-ci-2", "--name", "Maeve")

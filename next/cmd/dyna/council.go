@@ -7,18 +7,14 @@ import (
 
 func councilCommand(get func() *socketClient) *cobra.Command {
 	council := &cobra.Command{Use: "council", Short: "Members and votes of a room that several equal sessions run"}
-	var room, perspective, session, profile string
+	var room, soul, session, profile string
 	add := &cobra.Command{Use: "add", Short: "Add a member, as the owner or because the owner asked: a new session, or one of the crew with --session", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		return printCall[contract.CouncilAddResponse](cmd, get(), contract.MethodCouncilAdd, contract.CouncilAddRequest{Room: contract.RoomID(room), Perspective: perspective, Session: contract.SessionID(session), Profile: contract.ProfileName(profile)})
+		return printCall[contract.CouncilAddResponse](cmd, get(), contract.MethodCouncilAdd, contract.CouncilAddRequest{Room: contract.RoomID(room), Soul: soul, Session: contract.SessionID(session), Profile: contract.ProfileName(profile)})
 	}}
-	add.Flags().StringVar(&perspective, "perspective", "", "Where the member looks first, in at most 25 words")
+	add.Flags().StringVar(&soul, "soul", "", "The member's SOUL.md: who it is, how it acts and what its job is, in at most 200 words")
 	add.Flags().StringVar(&session, "session", "", "Open session that becomes the member and keeps its conversation")
 	add.Flags().StringVar(&profile, "profile", "", "A new member's profile; without it, the first member's")
-	_ = add.MarkFlagRequired("perspective")
 	add.MarkFlagsMutuallyExclusive("session", "profile")
-	set := &cobra.Command{Use: "set SESSION PERSPECTIVE", Short: "Change where a member looks first", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-		return printCall[contract.CouncilSetResponse](cmd, get(), contract.MethodCouncilSet, contract.CouncilSetRequest{Session: contract.SessionID(args[0]), Perspective: args[1]})
-	}}
 	remove := &cobra.Command{Use: "remove SESSION", Short: "Move a member into the crew; another member takes over its jobs", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		return printCall[contract.CouncilRemoveResponse](cmd, get(), contract.MethodCouncilRemove, contract.CouncilRemoveRequest{Session: contract.SessionID(args[0])})
 	}}
@@ -38,6 +34,6 @@ func councilCommand(get func() *socketClient) *cobra.Command {
 	}}
 	answer.Flags().StringVar(&reason, "reason", "", "Your reasons; fix and no name what breaks")
 	_ = answer.MarkFlagRequired("reason")
-	council.AddCommand(add, set, remove, ask, answer)
+	council.AddCommand(add, remove, ask, answer)
 	return council
 }

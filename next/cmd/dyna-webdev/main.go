@@ -865,7 +865,7 @@ func seedAgents(ctx context.Context, s *engine.Service, n int) {
 func seedRoom(ctx context.Context, s *engine.Service, st *store.Store, posts, agents int) {
 	owner := contract.Principal{Kind: contract.PrincipalOwner}
 	room, e1 := s.RoomCreate(ctx, owner, contract.RoomCreateRequest{Name: "web-studio", RootProfile: "fake"})
-	lead, e2 := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room.Room, Name: "lead-web", Profile: "fake", Goal: "Build the room view"})
+	lead, e2 := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room.Room, Name: "lead-web", Profile: "fake", Goal: "Build the room view", Soul: "You look after how the room feels to use. You try things out before you judge them, you notice when a screen makes people think, and you say so plainly. Your job is the room view, from the feed to the sidebar."})
 	child, e3 := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room.Room, Name: "builder-feed", Parent: lead.Session, Profile: "fake", Goal: "Build the feed", Brief: "Build the feed rows."})
 	for _, e := range []*contract.Error{e1, e2, e3} {
 		if e != nil {

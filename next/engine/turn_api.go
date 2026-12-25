@@ -258,15 +258,9 @@ func (s *Service) sessionPrompt(ctx context.Context, session store.Session, size
 			return prompt.Vars{}, err
 		}
 		for _, m := range members {
-			if m.ID == session.ID {
-				vars.Perspective = m.Perspective
-				continue
+			if m.ID != session.ID {
+				vars.Council = append(vars.Council, m.Name)
 			}
-			line := m.Name
-			if m.Perspective != "" {
-				line += ": " + m.Perspective
-			}
-			vars.Council = append(vars.Council, line)
 		}
 		vars.Shared, vars.GlobalRules, vars.RoomRules = s.layout.Shared(session.Room), s.layout.Instructions(""), s.layout.Instructions(session.Room)
 	} else {

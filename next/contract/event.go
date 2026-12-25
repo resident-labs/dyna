@@ -177,8 +177,7 @@ type SessionStarted struct {
 	DoneWhen string      `json:"doneWhen,omitempty"`
 	Brief    string      `json:"brief,omitempty"`
 	Workflow bool        `json:"workflow,omitempty"`
-	// Perspective is a council member's.
-	Perspective string `json:"perspective,omitempty"`
+	Soul     string      `json:"soul,omitempty"`
 }
 
 // SessionRestarted is a session's box being replaced, updated or started again.

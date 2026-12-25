@@ -47,6 +47,14 @@ func (t Tree) OtherMember(except contract.SessionID) contract.SessionID {
 	return ""
 }
 
+// Boss is who a session reports to: its parent, or for a council member another one. A lone root has none.
+func (t Tree) Boss(id contract.SessionID) contract.SessionID {
+	if t.IsMember(id) {
+		return t.OtherMember(id)
+	}
+	return t.nodes[id].Parent
+}
+
 // IsMember reports whether a session runs the room, alone or with others.
 func (t Tree) IsMember(id contract.SessionID) bool { return id != "" && slices.Contains(t.members, id) }
 

@@ -306,7 +306,7 @@ type SessionSummary struct {
 	Name         string          `json:"name"`
 	OldName      string          `json:"oldName,omitempty"` // the name before its last rename, which mentions still reach
 	Parent       SessionID       `json:"parent"`
-	Perspective  string          `json:"perspective,omitempty"` // where a council member looks first
+	Soul         string          `json:"soul,omitempty"` // its SOUL.md; empty is the default
 	Profile      ProfileName     `json:"profile"`
 	Repo         RepoName        `json:"repo,omitempty"`   // the session's selected repository, if any
 	Branch       string          `json:"branch,omitempty"` // its newest recorded branch on Repo, once assigned
@@ -584,23 +584,23 @@ type RoomReposResponse struct {
 	Repos []RoomRepo `json:"repos"`
 }
 type SessionStartRequest struct {
-	ClientID    string      `json:"clientId,omitempty"`
-	Room        RoomID      `json:"room"`
-	Name        string      `json:"-"` // engine-only: a room's first session is root. The engine names every other one.
-	OldCLI      string      `json:"name,omitempty" desc:"Ignored. Dyna picks the name; a box that still runs an older CLI sends one."`
-	Parent      SessionID   `json:"parent,omitempty"`
-	Repo        RepoName    `json:"repo,omitempty"`
-	Profile     ProfileName `json:"profile"`
-	Member      bool        `json:"-"` // engine-only: the session runs the room with its members, under none of them
-	Perspective string      `json:"-"` // a member's
-	Goal        string      `json:"goal,omitempty"`
-	DoneWhen    string      `json:"doneWhen,omitempty"`
-	Brief       string      `json:"brief,omitempty"`
-	Size        BoxSizeName `json:"size,omitempty" desc:"What the box reserves on its host, as CPUs and memory; memory may burst to 1.5 times that. agent (1 CPU, 2 GiB) suits writing, review and coordination; small (2 CPUs, 4 GiB) a lead that runs tests; medium (4, 8 GiB), large (8, 16 GiB) and xlarge (16, 32 GiB) large builds such as a Rust workspace. A bigger box waits longer for a host with room. Without size, a child of the room's root gets small and any other child agent, unless the room's image has a size file. session set_size can shrink a box later, never grow it."`
-	SameHost    bool        `json:"sameHost,omitempty"`
-	Host        HostName    `json:"host,omitempty"`
-	GPU         GPUGiB      `json:"gpu,omitempty" desc:"GiB of GPU memory the box needs on one card; true means 1. The session waits for a host with a card that has that much unclaimed. GPU memory is not limited per box, so a box that uses more makes other boxes on the card fail their CUDA allocations, and nothing stops it. Fails with no_gpu when no host reports a GPU and gpu_too_large when no card is big enough."`
-	Compose     string      `json:"compose,omitempty"`
+	ClientID string      `json:"clientId,omitempty"`
+	Room     RoomID      `json:"room"`
+	Name     string      `json:"-"` // engine-only: a room's first session is root. The engine names every other one.
+	OldCLI   string      `json:"name,omitempty" desc:"Ignored. Dyna picks the name; a box that still runs an older CLI sends one."`
+	Parent   SessionID   `json:"parent,omitempty"`
+	Repo     RepoName    `json:"repo,omitempty"`
+	Profile  ProfileName `json:"profile"`
+	Member   bool        `json:"-"` // engine-only: the session runs the room with its members, under none of them
+	Soul     string      `json:"soul,omitempty" desc:"The new session's SOUL.md: who it is, how it acts and what its job is, in at most 200 words. A short helper needs none, because its brief is enough."`
+	Goal     string      `json:"goal,omitempty"`
+	DoneWhen string      `json:"doneWhen,omitempty"`
+	Brief    string      `json:"brief,omitempty"`
+	Size     BoxSizeName `json:"size,omitempty" desc:"What the box reserves on its host, as CPUs and memory; memory may burst to 1.5 times that. agent (1 CPU, 2 GiB) suits writing, review and coordination; small (2 CPUs, 4 GiB) a lead that runs tests; medium (4, 8 GiB), large (8, 16 GiB) and xlarge (16, 32 GiB) large builds such as a Rust workspace. A bigger box waits longer for a host with room. Without size, a child of the room's root gets small and any other child agent, unless the room's image has a size file. session set_size can shrink a box later, never grow it."`
+	SameHost bool        `json:"sameHost,omitempty"`
+	Host     HostName    `json:"host,omitempty"`
+	GPU      GPUGiB      `json:"gpu,omitempty" desc:"GiB of GPU memory the box needs on one card; true means 1. The session waits for a host with a card that has that much unclaimed. GPU memory is not limited per box, so a box that uses more makes other boxes on the card fail their CUDA allocations, and nothing stops it. Fails with no_gpu when no host reports a GPU and gpu_too_large when no card is big enough."`
+	Compose  string      `json:"compose,omitempty"`
 }
 type SessionStartResponse struct {
 	Session SessionID `json:"session"`

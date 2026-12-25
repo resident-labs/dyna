@@ -1,37 +1,59 @@
 package prompt
 
 import (
-	_ "embed"
 	"strings"
 	"testing"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
-//go:embed testdata/core.txt
-var approvedCore string
+var roles = []Role{Root, Lead, Worker}
 
-func TestCoreMatchesApprovedText(t *testing.T) {
-	want := strings.TrimSuffix(approvedCore, "\n")
-	if Core != want {
-		t.Fatalf("Core does not match the approved text:\ngot:\n%s\nwant:\n%s", Core, want)
+func TestEveryAgentStartsWithTheSharedPart(t *testing.T) {
+	const own = "You look for what breaks."
+	for _, role := range roles {
+		for _, harness := range []contract.Harness{contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe} {
+			v := Vars{Role: role, Name: "Maeve", Host: "engine-host", RoomRules: "/private/room-rules", GlobalRules: "/private/global-rules", Harness: harness}
+			text := Session(v)
+			if !strings.HasPrefix(text, SessionPrefix+"\n\n# Who you are\n") || !strings.Contains(text, DefaultSoul+"\n\n# Your role") {
+				t.Errorf("%s on %s: SOUL.md must stand between the shared part and the role", role, harness)
+			}
+			for _, detail := range []string{v.Host, v.RoomRules, v.GlobalRules} {
+				if strings.Contains(SessionPrefix, detail) || strings.Contains(text, detail) != (role == Root) {
+					t.Errorf("wrong scope for %s in %s", detail, role)
+				}
+			}
+			if strings.Contains(text, "# Web search") != (harness == contract.HarnessAgy) {
+				t.Errorf("%s: only Antigravity has a web search of its own", harness)
+			}
+			if strings.Contains(text, "The owner") || strings.Contains(text, "the owner") {
+				t.Errorf("%s: the prompt says the user", role)
+			}
+			v.Soul = own
+			if text := Session(v); !strings.Contains(text, own) || strings.Contains(text, DefaultSoul) {
+				t.Errorf("%s: its own SOUL.md must replace the default", role)
+			}
+		}
 	}
 }
 
-func TestSessionPrefixHasOnlySharedRecoveryInstructions(t *testing.T) {
-	for _, command := range []string{"dyna context show preamble", "dyna context show skills"} {
-		if !strings.Contains(SessionPrefix, command) || strings.Contains(Core, command) {
-			t.Fatalf("%s must be available to sessions but not workflow agents", command)
+func TestAWorkflowAgentIsNotToldToWriteToAnyone(t *testing.T) {
+	for _, want := range []string{"# How you write", "# Taking care", "# Working with teammates", "/box/mcp/tools/web_search", "github_read"} {
+		if !strings.Contains(CoreAgent, want) {
+			t.Errorf("CoreAgent misses %q", want)
 		}
 	}
-	for _, role := range []Role{Root, Lead, Worker} {
-		v := Vars{Role: role, Name: "worker", Host: "engine-host", RoomRules: "/private/room-rules", GlobalRules: "/private/global-rules"}
-		head := Session(v)
-		if !strings.HasPrefix(head, SessionPrefix+"\n\n") || strings.Count(head, SessionPrefix) != 1 {
-			t.Errorf("%s must start with the shared prefix once", role)
+	for _, not := range []string{"@name", "# Git", "SOUL.md", "search_web"} {
+		if strings.Contains(CoreAgent, not) {
+			t.Errorf("CoreAgent has %q", not)
 		}
-		for _, detail := range []string{v.Host, v.RoomRules, v.GlobalRules} {
-			if strings.Contains(SessionPrefix, detail) || strings.Contains(head, detail) != (role == Root) {
-				t.Errorf("wrong scope for %s in %s", detail, role)
-			}
+	}
+}
+
+func TestOnlyAstraIsToldToKeepGoing(t *testing.T) {
+	for id, want := range map[string]bool{"gpt-6.3-astra": true, "gpt-6.1-sol": false, "gpt-6.3": false} {
+		if got := strings.Contains(ModelInstructions(contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: id}), "Keep going"); got != want {
+			t.Errorf("%s: %v", id, got)
 		}
 	}
 }

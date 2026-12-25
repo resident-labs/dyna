@@ -137,12 +137,11 @@ func (s *Store) CouncilHistory(ctx context.Context, id contract.RoomID, member c
 	return strings.Join(lines, "\n"), rows.Err()
 }
 
-// Member is one session that runs a room, and where it looks first.
+// Member is one session that runs a room.
 type Member struct {
-	ID          contract.SessionID
-	Name        string
-	Profile     contract.ProfileName
-	Perspective string
+	ID      contract.SessionID
+	Name    string
+	Profile contract.ProfileName
 }
 
 // Members lists the sessions that run a room, oldest first.
@@ -151,7 +150,7 @@ func (s *Store) Members(ctx context.Context, id contract.RoomID) ([]Member, erro
 }
 
 func listMembers(ctx context.Context, q sqlQuery, id contract.RoomID) ([]Member, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id,name,profile,perspective FROM sessions WHERE room=? AND parent IS NULL AND closed_at IS NULL ORDER BY created_at,id`, id)
+	rows, err := q.QueryContext(ctx, `SELECT id,name,profile FROM sessions WHERE room=? AND parent IS NULL AND closed_at IS NULL ORDER BY created_at,id`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +158,7 @@ func listMembers(ctx context.Context, q sqlQuery, id contract.RoomID) ([]Member,
 	var out []Member
 	for rows.Next() {
 		var m Member
-		if err := rows.Scan(&m.ID, &m.Name, &m.Profile, &m.Perspective); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.Profile); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -221,25 +220,10 @@ func (s *Store) Promote(ctx context.Context, event contract.Event) error {
 		if err := s.nameRoot(ctx, tx, event); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET parent=NULL,perspective=? WHERE id=?", body.Perspective, body.Session); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET parent=NULL WHERE id=?", body.Session); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE goals SET session=NULL,updated_at=? WHERE session=? AND state='active'", event.Time.UnixMilli(), body.Session); err != nil {
-			return err
-		}
-		return s.councilEvent(ctx, tx, event)
-	})
-}
-
-// SetPerspective changes where a member looks first.
-func (s *Store) SetPerspective(ctx context.Context, event contract.Event) error {
-	body := event.Body.(contract.CouncilChanged)
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		if err := checkCouncilCaller(ctx, tx, event); err != nil {
-			return err
-		}
-		result, err := tx.ExecContext(ctx, "UPDATE sessions SET perspective=? WHERE id=? AND room=? AND parent IS NULL AND closed_at IS NULL", body.Perspective, body.Session, event.Room)
-		if err := noRows(result, err, ErrNotMember); err != nil {
 			return err
 		}
 		return s.councilEvent(ctx, tx, event)
@@ -288,7 +272,7 @@ func (s *Store) Demote(ctx context.Context, event contract.Event) (contract.Sess
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET parent=?,perspective='' WHERE id=?", body.Parent, body.Session); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET parent=? WHERE id=?", body.Parent, body.Session); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE grants SET to_id=? WHERE to_kind='session' AND to_id=? AND kind='hostexec' AND revoked_at IS NULL AND expired_at IS NULL", body.Parent, body.Session); err != nil {
@@ -326,13 +310,14 @@ func (s *Store) AskCouncil(ctx context.Context, event contract.Event) error {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO votes(id,room,by_kind,by_id,question,closes_at) VALUES(?,?,?,?,?,?)", body.Vote, event.Room, event.From.Kind, event.From.Session, body.Question, body.Closes.UnixMilli()); err != nil {
 			return err
 		}
+		var asked []contract.SessionID
 		for _, m := range all {
 			var answer contract.VoteAnswer
 			var answered int64
 			if m.ID == event.From.Session {
 				answer, answered = contract.VoteYes, at
 			} else {
-				body.Members = append(body.Members, contract.VoteMember{Session: m.ID, Perspective: m.Perspective})
+				asked = append(asked, m.ID)
 			}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO vote_answers(vote,session,answer,at) VALUES(?,?,?,?)", body.Vote, m.ID, answer, answered); err != nil {
 				return err
@@ -343,8 +328,8 @@ func (s *Store) AskCouncil(ctx context.Context, event contract.Event) error {
 		if err != nil {
 			return err
 		}
-		for _, m := range body.Members {
-			if err := s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: m.Session}, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true}); err != nil {
+		for _, member := range asked {
+			if err := s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: member}, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true}); err != nil {
 				return err
 			}
 		}

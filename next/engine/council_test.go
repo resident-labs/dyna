@@ -9,7 +9,6 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
-	"github.com/resident-labs/dyna/room"
 )
 
 var ari = contract.Principal{Kind: contract.PrincipalOwner}
@@ -51,9 +50,9 @@ func (r councilRoom) exec(query string, args ...any) {
 	}
 }
 
-func (r councilRoom) add(perspective string) contract.SessionID {
+func (r councilRoom) add(soul string) contract.SessionID {
 	r.Helper()
-	added, e := r.s.CouncilAdd(r.ctx, as(r.a), contract.CouncilAddRequest{Room: r.room, Perspective: perspective})
+	added, e := r.s.CouncilAdd(r.ctx, as(r.a), contract.CouncilAddRequest{Room: r.room, Soul: soul})
 	if e != nil {
 		r.Fatal(e)
 	}
@@ -188,20 +187,16 @@ func TestMembersJoinAndLeave(t *testing.T) {
 	if name := r.session(r.a).Name; name == "root" {
 		t.Fatal("a member is still called root")
 	}
-	if !strings.Contains(r.session(r.b).Perspective, "break it") {
+	if !strings.Contains(r.session(r.b).Soul, "break it") {
 		t.Fatalf("%+v", r.session(r.b))
 	}
-	long := strings.TrimSpace(strings.Repeat("word ", contract.PerspectiveWords+1))
-	if _, e := r.s.CouncilSet(r.ctx, ari, contract.CouncilSetRequest{Session: r.b, Perspective: long}); e == nil || !strings.Contains(e.Message, "25 words") {
-		t.Fatalf("a long perspective: %v", e)
-	}
-	if _, e := r.s.CouncilAdd(r.ctx, as(r.worker), contract.CouncilAddRequest{Room: r.room, Perspective: "Me too."}); e == nil {
+	if _, e := r.s.CouncilAdd(r.ctx, as(r.worker), contract.CouncilAddRequest{Room: r.room, Soul: "Me too."}); e == nil {
 		t.Fatal("a worker added a member")
 	}
-	if _, e := r.s.CouncilAdd(r.ctx, ari, contract.CouncilAddRequest{Room: r.room, Perspective: "Come as a newcomer.", Session: "worker"}); e != nil {
+	if _, e := r.s.CouncilAdd(r.ctx, ari, contract.CouncilAddRequest{Room: r.room, Soul: "Come as a newcomer.", Session: "worker"}); e != nil {
 		t.Fatal(e)
 	}
-	if got := r.session(r.worker); got.Parent != "" || got.Perspective != "Come as a newcomer." {
+	if got := r.session(r.worker); got.Parent != "" || got.Soul != "Come as a newcomer." {
 		t.Fatalf("%+v", got)
 	}
 	job, e := r.s.SessionStart(r.ctx, as(r.worker), contract.SessionStartRequest{Room: r.room, Profile: "test", Goal: "Help"})
@@ -359,28 +354,6 @@ func TestAVoteOpensAfterTenMinutesAndALateAnswerStillArrives(t *testing.T) {
 	r.answer(asked.Vote, r.c, contract.VoteYes)
 	if got := r.closed(r.a); len(got) != 2 || !got[1].Late || len(got[1].Answers) != 1 {
 		t.Fatalf("late: %+v", got)
-	}
-}
-
-func TestAVoteRepeatsEachMembersOwnPerspective(t *testing.T) {
-	r := setupCouncil(t)
-	if _, e := r.s.CouncilAsk(r.ctx, as(r.a), contract.CouncilAskRequest{Room: r.room, Question: "Drop the cache?"}); e != nil {
-		t.Fatal(e)
-	}
-	var seq int64
-	if err := r.s.store.Read().QueryRowContext(r.ctx, "SELECT seq FROM events WHERE type='vote.asked'").Scan(&seq); err != nil {
-		t.Fatal(err)
-	}
-	event, err := r.s.store.Event(r.ctx, seq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	text, err := room.RenderDelivery(event.Body.(contract.VoteAsked).For(r.b))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(text, "Your perspective: Try to break it.") || strings.Contains(text, "Count the cost") {
-		t.Fatal(text)
 	}
 }
 

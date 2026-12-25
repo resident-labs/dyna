@@ -141,3 +141,16 @@ func (s *Store) RenameSession(ctx context.Context, event contract.Event) (string
 	})
 	return body.Name, err
 }
+
+// SetSoul stores the SOUL.md in event's body. The session's next turn reads it as a changed prompt, so nothing wakes it.
+func (s *Store) SetSoul(ctx context.Context, event contract.Event) error {
+	body := event.Body.(contract.SessionSoulChanged)
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, "UPDATE sessions SET soul=? WHERE id=? AND closed_at IS NULL", body.Soul, body.Session)
+		if err := noRows(result, err, ErrNotFound); err != nil {
+			return err
+		}
+		_, err = s.AppendEvent(tx, event)
+		return err
+	})
+}

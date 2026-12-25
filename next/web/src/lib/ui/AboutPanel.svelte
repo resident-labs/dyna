@@ -6,6 +6,7 @@
   import Modal from "./Modal.svelte";
   import ProfileMenu from "./ProfileMenu.svelte";
   import ServicesList from "./ServicesList.svelte";
+  import SoulEditor from "./SoulEditor.svelte";
   import StatusPill from "./StatusPill.svelte";
   import SubscriptionsList from "./SubscriptionsList.svelte";
   import WrapText from "./WrapText.svelte";
@@ -116,6 +117,9 @@
   async function askClear(event: MouseEvent & { currentTarget: HTMLButtonElement }): Promise<void> {
     await confirmClear(session, open?.name ?? "this session", event.currentTarget);
   }
+  // An agent without a SOUL.md of its own shows only the button, since a helper's brief is enough.
+  let editingSoul = $state(false);
+  $effect(() => { void session; editingSoul = false; });
   let canClear = $derived(switchable && open !== undefined && !store.running(session) && !store.starting(session));
 </script>
 
@@ -127,6 +131,12 @@
     {#if account}<dt>Account</dt><dd><AccountMenu {session} {account} {switchable} onchanged={loadAccount} /></dd>{/if}
   </dl>
   {#key session}<BoxFacts {store} {session} {shown} />{/key}
+  {#if open && (open.soul || switchable)}
+    <section>
+      <h3>SOUL.md{#if switchable}<button type="button" class="action-link edit" aria-haspopup="dialog" aria-label="Edit SOUL.md" onclick={() => { editingSoul = true; }}>Edit</button>{/if}</h3>
+      {#if open.soul}{#key session}<FoldRow>{#snippet head()}<WrapText text={open?.soul ?? ""} />{/snippet}</FoldRow>{/key}{/if}
+    </section>
+  {/if}
   {#if goal}
     <section>
       <h3>Goal</h3>
@@ -170,6 +180,7 @@
   </div>
 </div>
 
+{#if editingSoul && open}<SoulEditor {session} name={open.name} soul={open.soul ?? ""} onclose={() => { editingSoul = false; }} />{/if}
 {#if shownHold}
   <Modal title={shownHold.label} count={shownHold.count} onclose={() => { showing = undefined; }}>
     <ul class="hold-items">
@@ -231,6 +242,7 @@
   .endnote { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 12px; }
   .end-actions { display: flex; flex-wrap: wrap; gap: 4px 12px; }
   .action-link, .close-link { flex: none; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+  .edit { margin-left: auto; font-weight: 400; }
   .action-link:hover { color: var(--text); text-decoration: underline; }
   .close-link:hover { color: var(--danger); text-decoration: none; }
   a:hover, .close-link:hover { text-decoration: underline; }
