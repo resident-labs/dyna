@@ -25,8 +25,10 @@ type Result struct {
 	// Interrupt names the engine-checked sender that ended the foreground wait.
 	Interrupt      *contract.Interrupt `json:"interrupt,omitempty"`
 	MessageArrived bool                `json:"message_arrived,omitempty"`
-	ElapsedSeconds int                 `json:"elapsed_seconds,omitempty"`
-	TimeoutSeconds int                 `json:"timeout_seconds,omitempty"`
+	// WakeSkipped marks a job output answer that carries an end reported as silent: the engine wakes the session if it drops it.
+	WakeSkipped    bool `json:"wake_skipped,omitempty"`
+	ElapsedSeconds int  `json:"elapsed_seconds,omitempty"`
+	TimeoutSeconds int  `json:"timeout_seconds,omitempty"`
 }
 
 // Listed is one row of the job list.
@@ -197,6 +199,9 @@ func (s *Server) awaitOutput(ctx context.Context, j *job) Result {
 		text.WriteString(out.Output)
 		out.Output = text.String()
 		if !out.Running {
+			j.mu.Lock()
+			out.WakeSkipped = j.answered
+			j.mu.Unlock()
 			return out
 		}
 		select {
