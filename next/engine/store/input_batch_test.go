@@ -36,6 +36,8 @@ func TestInputBatchProvenance(t *testing.T) {
 				_, err = s.writer.Exec("UPDATE sessions SET parent='other' WHERE id='s'")
 			case "ancestor":
 				_, err = s.writer.Exec("INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('p','r','p','p','open','',0,'other'); UPDATE sessions SET parent='p' WHERE id='s'")
+			case "agent", "subscription-command": // two levels below
+				_, err = s.writer.Exec("INSERT INTO sessions(id,room,name,profile,state,goal,created_at,parent) VALUES('p','r','p','p','open','',0,'s'); UPDATE sessions SET parent='p' WHERE id='other'")
 			case "below":
 				_, err = s.writer.Exec("UPDATE sessions SET parent='s' WHERE id='other'")
 			case "cross-root", "cross-nonroot":
