@@ -104,4 +104,24 @@ func TestARenamedSessionStillAnswersToItsOldName(t *testing.T) {
 	if _, e := s.SessionRename(ctx, caller, contract.SessionRenameRequest{Session: started.Session, Name: "FIX-CI-2"}); e == nil || e.Code != contract.ErrConflict {
 		t.Fatalf("took an open session's name: %+v", e)
 	}
+	// An unset shell variable reaches nobody.
+	if _, e := s.SessionClose(ctx, caller, contract.SessionCloseRequest{Session: ""}); e == nil || e.Code != contract.ErrNotFound {
+		t.Fatalf("closed a session with no name: %+v", e)
+	}
+}
+
+func TestRootKeepsItsNameAndTakesAJobLine(t *testing.T) {
+	s, id, root, ctx := setupRoot(t)
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	for _, name := range []string{"Maeve", ""} {
+		if _, e := s.SessionRename(ctx, owner, contract.SessionRenameRequest{Session: root, Name: name}); e == nil || e.Code != contract.ErrInvalid {
+			t.Fatalf("renamed root to %q: %+v", name, e)
+		}
+	}
+	if _, e := s.SessionRename(ctx, owner, contract.SessionRenameRequest{Session: root, Goal: "Run the room"}); e != nil {
+		t.Fatal(e)
+	}
+	if got, err := s.store.SessionByName(ctx, id, "root"); err != nil || got.ID != root {
+		t.Fatalf("%+v %v", got, err)
+	}
 }

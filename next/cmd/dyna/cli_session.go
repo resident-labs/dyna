@@ -159,7 +159,7 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), r.Name)
 		return err
 	}}
-	rename.Flags().StringVar(&newName, "name", "", "New name; mentions of the old one still reach the session")
+	rename.Flags().StringVar(&newName, "name", "", "New name; mentions of the old one still reach the session unless another one takes it")
 	rename.Flags().StringVar(&newGoal, "goal", "", "One line that says what its job is now")
 	setBranch := &cobra.Command{Use: "set-branch SESSION BRANCH", Short: "Make BRANCH the session's branch on its repository (owner socket only; renames nothing on GitHub)", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		_, err := getClient().SessionSetBranch(cmd.Context(), contract.SessionSetBranchRequest{Session: contract.SessionID(args[0]), Branch: args[1]})

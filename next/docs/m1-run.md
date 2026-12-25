@@ -45,7 +45,7 @@ dyna host add hermeslab --ssh user@host --owner-only-admin
 dyna room create example
 ```
 
-Use the returned room ID in `dyna session start --room ID --name worker
+Use the returned room ID in `dyna session start --room ID
 --profile example --goal '...' --brief '...'`. Read its events with
 `dyna room log ID --follow`. The box can run `dyna post 'message'` without
 a room flag; its socket identifies its room. Close the session with
