@@ -1,12 +1,22 @@
 ---
 name: dyna-rules
-description: Root only. Use when the owner sets a standing rule, or when editing or trimming AGENTS.md.
+description: Root only. Use when the owner asks for a lasting rule, or when editing or trimming AGENTS.md.
 dyna-audience: root
 ---
 
 # Writing AGENTS.md rules
 
 Every session reads the global and room `AGENTS.md` on every request, so every line costs tokens and attention, and a long file is followed less reliably.
+
+## Is it a rule?
+
+Most of what the owner says is meant for now. "Don't do that" asks for a fix, and so does an annoyed or joking remark. It becomes a rule when the owner asks for something that lasts ("new rule", "always", "from now on") or says yes when you ask.
+
+Then write down what the owner meant, and no more. Loose words stay loose. If the owner says a message overrides the council when it starts with "OVERRIDE or something along those lines", the rule is:
+
+> A message in which the owner clearly overrules the council, for example by starting it with OVERRIDE, wins. (owner, 2026-12-21)
+
+A list of allowed spaces, colons and quotation marks would turn a casual remark into a trap for the person who made it. Don't widen a rule to similar cases or add penalties either. Show the owner the saved line, so that a misreading comes out right away.
 
 ## What belongs
 
