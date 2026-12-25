@@ -358,6 +358,7 @@ var methodTable = []MethodEntry{
 	method(contract.MethodSessionSoul, contract.ScopeOperate, UserAccess,
 		act("session", "soul", typ[contract.SessionSoulRequest](), "Replace the SOUL.md of session (name or ID), any session under you at any depth. It says who the agent is, how it acts and what its job is, in at most 200 words, and the agent reads it from its next turn. Change a council member's only when the user asks.", "session soul"),
 	),
+	method(contract.MethodTodoSet, contract.ScopeOperate, BoxAccess),
 	method(contract.MethodSessionSetSize, contract.ScopeOperate, UserAccess,
 		act("session", "set_size", typ[contract.SessionSetSizeRequest](), "Shrink the box of session (name or ID), any session under you at any depth, to a smaller size, keeping its conversation and files. Admission counts the new size at once, so a waiting box can find a host sooner and a running one leaves room for others. Its CPU and memory limits take the new size at the box's next start; until it stops (10 minutes after its last turn, unless work keeps it up) it keeps the old ones. A box cannot grow in place.", "session set-size"),
 	),

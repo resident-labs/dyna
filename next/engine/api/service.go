@@ -154,6 +154,7 @@ type Service interface {
 	CouncilAnswer(context.Context, contract.Principal, contract.CouncilAnswerRequest) (contract.CouncilAnswerResponse, *contract.Error)
 	SessionRename(context.Context, contract.Principal, contract.SessionRenameRequest) (contract.SessionRenameResponse, *contract.Error)
 	SessionSoul(context.Context, contract.Principal, contract.SessionSoulRequest) (contract.SessionSoulResponse, *contract.Error)
+	TodoSet(context.Context, contract.Principal, contract.TodoSetRequest) (contract.TodoSetResponse, *contract.Error)
 	SessionSetSize(context.Context, contract.Principal, contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, *contract.Error)
 	SessionAccount(context.Context, contract.Principal, contract.SessionAccountRequest) (contract.SessionAccountResponse, *contract.Error)
 	SessionResponsibilities(context.Context, contract.Principal, contract.SessionResponsibilitiesRequest) (contract.SessionResponsibilitiesResponse, *contract.Error)

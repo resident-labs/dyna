@@ -974,6 +974,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodSessionSetSize, a.service.SessionSetSize)
 	call(t, contract.MethodSessionRename, a.service.SessionRename)
 	call(t, contract.MethodSessionSoul, a.service.SessionSoul)
+	call(t, contract.MethodTodoSet, a.service.TodoSet)
 	call(t, contract.MethodSessionAccount, a.service.SessionAccount)
 	call(t, contract.MethodSessionResponsibilities, a.service.SessionResponsibilities)
 	call(t, contract.MethodSessionSetAccount, a.service.SessionSetAccount)
