@@ -55,7 +55,7 @@ func seedAbout(ctx context.Context, s *engine.Service, room contract.RoomID, hot
 			log.Fatal(problem.Message)
 		}
 	}
-	start("quiet-helper", "", "")
+	start("quiet-helper", "Answer questions about the sync", "")
 	fixtureAsleep = start("asleep-review", "Review the sync hint copy", "The owner has signed off on the wording.")
 	fixtureHot, fixtureHolding = hot, long
 }
