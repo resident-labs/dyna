@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -446,6 +447,13 @@ func (s *Store) RoomByName(ctx context.Context, name contract.RoomName) (contrac
 // had it before a rename.
 func (s *Store) SessionByName(ctx context.Context, room contract.RoomID, name string) (Session, error) {
 	var session Session
+	if strings.EqualFold(name, "root") || strings.EqualFold(name, "council") {
+		var member contract.SessionID
+		if err := s.Read().QueryRowContext(ctx, "SELECT COALESCE("+pickMember("?")+",'')", room).Scan(&member); err != nil {
+			return session, err
+		}
+		return s.Session(ctx, member)
+	}
 	err := s.Read().QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.room=?1 AND s.closed_at IS NULL AND ?2!='' AND ?2 COLLATE NOCASE IN (s.name,s.old_name) ORDER BY s.name=?2 DESC,s.name=?2 COLLATE NOCASE DESC,s.created_at DESC LIMIT 1", room, name).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box)
 	return session, err
 }

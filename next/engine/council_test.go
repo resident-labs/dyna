@@ -230,6 +230,32 @@ func TestMembersJoinAndLeave(t *testing.T) {
 	}
 }
 
+func TestRootMeansAMemberAfterTheFirstRootLeft(t *testing.T) {
+	r := setupCouncil(t)
+	asked, e := r.s.CouncilAsk(r.ctx, as(r.a), contract.CouncilAskRequest{Room: r.room, Question: "Drop the cache?"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := r.s.CouncilRemove(r.ctx, ari, contract.CouncilRemoveRequest{Session: r.a}); e != nil {
+		t.Fatal(e)
+	}
+	for _, name := range []string{"root", "council"} {
+		if got, err := r.s.store.SessionByName(r.ctx, r.room, name); err != nil || got.ID != r.b && got.ID != r.c {
+			t.Fatalf("%s is %+v: %v", name, got, err)
+		}
+	}
+	if _, e := r.s.SessionClose(r.ctx, as(r.b), contract.SessionCloseRequest{Session: "root"}); e == nil {
+		t.Fatal("close root closed a session")
+	}
+	// The vote it asked for reaches a member.
+	for _, id := range []contract.SessionID{r.b, r.c} {
+		r.answer(asked.Vote, id, contract.VoteYes)
+	}
+	if n := len(r.closed(r.b)) + len(r.closed(r.c)); n != 1 || len(r.closed(r.a)) != 0 {
+		t.Fatalf("%d members read the result", n)
+	}
+}
+
 // closed returns the closed vote each session was told about, newest last.
 func (r councilRoom) closed(to contract.SessionID) []contract.VoteClosed {
 	r.Helper()
