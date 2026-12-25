@@ -47,7 +47,10 @@ type Executor struct {
 	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so task completion and tool call
 	// attribution are bound outside the shell environment and stdout.
 	SessionShell func(turn contract.TurnID, call, root string) (*SessionCallSocket, error)
-	shell        *shell.Server
+	// Exec runs a session's exec call. Nil runs none.
+	Exec func(context.Context, contract.ToolRequest) contract.ToolResult
+
+	shell *shell.Server
 
 	mu sync.Mutex
 	// files holds PiG's file tools for each folder a scope starts relative paths from.
@@ -81,6 +84,9 @@ func (b bound) Call(ctx context.Context, req contract.ToolRequest) contract.Tool
 // NotRun is the answer to a call whose turn stopped before it began, such as a write that waited behind an earlier one.
 const NotRun = "The turn was stopped before this call began, so it did not run."
 
+// UnknownTool starts the answer to a call of a tool the box does not have.
+const UnknownTool = "Unknown tool."
+
 // Call runs one call in scope, if the scope grants its tool. It takes only the cancellation of ctx, as a call that crossed
 // a transport would: what the caller's context carries, such as its harness's working folder, does not reach the tool. A
 // call whose ctx has ended does nothing.
@@ -89,8 +95,9 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 	if granted == nil {
 		granted = contract.CoreTools
 	}
-	if !slices.Contains(granted, req.Tool) {
-		return contract.ToolResult{Error: "Unknown tool. Valid tools: " + strings.Join(granted, ", ")}
+	exec := req.Tool == contract.ExecTool && scope.Tools == nil && e.Exec != nil
+	if !exec && !slices.Contains(granted, req.Tool) {
+		return contract.ToolResult{Error: UnknownTool + " Valid tools: " + strings.Join(granted, ", ")}
 	}
 	detached, cancel := context.WithCancel(context.Background())
 	defer context.AfterFunc(ctx, cancel)()
@@ -104,6 +111,8 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		args = json.RawMessage("{}")
 	}
 	switch req.Tool {
+	case contract.ExecTool:
+		return e.Exec(ctx, req)
 	case "bash":
 		// An agent's bash is PiG's own, as an agent in the box runs it: it waits for the command, which runs no host and
 		// leaves no job, with the agent's socket and shims ahead of it.

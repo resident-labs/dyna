@@ -53,6 +53,8 @@ type Runner struct {
 	Harness harness.Harness
 	Sink    turnSink
 	Setup   func(context.Context) error
+	// Codemode says the harness has exec, so its prompt names it.
+	Codemode bool
 	// Context fetches workspace instructions from compute, never from a provider's cwd.
 	Context func(context.Context, contract.TurnID) ([]contract.ContextSection, error)
 	// Attach stores an input's files in the box before Pi reads the input. It fails only when its context ends.
@@ -440,6 +442,9 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 				sections = append(workspace, sections...)
 			}
 			if start.Instructions != "" {
+				if r.Codemode {
+					start.Instructions = contract.ExecPrompt(start.Instructions)
+				}
 				sections = append(sections, contract.ContextSection{Key: contract.ContextPreamble, Text: start.Instructions})
 			}
 			if err := r.Harness.SetPromptSections(ctx, sections); err != nil {

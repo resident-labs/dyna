@@ -57,3 +57,10 @@ func TestOnlyAstraIsToldToKeepGoing(t *testing.T) {
 		}
 	}
 }
+
+func TestCodemodeNamesExecInPlaceOfBash(t *testing.T) {
+	text := contract.ExecPrompt(Session(Vars{Role: Worker}))
+	if !strings.Contains(text, "read, write, edit, todo and exec") || strings.Contains(text, "bash and job") || !strings.Contains(text, "`/box/scratch`") || !strings.HasPrefix(text, contract.ExecPrompt(SessionPrefix)) {
+		t.Fatal(text)
+	}
+}

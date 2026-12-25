@@ -21,7 +21,7 @@ const (
 	MovedNote   = "The job is in the background; Dyna will wake you when it completes."
 	// WorkerMovedNote is MovedNote for a workflow worker, which nothing wakes.
 	WorkerMovedNote = "The job is in the background; job output waits for it to end."
-	SteppedNote     = " sent you a message, so this command moved to the background, where it keeps running. job output reads its new output, and Dyna will wake you when it completes."
+	SteppedNote     = " sent you a message, so this moved to the background, where it keeps running. job output reads its new output, and Dyna will wake you when it completes."
 	// AbortedNote is bash's answer when the turn was stopped during the call. The job server keeps a command that had
 	// started, in the background, whether it runs in the box or on a host.
 	AbortedNote = "The turn was stopped while this call ran, so its answer was dropped. A command that had started keeps running in the background; job list shows it, and Dyna will wake you when it completes."

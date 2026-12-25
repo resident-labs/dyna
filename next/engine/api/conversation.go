@@ -523,7 +523,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn and a call ID"}
 		}
 		if c.Agent == "" {
-			if !slices.Contains(contract.CoreTools, req.Tool) {
+			if req.Tool != contract.ExecTool && !slices.Contains(contract.CoreTools, req.Tool) {
 				return forbidden()
 			}
 		} else if req.Tool != "post" && !slices.Contains(contract.AgentTools, req.Tool) {

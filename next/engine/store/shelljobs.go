@@ -92,23 +92,30 @@ func (s *Store) ShellJobRunning(ctx context.Context, session contract.SessionID,
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		var ended, inTurn bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM shell_jobs WHERE session=?1 AND job=?2),EXISTS (SELECT 1 FROM turns WHERE session=?1 AND ended_at IS NULL)`, session, job).Scan(&ended, &inTurn)
-		if err != nil || ended {
+		if err != nil {
 			return err
 		}
-		if err := dropJobRunning(ctx, tx, session, job); err != nil {
-			return err
+		// What a script says stays true after it ends, and reaches a working agent too.
+		status := event.Body.(contract.ShellJobRunning).Text == ""
+		if status {
+			if ended {
+				return nil
+			}
+			if err := dropJobRunning(ctx, tx, session, job); err != nil {
+				return err
+			}
 		}
 		seq, err := s.AppendEvent(tx, event)
 		if err != nil {
 			return err
 		}
-		return s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: event.From, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: !inTurn})
+		return s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: event.From, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: !status || !inTurn})
 	})
 }
 
 // dropJobRunning takes back a status nobody has read. A newer one replaces it, and once the job ends it is no longer true.
 func dropJobRunning(ctx context.Context, tx *sql.Tx, session contract.SessionID, job contract.ShellJobID) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM deliveries AS d WHERE d.to_kind='session' AND d.to_id=? AND d.state='pending' AND EXISTS (SELECT 1 FROM events e WHERE e.seq=d.seq AND e.type='shell.job.running' AND json_extract(CAST(e.body AS TEXT),'$.job')=?)`, session, job)
+	_, err := tx.ExecContext(ctx, `DELETE FROM deliveries AS d WHERE d.to_kind='session' AND d.to_id=? AND d.state='pending' AND EXISTS (SELECT 1 FROM events e WHERE e.seq=d.seq AND e.type='shell.job.running' AND json_extract(CAST(e.body AS TEXT),'$.job')=? AND json_extract(CAST(e.body AS TEXT),'$.text') IS NULL)`, session, job)
 	return err
 }
 

@@ -74,13 +74,10 @@ func (s *Server) Run(ctx context.Context, run Run) (_ Result, err error) {
 			}
 		}()
 	}
-	if strings.TrimSpace(run.Command) == "" {
-		return Result{}, invalid("command is required (fields: command, cwd, host, description, timeout)")
+	if err := check(run); err != nil {
+		return Result{}, err
 	}
-	if run.Timeout < 0 || run.Timeout > maxTimeout {
-		return Result{}, invalid(fmt.Sprintf("timeout is in seconds, at most %d", maxTimeout))
-	}
-	if waitOnly(run.Command) {
+	if run.Script == nil && waitOnly(run.Command) {
 		return Result{}, invalid("sleep only waits. Dyna wakes you when a child reports, a job ends or CI finishes.")
 	}
 	j, err := s.run(ctx.Done(), run)
@@ -91,6 +88,16 @@ func (s *Server) Run(ctx context.Context, run Run) (_ Result, err error) {
 	answer.MessageArrived = answer.Running && j.aside != nil
 	answer.Interrupt = j.aside
 	return answer, nil
+}
+
+func check(run Run) error {
+	if strings.TrimSpace(run.Command) == "" {
+		return invalid("command is required (fields: command, cwd, host, description, timeout)")
+	}
+	if run.Timeout < 0 || run.Timeout > maxTimeout {
+		return invalid(fmt.Sprintf("timeout is in seconds, at most %d", maxTimeout))
+	}
+	return nil
 }
 
 // Handler serves the extension over plain JSON. A refused call answers with its typed error.

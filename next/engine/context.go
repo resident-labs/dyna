@@ -68,6 +68,9 @@ func (s *Service) ContextPrompt(ctx context.Context, caller contract.Principal, 
 			return result, failure(err)
 		}
 		result.Sections = []contract.ContextSection{{Key: req.Section, Text: prompt.Session(vars)}}
+		if s.codemode(session.Profile) {
+			result.Sections[0].Text = contract.ExecPrompt(result.Sections[0].Text)
+		}
 	case contract.ContextSkills:
 		answer, problem := s.compute(ctx, caller.Session, contract.ComputeCall{Workspace: req.Workspace, Turn: req.Turn, Context: true})
 		if problem != nil {
