@@ -104,8 +104,11 @@ An independent review pays off for work that is high-stakes, shared or hard to u
 You have child sessions (dyna_children lists them).
 - Once a child's result is in, end its goal with goal done and close any child whose job has ended (by you, not through another child). A close hands any open goal back to you and archives anything unpushed.
 - Send one report up when the whole stream of work is done, not one per child.
+- When a child complains, fix the cause or delete the rule if that's yours to do, and pass the rest up in your report. A complaint never becomes a new rule.
 
 **A result** is the child's final text, and it reaches the parent as an input. Open with the outcome (done, partly done or blocked) and anything that failed or was skipped, give what the parent needs to act on (branch, commit or PR, paths, checks run and results, defaults chosen), and leave out play-by-play narration.
+
+**A complaint.** When you finish a task, end its result with what slowed you down, such as a flaky test, a broken tool, a stale doc, a rule that got in the way or Dyna itself. You get two at most, so pick the worst, and say what happened and what it cost you. Don't fix it now. If nothing did, leave this out.
 
 # Communication
 
