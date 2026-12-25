@@ -79,7 +79,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			if err != nil {
 				return contract.PostResponse{}, failure(err)
 			}
-			if tree.Root() != caller.Session {
+			if !tree.IsMember(caller.Session) {
 				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "only your room's root can post to another room; report it up with dyna post --mention parent"}
 			}
 			if len(req.Attachments) != 0 || len(req.Data) != 0 {
@@ -247,10 +247,23 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			}
 		}
 	}
+	if caller.Kind == contract.PrincipalOwner && surface == contract.SurfaceFeed && len(req.Mentions) == 0 && tree.Council() {
+		to, err := s.councilReader(ctx, tree, req)
+		if err != nil {
+			return contract.PostResponse{}, failure(err)
+		}
+		recipients = append(recipients, room.Recipient{Session: to, Explicit: true})
+	}
+	council := ""
+	if caller.Kind == contract.PrincipalOwner && len(recipients) == 1 && tree.Council() && tree.IsMember(recipients[0].Session) {
+		if council, err = s.store.CouncilHistory(ctx, req.Room, recipients[0].Session); err != nil {
+			return contract.PostResponse{}, failure(err)
+		}
+	}
 	if surface == contract.SurfaceDM {
 		recipients = append(recipients, room.Recipient{Session: req.Home.Session, Explicit: true})
 	}
-	event, err := s.event(req.Room, caller, contract.PostCreated{Spoken: req.Spoken, Source: source, Text: req.Text, Data: req.Data, DataAttachment: req.DataAttachment, Mentions: mentions, Home: req.Home, ReplyTo: req.ReplyTo, Attachments: req.Attachments, ClientID: req.ClientID, ToolCallID: req.ToolCallID, Context: req.Context})
+	event, err := s.event(req.Room, caller, contract.PostCreated{Spoken: req.Spoken, Source: source, Text: req.Text, Data: req.Data, DataAttachment: req.DataAttachment, Mentions: mentions, Home: req.Home, ReplyTo: req.ReplyTo, Attachments: req.Attachments, ClientID: req.ClientID, ToolCallID: req.ToolCallID, Context: req.Context, Council: council})
 	if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}
@@ -266,6 +279,25 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 		return contract.PostResponse{}, failure(err)
 	}
 	return contract.PostResponse{Event: id, Seq: seq}, nil
+}
+
+// councilReader is who gets the owner's feed post that names nobody, in a room with several members: the author of the post
+// it replies to, else the member that got the owner's last request, else the one the picker gives.
+func (s *Service) councilReader(ctx context.Context, tree room.Tree, req contract.PostRequest) (contract.SessionID, error) {
+	if req.ReplyTo != "" {
+		author, err := s.store.EventAuthor(ctx, req.Room, req.ReplyTo)
+		if err != nil {
+			return "", err
+		}
+		if tree.Has(author) {
+			return author, nil
+		}
+	}
+	last, err := s.store.FollowUp(ctx, req.Room)
+	if last == "" {
+		last = tree.Root()
+	}
+	return last, err
 }
 
 // chainProblem answers a refusal from the store's chain of command, and is nil for any other error.

@@ -93,7 +93,7 @@ func TestContextContacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for root, sibling := range map[contract.SessionID]ContextContact{
-		"root":       {Room: "other", Name: "other-root", Profile: "grok"},
+		"root":       {Room: "other", Name: "root", Profile: "grok"},
 		"other-root": {Room: "r", Name: "root", Profile: "sol"},
 	} {
 		got, err := s.ContextContacts(ctx, root)

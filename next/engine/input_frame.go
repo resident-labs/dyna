@@ -169,9 +169,13 @@ func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID,
 			if err != nil {
 				return "", nil, err
 			}
+			tree, err := s.store.RoomTree(ctx, event.Room)
+			if err != nil {
+				return "", nil, err
+			}
 			if b.Bot {
 				frame += " This sender is a bot, not a person: answer only if a reply helps, since your reply can wake it again."
-			} else if !slices.ContainsFunc(routes, func(r store.DiscordRoute) bool { return r.Session == viewer && r.Instructions != "" }) {
+			} else if !slices.ContainsFunc(routes, func(r store.DiscordRoute) bool { return answersRoute(tree, viewer, r) && r.Instructions != "" }) {
 				frame += " A person is waiting in that channel. If you can answer right away, just answer. If it needs work first, send one short line now with discord send (the channel, no replyTo) saying what you are going to do, then do it; your final response still arrives as the reply."
 			}
 		}

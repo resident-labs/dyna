@@ -84,6 +84,9 @@ func loadTree(ctx context.Context, q sqlQuery, id contract.RoomID) (room.Tree, e
 	if err := rows.Err(); err != nil {
 		return room.Tree{}, err
 	}
+	if nodes, err = rankMembers(ctx, q, id, nodes); err != nil {
+		return room.Tree{}, err
+	}
 	return room.NewTree(nodes), nil
 }
 

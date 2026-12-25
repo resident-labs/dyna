@@ -21,7 +21,7 @@ func (s *Service) taskRoom(ctx context.Context, caller contract.Principal, room 
 		if err != nil {
 			return "", failure(err)
 		}
-		if caller.Session != tree.Root() {
+		if !tree.IsMember(caller.Session) {
 			return "", forbidden()
 		}
 	}

@@ -5,6 +5,8 @@ description: Use when briefing or reviewing child sessions, opening PRs, or trou
 
 # Brief a child
 
+Dyna names each session you start and prints the name. `dyna session rename NAME` picks a new one for a session that has an old-style name, and mentions of the old name still work.
+
 A child session suits a stream of work that needs its own context or box, asks questions, or keeps context across wakes. Children building something together share one branch. For many coordinated agents in your own box, use `dyna-workflows`.
 
 For an investigation, give the question. For a lookup, give the exact command. For a search, specify breadth and whether you need locations or a review. Finding excerpts locates code without proving it is right or that a bug is absent.

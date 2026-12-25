@@ -122,7 +122,7 @@ export type InstructionsGetRequest = { room?: RoomID; };
 export type InstructionsGetResponse = { text: string; hash: string; savedAt?: string | null; };
 export type InstructionsSetRequest = { room?: RoomID; text: string; base: string; };
 export type InstructionsSetResponse = { hash: string; };
-export type Method = "addon.list" | "addon.set_enabled" | "addon.set_root_only" | "addon.set_hosts" | "box.notice" | "mcp.add" | "mcp.authorize" | "mcp.list" | "mcp.remove" | "package.add" | "package.list" | "package.remove" | "skill.list" | "skill.remove" | "skill.save" | "agent.dispatch" | "agent.control" | "agent.started" | "agent.ended" | "agent.post" | "instructions.get" | "instructions.set" | "web.login" | "web.search" | "git.sign" | "signing.key" | "websearch.set_key" | "websearch.remove_key" | "proxy.key" | "proxy.usage" | "conversation.read" | "room.list" | "session.list" | "diff.saved" | "delivery.done" | "host.add" | "host.set_limits" | "host.agy_seed" | "agy.use" | "agy.import" | "vibe.import" | "host.set" | "host.list" | "accounts.list" | "accounts.connect" | "accounts.reconnect" | "accounts.connect_callback" | "accounts.connect_status" | "accounts.connect_cancel" | "accounts.set_key" | "accounts.import_oauth" | "accounts.remove" | "accounts.set_limits" | "accounts.activate" | "accounts.refresh" | "accounts.rename" | "accounts.resume" | "profile.set" | "profile.remove" | "profile.list" | "accounts.quota" | "room.pause" | "room.set_limits" | "owner.timezone" | "owner.account_room" | "room.set" | "room.create" | "room.delete" | "room.repo.add" | "room.repo.remove" | "room.repos" | "repo.ci.set" | "session.start" | "compose.list" | "session.close" | "session.stop" | "session.set_profile" | "session.set_size" | "session.account" | "session.set_account" | "session.set_branch" | "session.clear" | "session.replace_box" | "session.restart" | "session.refresh" | "session.move" | "post" | "post.search" | "session.search" | "events.list" | "box.compacted" | "handoff.result" | "box.hello" | "computer.changed" | "computer.start" | "browser.create" | "browser.list" | "browser.remove" | "turn.output" | "turn.activity" | "transcript.fetch" | "transcript.append" | "transcript.read" | "session.work" | "shell.job.ended" | "shell.job.running" | "shell.output" | "box.stats" | "box.stats.report" | "connect.start" | "connect.status" | "connect.cancel" | "connect.unlink" | "context.snapshot" | "context.prompt" | "device.pair" | "device.list" | "device.scopes" | "device.revoke" | "device.set_scopes" | "device.set_host" | "room.discord" | "discord.api" | "discord.send" | "discord.configure" | "discord.instructions" | "discord.read" | "discord.export" | "discord.plan" | "discord.apply" | "discord.policy" | "discord.check" | "goal.set" | "goal.list" | "goal.item" | "goal.done" | "goal.journal" | "hostexec.list" | "hostexec.run" | "hostexec.stop" | "image.list" | "image.remove" | "image.save" | "image.show" | "issue.list" | "issue.status" | "issue.track" | "issue.untrack" | "search.posts" | "search.sessions" | "search.rooms" | "history.read" | "transcript.digest" | "op.submit" | "op.decide" | "op.withdraw" | "op.list" | "pool.add" | "pool.list" | "pool.remove" | "pool.set" | "room.hosts" | "host.remove" | "pr.list" | "pr.status" | "pr.track" | "pr.untrack" | "question.ask" | "question.answer" | "question.list" | "session.responsibilities" | "room.github" | "service.set" | "service.list" | "service.show" | "service.logs" | "service.restart" | "service.stop" | "service.start" | "service.update" | "service.rollback" | "service.remove" | "service.secret_set" | "service.send" | "subscription.add" | "subscription.list" | "subscription.remove" | "subscription.set_enabled" | "task.start" | "task.list" | "task.cancel" | "task.resume" | "compute.answer" | "voice.status" | "voice.stop" | "workflow.run" | "workflow.script" | "workflow.apply" | "workflow.send" | "workflow.steer" | "workflow.stop" | "workflow.list" | "workflow.status" | "workflow.node" | "workflow.node_start" | "workflow.node_end" | "workflow.take" | "workflow.item_end" | "workflow.post" | "workflow.status_line" | "workflow.ended";
+export type Method = "addon.list" | "addon.set_enabled" | "addon.set_root_only" | "addon.set_hosts" | "box.notice" | "mcp.add" | "mcp.authorize" | "mcp.list" | "mcp.remove" | "package.add" | "package.list" | "package.remove" | "skill.list" | "skill.remove" | "skill.save" | "agent.dispatch" | "agent.control" | "agent.started" | "agent.ended" | "agent.post" | "instructions.get" | "instructions.set" | "web.login" | "web.search" | "git.sign" | "signing.key" | "websearch.set_key" | "websearch.remove_key" | "proxy.key" | "proxy.usage" | "conversation.read" | "room.list" | "session.list" | "diff.saved" | "delivery.done" | "host.add" | "host.set_limits" | "host.agy_seed" | "agy.use" | "agy.import" | "vibe.import" | "host.set" | "host.list" | "accounts.list" | "accounts.connect" | "accounts.reconnect" | "accounts.connect_callback" | "accounts.connect_status" | "accounts.connect_cancel" | "accounts.set_key" | "accounts.import_oauth" | "accounts.remove" | "accounts.set_limits" | "accounts.activate" | "accounts.refresh" | "accounts.rename" | "accounts.resume" | "profile.set" | "profile.remove" | "profile.list" | "accounts.quota" | "room.pause" | "room.set_limits" | "owner.timezone" | "owner.account_room" | "room.set" | "room.create" | "room.delete" | "room.repo.add" | "room.repo.remove" | "room.repos" | "repo.ci.set" | "session.start" | "compose.list" | "session.close" | "session.stop" | "session.set_profile" | "session.set_size" | "session.rename" | "session.account" | "session.set_account" | "session.set_branch" | "session.clear" | "session.replace_box" | "session.restart" | "session.refresh" | "session.move" | "post" | "post.search" | "session.search" | "events.list" | "box.compacted" | "handoff.result" | "box.hello" | "computer.changed" | "computer.start" | "browser.create" | "browser.list" | "browser.remove" | "turn.output" | "turn.activity" | "transcript.fetch" | "transcript.append" | "transcript.read" | "session.work" | "shell.job.ended" | "shell.job.running" | "shell.output" | "box.stats" | "box.stats.report" | "connect.start" | "connect.status" | "connect.cancel" | "connect.unlink" | "context.snapshot" | "context.prompt" | "council.add" | "council.set" | "council.remove" | "council.ask" | "council.answer" | "device.pair" | "device.list" | "device.scopes" | "device.revoke" | "device.set_scopes" | "device.set_host" | "room.discord" | "discord.api" | "discord.send" | "discord.configure" | "discord.instructions" | "discord.read" | "discord.export" | "discord.plan" | "discord.apply" | "discord.policy" | "discord.check" | "goal.set" | "goal.list" | "goal.item" | "goal.done" | "goal.journal" | "hostexec.list" | "hostexec.run" | "hostexec.stop" | "image.list" | "image.remove" | "image.save" | "image.show" | "issue.list" | "issue.status" | "issue.track" | "issue.untrack" | "search.posts" | "search.sessions" | "search.rooms" | "history.read" | "transcript.digest" | "op.submit" | "op.decide" | "op.withdraw" | "op.list" | "pool.add" | "pool.list" | "pool.remove" | "pool.set" | "room.hosts" | "host.remove" | "pr.list" | "pr.status" | "pr.track" | "pr.untrack" | "question.ask" | "question.answer" | "question.list" | "session.responsibilities" | "room.github" | "service.set" | "service.list" | "service.show" | "service.logs" | "service.restart" | "service.stop" | "service.start" | "service.update" | "service.rollback" | "service.remove" | "service.secret_set" | "service.send" | "subscription.add" | "subscription.list" | "subscription.remove" | "subscription.set_enabled" | "task.start" | "task.list" | "task.cancel" | "task.resume" | "compute.answer" | "voice.status" | "voice.stop" | "workflow.run" | "workflow.script" | "workflow.apply" | "workflow.send" | "workflow.steer" | "workflow.stop" | "workflow.list" | "workflow.status" | "workflow.node" | "workflow.node_start" | "workflow.node_end" | "workflow.take" | "workflow.item_end" | "workflow.post" | "workflow.status_line" | "workflow.ended";
 export type ErrorCode = "podman_required" | "invalid" | "unknown_action" | "not_found" | "forbidden" | "cross_room_attachment" | "conflict" | "room_limited" | "profile_exists" | "move_busy" | "has_children" | "parent_closing" | "session_closing" | "stale" | "github_quota" | "unavailable" | "reconnect_unavailable" | "models_unavailable" | "store_from_v1" | "store_too_old" | "no_gpu" | "gpu_too_large" | "no_grant" | "command_too_long" | "port_taken" | "port_privileged" | "rate_limited" | "too_large";
 export type Error = { code: ErrorCode; message: string; limited?: RoomLimited | null; githubWrites?: GitHubWritesRefused | null; };
 export type RoomLimited = { accounts?: Array<AccountID> | null; hosts?: Array<HostName> | null; };
@@ -146,7 +146,7 @@ export type RoomActivity = { session: SessionID; name: string; label: string; };
 export type RoomListResponse = { rooms: Array<RoomSummary> | null; seq: number; };
 export type SessionListRequest = { room: RoomID; parent?: SessionID; limit?: number; after?: SessionID; };
 export type BoxReason = string;
-export type SessionSummary = { start?: BoxStartStatus | null; lastRead: number; id: SessionID; name: string; parent: SessionID; profile: ProfileName; repo?: RepoName; branch?: string; box: BoxID; boxState: BoxState; boxReason?: BoxReason; host?: HostName; computer: ComputerState; goal: string; turn?: TurnID; activity?: string; activityKind?: ActivityKind; activityAt?: string; lastOutcome?: TurnOutcome; shellJobs?: number; waiting?: SessionWaiting | null; hadJobs: boolean; startedAt: string; lastTurnAt?: string; };
+export type SessionSummary = { start?: BoxStartStatus | null; lastRead: number; id: SessionID; name: string; oldName?: string; parent: SessionID; perspective?: string; profile: ProfileName; repo?: RepoName; branch?: string; box: BoxID; boxState: BoxState; boxReason?: BoxReason; host?: HostName; computer: ComputerState; goal: string; turn?: TurnID; activity?: string; activityKind?: ActivityKind; activityAt?: string; lastOutcome?: TurnOutcome; shellJobs?: number; waiting?: SessionWaiting | null; hadJobs: boolean; startedAt: string; lastTurnAt?: string; };
 export type SessionListResponse = { sessions: Array<SessionSummary> | null; next?: SessionID; seq: number; };
 export type WebLoginRequest = { };
 export type WebLoginResponse = { url: string; };
@@ -186,20 +186,22 @@ export type RoomReposRequest = { room: RoomID; };
 export type RepoCISetRequest = { hosts: Array<string> | null; repo: RepoName; on: boolean; max?: number; };
 export type RepoCISetResponse = { };
 export type RoomReposResponse = { repos: Array<RoomRepo> | null; };
-export type SessionStartRequest = { clientId?: string; room: RoomID; name: string; parent?: SessionID; repo?: RepoName; profile: ProfileName; goal?: string; doneWhen?: string; brief?: string; size?: BoxSizeName; sameHost?: boolean; host?: HostName; gpu?: GPUGiB; compose?: string; };
-export type SessionStartResponse = { session: SessionID; box: BoxID; };
+export type SessionStartRequest = { clientId?: string; room: RoomID; name?: string; parent?: SessionID; repo?: RepoName; profile: ProfileName; goal?: string; doneWhen?: string; brief?: string; size?: BoxSizeName; sameHost?: boolean; host?: HostName; gpu?: GPUGiB; compose?: string; };
+export type SessionStartResponse = { session: SessionID; name: string; box: BoxID; };
 export type ComposeLevel = "global" | "room" | "repo";
 export type ComposeListRequest = { room: RoomID; repo?: RepoName; };
 export type ComposeFile = { name: string; level: ComposeLevel; problem?: string; };
 export type ComposeListResponse = { files: Array<ComposeFile> | null; };
 export type SessionMoveRequest = { session: SessionID; newParent: SessionID; };
 export type SessionMoveResponse = { };
-export type SessionCloseRequest = { session: SessionID; };
+export type SessionCloseRequest = { session: SessionID; withHelpers?: boolean; };
 export type SessionCloseResponse = { to: SessionID; handed: Array<Responsibility> | null; unheld: Array<GoalID> | null; folded: Array<GoalID> | null; ended: Array<Responsibility> | null; };
 export type SessionSetProfileRequest = { session: SessionID; profile: ProfileName; };
 export type SessionSetProfileResponse = { notice?: string; };
 export type SessionSetSizeRequest = { session: SessionID; size: BoxSizeName; };
 export type SessionSetSizeResponse = { };
+export type SessionRenameRequest = { session: SessionID; name?: string; };
+export type SessionRenameResponse = { name: string; };
 export type SessionSetBranchRequest = { session: SessionID; branch: string; };
 export type SessionSetBranchResponse = { };
 export type SessionClearRequest = { session: SessionID; };
@@ -334,6 +336,23 @@ export type ContextSectionKey = "preamble" | "dyna_goal" | "dyna_children" | "dy
 export type ContextSnapshotRequest = { section?: ContextSectionKey; };
 export type ContextSnapshotResponse = { sections: Array<ContextSection> | null; };
 export type ContextSection = { key: ContextSectionKey; text: string; };
+export type CouncilAddRequest = { room: RoomID; perspective: string; session?: SessionID; profile?: ProfileName; };
+export type CouncilAddResponse = { session: SessionID; name: string; };
+export type CouncilSetRequest = { session: SessionID; perspective: string; };
+export type CouncilSetResponse = { };
+export type CouncilRemoveRequest = { session: SessionID; };
+export type CouncilRemoveResponse = { to: string; };
+export type VoteID = string;
+export type VoteAnswer = "yes" | "fix" | "no";
+export type CouncilAskRequest = { room: RoomID; question: string; };
+export type CouncilAskResponse = { vote: VoteID; };
+export type CouncilAnswerRequest = { vote: VoteID; answer: VoteAnswer; reason: string; };
+export type CouncilAnswerResponse = { };
+export type CouncilChanged = { session: SessionID; member: boolean; perspective?: string; parent?: SessionID; };
+export type VoteMember = { session: SessionID; perspective?: string; };
+export type VoteAsked = { vote: VoteID; question: string; closes: string; members: Array<VoteMember> | null; };
+export type VoteReply = { session: SessionID; name: string; answer?: VoteAnswer; reason?: string; };
+export type VoteClosed = { vote: VoteID; by: Principal; question: string; answers: Array<VoteReply> | null; passed: boolean; late?: boolean; };
 export type Surface = "discord" | "feed" | "dm" | "session" | "service" | "engine";
 export type ConversationKind = "discord" | "feed" | "dm";
 export type Conversation = { kind: ConversationKind; channel?: string; session?: SessionID; };
@@ -401,12 +420,13 @@ export type RoomDeleting = { };
 export type RoomDeleted = { };
 export type SessionProfileChanged = { session: SessionID; profile: ProfileName; };
 export type SessionSizeChanged = { session: SessionID; size: BoxSizeName; };
+export type SessionRenamed = { session: SessionID; name: string; previous: string; };
 export type SessionAccountChanged = { session: SessionID; account: AccountID; label: string; previous?: AccountID; previousLabel?: string; };
 export type PostSource = { room: RoomID; roomName: RoomName; sessionName: string; };
 export type PostSent = { text: string; target: PostSource; };
-export type PostCreated = { spoken?: boolean; dataAttachment?: number | null; source?: PostSource | null; text: string; data?: JSONData; turn?: TurnID; mentions?: Array<Principal> | null; workflowStep?: string; home: Conversation; replyTo?: EventID; attachments?: Array<Attachment> | null; clientId?: string; toolCallId?: string; context?: string; hook?: SubscriptionID; via?: WorkflowVia | null; };
+export type PostCreated = { spoken?: boolean; dataAttachment?: number | null; source?: PostSource | null; text: string; data?: JSONData; turn?: TurnID; mentions?: Array<Principal> | null; workflowStep?: string; home: Conversation; replyTo?: EventID; attachments?: Array<Attachment> | null; clientId?: string; toolCallId?: string; context?: string; council?: string; hook?: SubscriptionID; via?: WorkflowVia | null; };
 export type Attachment = { name: string; media: string; bytes: number; sha256: string; };
-export type SessionStarted = { session: SessionID; name: string; parent?: SessionID; profile: ProfileName; goal?: string; doneWhen?: string; brief?: string; workflow?: boolean; };
+export type SessionStarted = { session: SessionID; name: string; parent?: SessionID; profile: ProfileName; goal?: string; doneWhen?: string; brief?: string; workflow?: boolean; perspective?: string; };
 export type SessionRestarted = { session: SessionID; previousBox?: BoxID; previousHost?: HostName; imageUpdated?: boolean; stopped?: boolean; refreshed?: boolean; openGoal?: boolean; clientId?: string; };
 export type SessionMoved = { session: SessionID; newParent: SessionID; };
 export type SessionCleared = { session: SessionID; };
@@ -728,7 +748,7 @@ export type NoticePosted = { text: string; };
 export type EventFields = { };
 export type TaskState = "waiting" | "running" | "settling" | "suspended" | "done" | "dropped" | "cancelled" | "expired" | "blocked";
 export type Task = { lead: SessionID; name: string; room: RoomID; ongoing?: boolean; every?: Duration; cycle: number; next?: string | null; goal: GoalID; text: string; doneWhen: string; started: string; deadline: string; ended?: string | null; state: TaskState; summary?: string; };
-export type TaskStartRequest = { clientId: string; room?: RoomID; name: string; repo?: RepoName; profile: ProfileName; goal: string; doneWhen: string; brief?: string; size?: BoxSizeName; sameHost?: boolean; host?: HostName; gpu?: GPUGiB; compose?: string; duration?: Duration; ongoing?: boolean; every?: Duration; };
+export type TaskStartRequest = { clientId: string; room?: RoomID; name?: string; repo?: RepoName; profile: ProfileName; goal: string; doneWhen: string; brief?: string; size?: BoxSizeName; sameHost?: boolean; host?: HostName; gpu?: GPUGiB; compose?: string; duration?: Duration; ongoing?: boolean; every?: Duration; };
 export type TaskStartResponse = { task: Task; };
 export type TaskListRequest = { room?: RoomID; all?: boolean; };
 export type TaskListResponse = { tasks: Array<Task> | null; };
@@ -825,6 +845,7 @@ export type EventBody =
   | { type: "computer.changed"; body: ComputerChanged }
   | { type: "connect.connector"; body: ConnectConnector }
   | { type: "conversation.read"; body: ConversationRead }
+  | { type: "council.changed"; body: CouncilChanged }
   | { type: "discord.channel.created"; body: DiscordChannelCreated }
   | { type: "discord.channel.deleted"; body: DiscordChannelDeleted }
   | { type: "discord.channel.updated"; body: DiscordChannelUpdated }
@@ -888,6 +909,7 @@ export type EventBody =
   | { type: "session.notice"; body: SessionNotice }
   | { type: "session.profile_changed"; body: SessionProfileChanged }
   | { type: "session.prompt_updated"; body: SessionPromptUpdated }
+  | { type: "session.renamed"; body: SessionRenamed }
   | { type: "session.restarted"; body: SessionRestarted }
   | { type: "session.size_changed"; body: SessionSizeChanged }
   | { type: "session.started"; body: SessionStarted }
@@ -898,6 +920,8 @@ export type EventBody =
   | { type: "turn.activity"; body: TurnActivity }
   | { type: "turn.ended"; body: TurnEnded }
   | { type: "turn.started"; body: TurnStarted }
+  | { type: "vote.asked"; body: VoteAsked }
+  | { type: "vote.closed"; body: VoteClosed }
   | { type: "workflow.changed"; body: Workflow2Changed }
   | { type: "workflow.ended"; body: WorkflowEnded }
   | { type: "workflow.item"; body: Workflow2ItemChanged }
@@ -927,6 +951,7 @@ export type BoxMessageBody =
 export const MaxModelRetryAfterSeconds = 3600;
 export const MaxModelQuotaResetSeconds = 2678400;
 export const SessionListPage = 25;
+export const PerspectiveWords = 25;
 export const MaxPromptDiff = 8192;
 export const GoalTextLimit = 300;
 export const GoalItemTextLimit = 160;
@@ -1042,6 +1067,7 @@ export interface MethodMap {
   "session.stop": { request: SessionStopRequest; response: SessionStopResponse };
   "session.set_profile": { request: SessionSetProfileRequest; response: SessionSetProfileResponse };
   "session.set_size": { request: SessionSetSizeRequest; response: SessionSetSizeResponse };
+  "session.rename": { request: SessionRenameRequest; response: SessionRenameResponse };
   "session.account": { request: SessionAccountRequest; response: SessionAccountResponse };
   "session.set_account": { request: SessionSetAccountRequest; response: SessionSetAccountResponse };
   "session.set_branch": { request: SessionSetBranchRequest; response: SessionSetBranchResponse };
@@ -1079,6 +1105,11 @@ export interface MethodMap {
   "connect.unlink": { request: ConnectUnlinkRequest; response: ConnectUnlinkResponse };
   "context.snapshot": { request: ContextSnapshotRequest; response: ContextSnapshotResponse };
   "context.prompt": { request: ContextPromptRequest; response: ContextPromptResponse };
+  "council.add": { request: CouncilAddRequest; response: CouncilAddResponse };
+  "council.set": { request: CouncilSetRequest; response: CouncilSetResponse };
+  "council.remove": { request: CouncilRemoveRequest; response: CouncilRemoveResponse };
+  "council.ask": { request: CouncilAskRequest; response: CouncilAskResponse };
+  "council.answer": { request: CouncilAnswerRequest; response: CouncilAnswerResponse };
   "device.pair": { request: DevicePairRequest; response: DevicePairResponse };
   "device.list": { request: DeviceListRequest; response: DeviceListResponse };
   "device.scopes": { request: DeviceScopesRequest; response: DeviceScopesResponse };

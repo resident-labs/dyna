@@ -2,8 +2,11 @@ package engine
 
 import "context"
 
-// FailureNotices tells ancestors of sessions that just failed.
+// FailureNotices tells ancestors of sessions that just failed, and closes votes whose time is up.
 func (s *Service) FailureNotices(ctx context.Context) error {
+	if err := s.store.CloseVotes(ctx, s.now()); err != nil {
+		return err
+	}
 	if err := s.AdmissionNotices(ctx); err != nil {
 		return err
 	}

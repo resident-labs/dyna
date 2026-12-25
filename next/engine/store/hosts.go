@@ -275,7 +275,7 @@ func (s *Store) warnDisk(ctx context.Context, tx *sql.Tx, name contract.HostName
 func (s *Store) alertRoots(ctx context.Context, tx *sql.Tx, body contract.EventBody, at time.Time, wake bool, host contract.HostName, room contract.RoomID) error {
 	const holders = "SELECT held.room FROM boxes b JOIN sessions held ON held.id=b.session WHERE b.host=?1 AND b.state!='deleted'"
 	const chosen = "SELECT 1 FROM sessions WHERE room=?2 AND parent IS NULL AND state='open' AND closed_at IS NULL"
-	rows, err := tx.QueryContext(ctx, "SELECT id,room FROM sessions WHERE parent IS NULL AND state='open' AND closed_at IS NULL AND (?1='' OR room IN ("+holders+") OR NOT EXISTS ("+holders+")) AND (?2='' OR room=?2 OR NOT EXISTS ("+chosen+"))", host, room)
+	rows, err := tx.QueryContext(ctx, "SELECT id,room FROM sessions WHERE parent IS NULL AND state='open' AND closed_at IS NULL AND id="+pickMember("sessions.room")+" AND (?1='' OR room IN ("+holders+") OR NOT EXISTS ("+holders+")) AND (?2='' OR room=?2 OR NOT EXISTS ("+chosen+"))", host, room)
 	if err != nil {
 		return err
 	}

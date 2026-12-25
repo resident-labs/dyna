@@ -17,7 +17,7 @@ func taskCommand(get func() *socketClient) *cobra.Command {
 		return printCall[contract.TaskStartResponse](cmd, get(), contract.MethodTaskStart, contract.TaskStartRequest{
 			Room: contract.RoomID(room), ClientID: clientID, Duration: contract.Duration(duration),
 			Ongoing: ongoing, Every: contract.Duration(every),
-			Name: f.name, Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
+			Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
 			Goal: f.goal, DoneWhen: f.doneWhen, Brief: f.brief, Size: contract.BoxSizeName(f.size),
 			SameHost: f.sameHost, Host: contract.HostName(f.host), GPU: contract.GPUGiB(f.gpu), Compose: f.compose,
 		})
@@ -28,7 +28,7 @@ func taskCommand(get func() *socketClient) *cobra.Command {
 	start.Flags().BoolVar(&ongoing, "ongoing", false, "Create a standing task that waits for its first tick")
 	start.Flags().StringVar(&every, "every", "", "Interval between ticks, e.g. 15m (minimum 1m)")
 	start.MarkFlagsRequiredTogether("ongoing", "every")
-	for _, flag := range []string{"client-id", "name", "profile", "goal", "done-when"} {
+	for _, flag := range []string{"client-id", "profile", "goal", "done-when"} {
 		_ = start.MarkFlagRequired(flag)
 	}
 

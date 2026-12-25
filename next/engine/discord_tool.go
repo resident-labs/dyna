@@ -14,7 +14,7 @@ import (
 
 func (s *Service) discordOnPath(session contract.SessionID, routes []store.DiscordRoute, tree room.Tree) bool {
 	for _, r := range routes {
-		if session == r.Session || tree.Above(session, r.Session) {
+		if session == r.Session || tree.IsMember(session) || tree.Above(session, r.Session) {
 			return true
 		}
 	}

@@ -47,7 +47,10 @@ var responsibilityRules = []responsibilityRule{
 
 // Standing leads stay in the tree between cycles. Only a running cycle
 // needs its parent awake. An actual report wakes the parent independently.
-const childNeedsParent = `c.closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM standing_tasks WHERE lead=c.id AND state!='running')`
+//
+// A council keeps its crew, so a resting child holds no member's box up.
+var childNeedsParent = `c.closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM standing_tasks WHERE lead=c.id AND state!='running')
+	AND (EXISTS (SELECT 1 FROM turns WHERE session=c.id AND ended_at IS NULL) OR NOT ` + inCouncil("c.parent") + `)`
 
 // A host run holds its session independently of the last turn or the workspace that started it.
 const activeHostJob = `o.by_kind='session' AND o.kind='hostexec.run' AND o.state='running' AND h.ended_at IS NULL AND h.stopped=''`
@@ -59,7 +62,7 @@ const lastJobSnapshot = `(SELECT CAST(e.body AS TEXT) FROM events e WHERE e.room
 // The last turn.ended names local and host jobs. The shell_jobs table records jobs that ended since.
 // A fresh workspace counts restored host jobs even before a turn names them. Only a count above that
 // can stand for an unnamed local job from an older agent.
-const responsibilityQuery = `WITH wanted(id) AS (SELECT value FROM json_each(?)),
+var responsibilityQuery = `WITH wanted(id) AS (SELECT value FROM json_each(?)),
 host_jobs(session,job) AS MATERIALIZED (SELECT o.by_id,COALESCE(json_extract(CAST(o.args AS TEXT),'$.job'),o.id)
 	FROM operations o JOIN hostexec_runs h ON h.op=o.id WHERE o.by_id IN (SELECT id FROM wanted) AND ` + activeHostJob + `),
 jobs(session,total,body) AS (SELECT s.id,s.shell_jobs,` + lastJobSnapshot + ` FROM sessions s JOIN wanted w ON w.id=s.id WHERE s.shell_jobs>0)

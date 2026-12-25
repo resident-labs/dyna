@@ -412,16 +412,16 @@ func TestSessionListAndStartParity(t *testing.T) {
 	if err := os.WriteFile(briefPath, []byte("detailed brief"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Default session start preserves plain session ID output.
-	out, err = execParityCLI(p, "", "session", "start", "--name", "worker", "--profile", "astra", "--client-id", "start_1", "--brief-file", briefPath)
+	// Default session start ends with the plain session ID.
+	out, err = execParityCLI(p, "", "session", "start", "--profile", "astra", "--client-id", "start_1", "--brief-file", briefPath)
 	if err != nil {
 		t.Fatalf("session start default: %v (%s)", err, out)
 	}
-	if p.start.ClientID != "start_1" || p.start.Brief != "detailed brief" || strings.TrimSpace(out) != "ses_2" {
+	if p.start.ClientID != "start_1" || p.start.Brief != "detailed brief" || !strings.HasSuffix(out, "\nses_2\n") {
 		t.Fatalf("session start default mismatch: req=%+v out=%q", p.start, out)
 	}
 	// --json returns full {session, box}.
-	out, err = execParityCLI(p, "", "session", "start", "--name", "worker", "--profile", "astra", "--json")
+	out, err = execParityCLI(p, "", "session", "start", "--profile", "astra", "--json")
 	if err != nil {
 		t.Fatalf("session start --json: %v (%s)", err, out)
 	}

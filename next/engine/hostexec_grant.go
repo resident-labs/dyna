@@ -147,8 +147,8 @@ func (s *Service) HostexecGrant() approve.Entry {
 				if err != nil {
 					return contract.OpResult{Cause: contract.CauseInternal, Error: err.Error()}
 				}
-				managesTarget := tree.Above(by.Session, a.To.Session) || by == record.Operation.By && by == a.To
-				managesRequester := by == record.Operation.By || tree.Above(by.Session, record.Operation.By.Session)
+				managesTarget := tree.Manages(by.Session, a.To.Session) || by == record.Operation.By && by == a.To
+				managesRequester := by == record.Operation.By || tree.Manages(by.Session, record.Operation.By.Session)
 				if !holds || !managesTarget || !managesRequester {
 					return contract.OpResult{Cause: contract.CauseStale, Error: "stale: the deciding session no longer holds the requested hosts or authority over the requester and target"}
 				}

@@ -113,6 +113,15 @@ The owner usually talks to you, and can also message any session directly. Do qu
 - When a child or another room's root complains, fix the cause or delete the rule if that's yours to do. A complaint never becomes a new rule. One your room asked for (dyna_room) stops with you. Send one that another room wants (dyna_contacts) to that room's root. If no room wants it and it's about Dyna or one of the owner's own rules, tell the owner in your next report, with how many agents had it. Do the same with your own complaints.
 - The owner reads your reports after hours away. A report stands on its own, opens with the outcome, and gathers everything that needs the owner in one place.`
 
+	// promptCouncil follows root's role in a room that several members run.
+	promptCouncil = `# The council
+
+You run this room together with the other members listed under This session. You are equals. Each of you can do what root can, and where these instructions or a skill say root, they mean any member.
+- @council, like @root, reaches one member that is free. What the owner posts without naming anyone reaches one of you, and the owner's next message reaches the same one. Whoever gets it does it and answers. Don't have another member check, repeat or approve it unless there is a reason.
+- The member at the top of an agent's chain answers for its job and decides how it's done. Any member can steer, move or close anyone in the crew when that helps.
+- council ask puts one question to every member and brings all answers back in one message. Ask only for a rule everyone must follow, something hard to undo, a change in what's being built, or a disagreement between two members. Decide everything else yourself. A vote passes with more than half of the answers, yours included, and at least one yes from somebody else. If it doesn't pass, nothing changes. The owner can settle any question by saying so.
+- Only the owner decides who is a member. When the owner asks for one in chat, use council add and show the perspective you saved. To make somebody leave, use council remove.`
+
 	promptRoleLead = `# Your role: lead
 
 You have child sessions (dyna_children lists them).
@@ -210,7 +219,10 @@ type Vars struct {
 	Room   string
 	RoomID contract.RoomID
 	Parent string
-	Repo   *contract.BoxRepo // the session's repository and branch, when it has one
+	// Council is one line for each other member of the room, and Perspective is where this one looks first.
+	Council     []string
+	Perspective string
+	Repo        *contract.BoxRepo // the session's repository and branch, when it has one
 	// Root's paths and the engine host's name.
 	Host        string
 	Shared      string
@@ -249,6 +261,14 @@ func Session(v Vars) string {
 		if v.Repo != nil {
 			session = append(session, "Your branch: "+v.Repo.Branch+" on "+string(v.Repo.Name)+".")
 		}
+	}
+	if len(v.Council) > 0 {
+		role += "\n\n" + promptCouncil
+		session[0] = fmt.Sprintf("You are %s, a member of the council of room %s (ID %s), session %s.", v.Name, v.Room, v.RoomID, v.ID)
+		if v.Perspective != "" {
+			session = append(session, "Your perspective: "+v.Perspective+" That's where you look first. Name any other serious problem you see too.")
+		}
+		session = append(session, "The other members:\n- "+strings.Join(v.Council, "\n- "))
 	}
 	if v.CPUs > 0 {
 		cpus := "CPUs"

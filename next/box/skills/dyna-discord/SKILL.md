@@ -29,7 +29,7 @@ One bot serves the machine. `dyna_discord` lists your room's server and channel 
 
 Public server traffic is outside text, so isolate the answering session in a cheap child of root on a PiG profile (`dyna room discord` refuses `agy` and `vibe` sessions) with no host grant and no goal (an idle session with an open goal triggers stall alerts). In a repo-backed room, children inherit the parent or default repo, so use a repo-free room when you need a repo-free front:
 
-1. Start the child with `dyna session start --name NAME --profile PROFILE`.
+1. Start the child with `dyna session start --profile PROFILE`. It prints the name Dyna gave it.
 2. Point the mapping at it via `dyna room discord ROOM --server ID --session NAME` (`dyna-admin`), saving the previous session for undo. Closing the answering session falls back to root.
 3. Shape behavior with `dyna discord instructions SESSION [TEXT]`. Read first with no text argument because writing replaces the owner's text too. Tool permissions update live.
 

@@ -29,8 +29,14 @@ func (s *Store) InsertGrant(tx *sql.Tx, g contract.Grant) error {
 	return err
 }
 
+// sharedGrant says that a grant is a session's own or, for a member, any member's of the grant's room: members have the same
+// hosts.
+func sharedGrant(session string) string {
+	return `(to_id=` + session + ` OR EXISTS (SELECT 1 FROM sessions a JOIN sessions b ON b.room=a.room WHERE a.id=grants.to_id AND b.id=` + session + ` AND a.parent IS NULL AND b.parent IS NULL AND a.closed_at IS NULL AND b.closed_at IS NULL))`
+}
+
 func (s *Store) ListActiveGrants(ctx context.Context, room contract.RoomID, who contract.Principal, now time.Time) ([]contract.Grant, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT id,room,to_kind,to_id,hosts,expires_at,by_kind,by_id,created_at,reason FROM grants WHERE room=? AND to_kind=? AND to_id=? AND kind='hostexec' AND revoked_at IS NULL AND expired_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND EXISTS (SELECT 1 FROM sessions WHERE id=grants.to_id AND state!='closing' AND closed_at IS NULL) ORDER BY id`, room, who.Kind, who.Session, now.UnixMilli())
+	rows, err := s.read.QueryContext(ctx, `SELECT id,room,to_kind,to_id,hosts,expires_at,by_kind,by_id,created_at,reason FROM grants WHERE room=?1 AND to_kind=?2 AND `+sharedGrant("?3")+` AND kind='hostexec' AND revoked_at IS NULL AND expired_at IS NULL AND (expires_at IS NULL OR expires_at>?4) AND EXISTS (SELECT 1 FROM sessions WHERE id=grants.to_id AND state!='closing' AND closed_at IS NULL) ORDER BY id`, room, who.Kind, who.Session, now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}

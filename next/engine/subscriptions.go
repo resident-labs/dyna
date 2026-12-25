@@ -198,7 +198,7 @@ func (s *Service) subscriptionAccess(ctx context.Context, caller contract.Princi
 	if self.Room != sub.Room {
 		return forbidden()
 	}
-	root := tree.Root() == caller.Session
+	root := tree.IsMember(caller.Session)
 	if !root && (sub.Workflow != nil || sub.Inbox != "" || sub.Run != nil || sub.Scope == contract.ScopeRoom) {
 		return &contract.Error{Code: contract.ErrForbidden, Message: "only root or the owner adds a room, run, workflow or inbox subscription; ask root"}
 	}

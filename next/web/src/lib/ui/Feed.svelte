@@ -17,7 +17,7 @@
   import RequestCard from "./RequestCard.svelte";
   import StatusPill from "./StatusPill.svelte";
   import { boxRow, closedSession, formatTime, shortPaths, dayLabel, feedRows, visibleAttachments, timeSpan, type Quote, type Row } from "../feed.ts";
-  import { notice } from "../notices.ts";
+  import { voteAnswer, notice } from "../notices.ts";
   import { activityLabel } from "../steps.ts";
   import type { RoomStore } from "../room.svelte.ts";
   import { sourceLabel } from "../source.ts";
@@ -267,6 +267,7 @@
       {#if item.kind === "post"}<div class:ring={item.key === `p${ring}`}><PostRow receipts={receipts.get(Number(item.key.slice(1))) ?? []} linked={!item.source || hasRoom(item.source.room)} last={lastPosts.has(item.key)} room={store.room} {navigate} onmedia={position => openMedia(item.key, position)} row={item} belowNew={item.key === belowNew} author={item.discordAuthor ?? (item.source ? sourceLabel(item.source) : author(item.from))} to={home.kind === "dm" ? undefined : item.target ?? item.to.map(author).join(", ")} root={root(item.from.session)}
         onretry={id => void view.retry(id)} ondiscard={id => view.discard(id)} swipeDisabled={waiting?.at === item.at && waiting.author === author(item.from)} onforward={operate ? () => onforward({ author: item.source ? sourceLabel(item.source) : author(item.from), at: item.at, text: item.text, data: item.data, attachments: visibleAttachments(item.attachments, item.dataAttachment).map(({ file }) => file) }) : undefined} /></div>
       {:else if item.kind === "notice" && item.event.type === "hook.digest"}<details class="digest"><summary class="divider"><span>{notice(item.event, { name })?.line} · <time datetime={item.event.at}>{formatTime(item.event.at)}</time></span></summary>{#each item.event.body.events ?? [] as text}<pre>{text}</pre>{/each}{#if item.event.body.more}<pre>and {item.event.body.more} more</pre>{/if}</details>
+      {:else if item.kind === "notice" && item.event.type === "vote.closed"}<details class="digest"><summary class="divider"><span>{notice(item.event, { name })?.line} · <time datetime={item.event.at}>{formatTime(item.event.at)}</time></span></summary>{#each item.event.body.answers ?? [] as answer (answer.session)}<p>{voteAnswer(answer)}</p>{/each}</details>
       {:else if item.kind === "notice" && item.event.type === "session.restarted"}<div class="restart-warning"><span class="restart-mark"><StatusPill tone="warning" label="Box replaced" dot triangle /></span><p>{notice(item.event, { name })?.line} <time datetime={item.event.at}>{formatTime(item.event.at)}</time></p></div>
       {:else if item.kind === "notice"}<p class="divider"><span>{#if item.event.type === "engine.restarted"}<EngineRestartNotice event={item.event.body} />{:else}{notice(item.event, { name })?.line}{/if}{#if item.resumedAt}{" "}for {Math.round((Date.parse(item.resumedAt) - Date.parse(item.event.at)) / 60_000) < 1 ? "under a minute" : `${Math.round((Date.parse(item.resumedAt) - Date.parse(item.event.at)) / 60_000)} min`}{/if} · <time datetime={item.event.at}>{formatTime(item.event.at)}</time></span></p>
       {:else if item.kind === "failed"}<FailedTurnRow row={item} author={name(item.session)} root={root(item.session)}
@@ -328,6 +329,7 @@
   .digest summary::-webkit-details-marker { display: none; }
   .digest summary span::after { content: " ▸"; }
   .digest[open] summary span::after { content: " ▾"; }
+  .digest p { margin: 8px 16px; overflow-wrap: anywhere; font-size: 13px; }
   .digest pre { margin: 8px 16px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
   .divider::before, .divider::after { content: ""; flex: 1; min-width: 12px; border-top: 1px solid var(--line); }
   /* The first unread row, as in Discord and v1: a danger hairline with a small label at its right end. */

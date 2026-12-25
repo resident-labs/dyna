@@ -97,6 +97,16 @@ type SessionSizeChanged struct {
 func (SessionSizeChanged) EventType() EventType { return "session.size_changed" }
 func (SessionSizeChanged) isEventBody()         {}
 
+// SessionRenamed records a session's new name.
+type SessionRenamed struct {
+	Session  SessionID `json:"session"`
+	Name     string    `json:"name"`
+	Previous string    `json:"previous"`
+}
+
+func (SessionRenamed) EventType() EventType { return "session.renamed" }
+func (SessionRenamed) isEventBody()         {}
+
 // SessionAccountChanged records a session moving to another account of its provider: the model proxy served its request from
 // another account than its last one, or an Antigravity switch moved every agy session. The labels are the accounts' when it moved;
 // Previous is empty when that account was removed meanwhile.
@@ -141,6 +151,8 @@ type PostCreated struct {
 	ToolCallID     string       `json:"toolCallId,omitempty"`
 	// Context is read before Text by the recipient and not shown in the feed.
 	Context string `json:"context,omitempty"`
+	// Council is what the council and the owner said in the feed before this post, for a member that wasn't part of it.
+	Council string `json:"council,omitempty"`
 	// Hook names the subscription whose Run wrote this post. The engine sends it, but the text is the script's.
 	Hook SubscriptionID `json:"hook,omitempty"`
 	// Via names the workflow run, and its node, that an owner's post to itself carries: a run's result, a script's post(), an
@@ -165,6 +177,8 @@ type SessionStarted struct {
 	DoneWhen string      `json:"doneWhen,omitempty"`
 	Brief    string      `json:"brief,omitempty"`
 	Workflow bool        `json:"workflow,omitempty"`
+	// Perspective is a council member's.
+	Perspective string `json:"perspective,omitempty"`
 }
 
 // SessionRestarted is a session's box being replaced, updated or started again.

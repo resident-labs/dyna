@@ -88,6 +88,7 @@ type fakeClient struct {
 	close          contract.SessionCloseRequest
 	closed         contract.SessionCloseResponse
 	setProfile     contract.SessionSetProfileRequest
+	rename         contract.SessionRenameRequest
 	setSize        contract.SessionSetSizeRequest
 	setBranch      contract.SessionSetBranchRequest
 	clear          contract.SessionClearRequest
@@ -291,6 +292,10 @@ func (f *fakeClient) SessionClear(_ context.Context, q contract.SessionClearRequ
 func (f *fakeClient) SessionSetProfile(_ context.Context, q contract.SessionSetProfileRequest) (contract.SessionSetProfileResponse, error) {
 	f.setProfile = q
 	return contract.SessionSetProfileResponse{}, nil
+}
+func (f *fakeClient) SessionRename(_ context.Context, q contract.SessionRenameRequest) (contract.SessionRenameResponse, error) {
+	f.rename = q
+	return contract.SessionRenameResponse{Name: "Maeve"}, nil
 }
 func (f *fakeClient) SessionSetSize(_ context.Context, q contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, error) {
 	f.setSize = q
@@ -517,14 +522,14 @@ func TestGoalCommandsMapFlags(t *testing.T) {
 
 func TestSessionStartMapsFlags(t *testing.T) {
 	f := &fakeClient{}
-	runCLI(t, f, "session", "start", "--room", "r", "--name", "n", "--profile", "p", "--goal", "g", "--brief", "b", "--repo", "owner/name", "--parent", "s", "--size", "large")
-	if f.start.Size != "large" || f.start.Room != "r" || f.start.Name != "n" || f.start.Profile != "p" || f.start.Goal != "g" || f.start.Brief != "b" || f.start.Repo != "owner/name" || f.start.Parent != "s" {
+	runCLI(t, f, "session", "start", "--room", "r", "--profile", "p", "--goal", "g", "--brief", "b", "--repo", "owner/name", "--parent", "s", "--size", "large")
+	if f.start.Size != "large" || f.start.Room != "r" || f.start.Profile != "p" || f.start.Goal != "g" || f.start.Brief != "b" || f.start.Repo != "owner/name" || f.start.Parent != "s" {
 		t.Fatalf("%+v", f.start)
 	}
 }
 func TestSessionStartPassesAComposeName(t *testing.T) {
 	f := &fakeClient{}
-	runCLI(t, f, "session", "start", "--room", "r", "--name", "n", "--profile", "p", "--compose", "ci")
+	runCLI(t, f, "session", "start", "--room", "r", "--profile", "p", "--compose", "ci")
 	if f.start.Compose != "ci" {
 		t.Fatalf("%+v", f.start)
 	}
@@ -541,6 +546,13 @@ func TestSessionSetProfileMapsArgs(t *testing.T) {
 	runCLI(t, f, "session", "set-profile", "ses_1", "gpt")
 	if f.setProfile.Session != "ses_1" || f.setProfile.Profile != "gpt" {
 		t.Fatalf("%+v", f.setProfile)
+	}
+}
+func TestSessionRenameMapsArgsAndPrintsTheName(t *testing.T) {
+	f := &fakeClient{}
+	out := runCLI(t, f, "session", "rename", "fix-ci-2", "--name", "Maeve")
+	if f.rename != (contract.SessionRenameRequest{Session: "fix-ci-2", Name: "Maeve"}) || out != "Maeve\n" {
+		t.Fatalf("%+v %q", f.rename, out)
 	}
 }
 func TestSessionSetSizeMapsArgs(t *testing.T) {
@@ -962,7 +974,7 @@ func TestDeviceSetHostMapsFlag(t *testing.T) {
 
 func TestSessionStartPassesGPUGiB(t *testing.T) {
 	f := &fakeClient{}
-	runCLI(t, f, "session", "start", "--room", "r", "--name", "n", "--profile", "p", "--gpu", "8")
+	runCLI(t, f, "session", "start", "--room", "r", "--profile", "p", "--gpu", "8")
 	if f.start.GPU != 8 {
 		t.Fatalf("%+v", f.start)
 	}

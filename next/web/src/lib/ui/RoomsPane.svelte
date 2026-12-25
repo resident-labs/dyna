@@ -4,6 +4,7 @@
   import type { RoomSummary } from "../contract.gen.ts";
   import { pauseProblem, roomChips, roomLine, roomPill, roomSummary, settingsRooms } from "../rooms.ts";
   import Avatar from "./Avatar.svelte";
+  import RoomCouncil from "./RoomCouncil.svelte";
   import StatusPill from "./StatusPill.svelte";
   import ItemList from "./settings/ItemList.svelte";
   import ListDetail from "./settings/ListDetail.svelte";
@@ -59,6 +60,7 @@
         <a class="btn link" href={`/r/${encodeURIComponent(item.id)}`} onclick={navigate}>Open room</a>
       </div></div>
     {#if problem?.id === item.id}<p class="problem" role="alert">{problem.text}</p>{/if}
+    {#key item.id}<RoomCouncil room={item.id} {operate} />{/key}
   {:else}<p class="muted">That room is gone, or the link is wrong.</p>
   {/if}
 {/snippet}
