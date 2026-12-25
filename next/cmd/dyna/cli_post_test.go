@@ -2,39 +2,9 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"strings"
 	"testing"
-
-	"github.com/resident-labs/dyna/contract"
-	"github.com/spf13/cobra"
 )
-
-type postStubClient struct {
-	parityClient
-	err error
-}
-
-func (c *postStubClient) Post(_ context.Context, req contract.PostRequest) (contract.PostResponse, error) {
-	c.post = req
-	if c.err != nil {
-		return contract.PostResponse{}, c.err
-	}
-	return c.postResp, nil
-}
-
-func runPostCLI(c client, args ...string) (stdout, stderr string, err error) {
-	root := &cobra.Command{Use: "dyna", SilenceUsage: true, SilenceErrors: true}
-	var socket string
-	root.PersistentFlags().StringVar(&socket, "socket", defaultSocket(), "Engine socket")
-	var out, errBuf bytes.Buffer
-	root.SetOut(&out)
-	root.SetErr(&errBuf)
-	addCLI(root, func() client { return c })
-	root.SetArgs(args)
-	err = root.Execute()
-	return out.String(), errBuf.String(), err
-}
 
 func TestPostHelpByScope(t *testing.T) {
 	helpOf := func(scope cliScope) string {
