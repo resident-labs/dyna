@@ -289,7 +289,8 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			return err
 		}
 
-		toolServer, err := servePigTools(ctx, sessionTools(tools.Bind(contract.ToolScope{Dir: workdir})), turn)
+		agentTools := sessionTools(tools.Bind(contract.ToolScope{Dir: workdir}), client)
+		toolServer, err := servePigTools(ctx, agentTools, turn)
 		if err != nil {
 			return err
 		}
@@ -304,7 +305,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			ModelInstructions: hello.ModelInstructions,
 			New:               open.New,
 			Resume:            open.Resume,
-			Tools:             contract.CoreTools,
+			Tools:             compute.Names(agentTools),
 			SkipBuiltinTools:  true,
 			TaskCompleted:     completed.Completed,
 			Extensions:        []extension.InlineExtension{dynaext.Images(nil)},

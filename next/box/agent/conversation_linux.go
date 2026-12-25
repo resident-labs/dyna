@@ -124,7 +124,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			log.Printf("step aside: %v", err)
 		}
 	}
-	tools := sessionTools(remote)
+	tools := sessionTools(remote, client)
 	mux := http.NewServeMux()
 	sandbox := sandboxmcp.New(tools, runner.Turn)
 	if hello.Harness == contract.HarnessAgy {
@@ -201,7 +201,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		session, err := pig.Open(ctx, pig.Config{
 			Dir: cwd, AgentDir: agentDir, SessionDir: sessions, Model: hello.Model, CompactTokens: hello.CompactTokens,
 			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice, RestoreSkills: client.restoreSkills,
-			New: resume == "", Resume: resume, Bare: true, Tools: contract.CoreTools, SkipBuiltinTools: true,
+			New: resume == "", Resume: resume, Bare: true, Tools: compute.Names(tools), SkipBuiltinTools: true,
 			TaskCompleted: completed.Completed,
 			Extensions:    []extension.InlineExtension{dynaext.Images(readImage)}, Servers: []acp.MCPServer{sandboxServer(server)},
 		})

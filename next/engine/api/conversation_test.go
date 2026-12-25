@@ -36,6 +36,11 @@ func (s *conversationService) record(c contract.Principal) {
 	s.callers = append(s.callers, c)
 }
 
+func (s *conversationService) TodoSet(_ context.Context, c contract.Principal, _ contract.TodoSetRequest) (contract.TodoSetResponse, *contract.Error) {
+	s.record(c)
+	return contract.TodoSetResponse{}, nil
+}
+
 func (s *conversationService) TurnActivity(_ context.Context, c contract.Principal, _ contract.TurnActivityRequest) (contract.TurnActivityResponse, *contract.Error) {
 	s.record(c)
 	return contract.TurnActivityResponse{}, nil
@@ -298,6 +303,7 @@ func TestConversationCallsArePinnedToTheBinding(t *testing.T) {
 		{"/v1/turn.activity", `{"turn":"turn-1","label":"read"}`, nil, Pin{Turn: "turn-1"}},
 		{"/v1/delivery.done", `{"delivery":7}`, map[string]string{contract.TurnHeader: "turn-1"}, Pin{Turn: "turn-1", Delivery: 7}},
 		{"/v1/box.notice", `{"text":"no add-on"}`, nil, Pin{}},
+		{"/v1/todo.set", `{"steps":[]}`, nil, Pin{}},
 		{"/v1/transcript.append", `{"path":"a.jsonl","offset":0,"bytes":"eA=="}`, nil, Pin{}},
 		{"/v1/turn.output", `{"turn":"turn-1","outcome":"completed","model":"m","usage":{}}`, nil, Pin{Output: "turn-1"}},
 		// The runtime lost the answer to a turn's output and sends it again after the turn ended.
@@ -649,7 +655,7 @@ func TestAgentConversationNeverInheritsSessionRights(t *testing.T) {
 			agent.Agent = key
 			h := a.Conversation(agent, nil, keep(t))
 			pin := map[string]string{contract.TurnHeader: "turn-1"}
-			for _, path := range []string{"/v1/turn.output", "/v1/delivery.done", "/v1/turn.activity", "/v1/box.notice", "/v1/agent.post", "/v1/agent.dispatch", "/v1/compute.files", "/v1/compute.attach", "/v1/tool.step_aside", "/github/", contract.GitHubAgyPath} {
+			for _, path := range []string{"/v1/turn.output", "/v1/delivery.done", "/v1/turn.activity", "/v1/box.notice", "/v1/todo.set", "/v1/agent.post", "/v1/agent.dispatch", "/v1/compute.files", "/v1/compute.attach", "/v1/tool.step_aside", "/github/", contract.GitHubAgyPath} {
 				if w := send(h, "POST", path, pin, `{}`); w.Code != http.StatusNotFound {
 					t.Fatalf("served %s: %d", path, w.Code)
 				}
