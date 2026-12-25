@@ -14,7 +14,7 @@ func TestGroupPostSkipsEndedTasksButExplicitMentionsStillFail(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := contract.Principal{Kind: contract.PrincipalSession, Session: tree.Root()}
-	peer, e := s.SessionStart(ctx, root, contract.SessionStartRequest{Room: room, Name: "peer", Profile: "test", Goal: "Do the work"})
+	peer, e := s.SessionStart(ctx, root, contract.SessionStartRequest{Room: room, Name: "peer", Profile: "test"})
 	if e != nil {
 		t.Fatal(e)
 	}

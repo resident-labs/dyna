@@ -39,7 +39,7 @@ func TestProfileVibeIsNotAProxyRoute(t *testing.T) {
 		t.Fatalf("moved to inactive Vibe profile: %v", p)
 	}
 	// Even an explicitly named legacy ACP host cannot admit a Vibe session.
-	if _, p := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Parent: worker, Name: "held", Profile: vibe.Name, Host: "hermeslab", Goal: "Do the work"}); p == nil || p.Message != vibeUnavailable {
+	if _, p := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Parent: worker, Name: "held", Profile: vibe.Name, Host: "hermeslab"}); p == nil || p.Message != vibeUnavailable {
 		t.Fatalf("unavailable Vibe placement: %v", p)
 	}
 	res, p := s.ContextSnapshot(ctx, boxCaller(worker), contract.ContextSnapshotRequest{Section: contract.ContextProfiles})

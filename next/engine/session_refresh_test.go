@@ -12,7 +12,7 @@ var refreshOwner = contract.Principal{Kind: contract.PrincipalOwner}
 
 func startChild(t *testing.T, s *Service, ctx context.Context, room contract.RoomID, name string, parent contract.SessionID) contract.SessionID {
 	t.Helper()
-	child, problem := s.SessionStart(ctx, refreshOwner, contract.SessionStartRequest{Room: room, Name: name, Profile: "test", Parent: parent, Goal: "Do the work"})
+	child, problem := s.SessionStart(ctx, refreshOwner, contract.SessionStartRequest{Room: room, Name: name, Profile: "test", Parent: parent})
 	if problem != nil {
 		t.Fatal(problem)
 	}

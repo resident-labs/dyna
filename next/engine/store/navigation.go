@@ -113,7 +113,7 @@ CASE WHEN s.closed_at IS NOT NULL THEN 'closed'
  WHEN EXISTS (SELECT 1 FROM turns t WHERE t.session=s.id AND t.ended_at IS NULL) THEN 'working'
  WHEN (SELECT outcome FROM turns WHERE session=s.id AND ended_at IS NOT NULL AND outcome!='stopped' ORDER BY ended_at DESC LIMIT 1)='failed' OR EXISTS (SELECT 1 FROM boxes b WHERE b.session=s.id AND b.state IN ('failed','lost')) THEN 'failed'
  ELSE 'open' END AS state,
-COALESCE((SELECT g.text FROM goals g WHERE g.session=s.id ORDER BY g.updated_at DESC,g.number DESC LIMIT 1),s.goal) AS goal,
+COALESCE((SELECT g.text FROM goals g WHERE g.session=s.id ORDER BY g.updated_at DESC,g.number DESC LIMIT 1),'') AS goal,
 s.closed_at IS NOT NULL AS closed,s.created_at AS created,s.rowid AS row
 FROM sessions s JOIN rooms r ON r.id=s.room LEFT JOIN sessions p ON p.id=s.parent WHERE (?='' OR s.room=?)) s WHERE `+clause+` ORDER BY closed,created DESC,row DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {

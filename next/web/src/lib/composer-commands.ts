@@ -43,8 +43,3 @@ export function commandProblem(value: string, commands: readonly Command[], dm: 
   if (!prefix.command) return prefix.name ? `No profile named ${prefix.name}` : "";
   return !dm && !prefix.text ? "Add what the new session should do" : "";
 }
-// The job line of a session started from the composer: the brief's first line, cut at a word.
-export function jobLine(brief: string) {
-  const line = brief.trim().split("\n")[0];
-  return line.length <= 100 ? line : line.slice(0, 100).replace(/\s+\S*$/, "") + "…";
-}

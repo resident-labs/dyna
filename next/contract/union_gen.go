@@ -888,7 +888,7 @@ var eventDocs = map[EventType]string{"account.failed": "tells room roots that an
 	"session.notice":          "tells a session and the owner what its box could not set up, or what holds up its update",
 	"session.profile_changed": "tells a session that its profile, and so its model, changed",
 	"session.prompt_updated":  "records a prompt update a session's transcript shows: the sections of its prompt that changed, as the model was told them",
-	"session.renamed":         "records a session's new name, its new job line or both",
+	"session.renamed":         "records a session's new name",
 	"session.restarted":       "a session's box being replaced, updated or started again",
 	"session.size_changed":    "records a session's box shrinking to Size: admission counts the new size at once, and the box's limits take it at its next start",
 	"session.started":         "a session starting, with its goal and brief",

@@ -12,7 +12,7 @@ import (
 func TestSessionSetSizeShrinksOnly(t *testing.T) {
 	s, room, root, ctx := setupRoot(t)
 	owner := contract.Principal{Kind: contract.PrincipalOwner}
-	lead, problem := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "lead", Profile: "test", Goal: "Do the work"})
+	lead, problem := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "lead", Profile: "test"})
 	if problem != nil {
 		t.Fatal(problem)
 	}
@@ -29,7 +29,7 @@ func TestSessionSetSizeShrinksOnly(t *testing.T) {
 	if _, p := s.SessionSetSize(ctx, owner, contract.SessionSetSizeRequest{Session: lead.Session, Size: contract.BoxSizeSmall}); p == nil || p.Code != contract.ErrInvalid {
 		t.Fatalf("same size: %v", p)
 	}
-	helper, problem := s.SessionStart(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: lead.Session}, contract.SessionStartRequest{Room: room, Name: "helper", Profile: "test", Size: contract.BoxSizeSmall, Goal: "Do the work"})
+	helper, problem := s.SessionStart(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: lead.Session}, contract.SessionStartRequest{Room: room, Name: "helper", Profile: "test", Size: contract.BoxSizeSmall})
 	if problem != nil {
 		t.Fatal(problem)
 	}

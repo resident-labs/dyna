@@ -134,7 +134,7 @@ func setupStore(t *testing.T, st *store.Store) (*Service, contract.RoomID, contr
 		t.Fatal(e)
 	}
 	passLifecycle(t, s, ctx)
-	session, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room.Room, Name: "worker", Profile: "test", Goal: "goal", DoneWhen: "done", Brief: "brief"})
+	session, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room.Room, Name: "worker", Profile: "test", Goal: "goal", Brief: "brief"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -571,7 +571,7 @@ func connectAgent(ctx context.Context, t *testing.T, s *Service, session contrac
 func TestSessionSetProfileAuthority(t *testing.T) {
 	s, room, worker, ctx := setup(t)
 	owner := contract.Principal{Kind: contract.PrincipalOwner}
-	sibling, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "sibling", Profile: "test", Goal: "Do the work"})
+	sibling, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "sibling", Profile: "test"})
 	if e != nil {
 		t.Fatal(e)
 	}

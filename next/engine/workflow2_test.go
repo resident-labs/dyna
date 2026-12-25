@@ -478,7 +478,7 @@ func TestSteerAndStopNameNodesAndFollowV1Authority(t *testing.T) {
 	if problem := steer(r.owner, "nobody"); problem == nil || !strings.Contains(problem.Message, "running:") {
 		t.Fatalf("steer an unknown node: %v", problem)
 	}
-	other, e := r.s.SessionStart(r.ctx, ownerCaller, contract.SessionStartRequest{Room: r.room, Name: "other", Profile: "test", Brief: "other work", Goal: "Do the work"})
+	other, e := r.s.SessionStart(r.ctx, ownerCaller, contract.SessionStartRequest{Room: r.room, Name: "other", Profile: "test", Brief: "other work"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -613,7 +613,7 @@ func TestTheInboxTakesSendsAndHandsTakenItemsBackAfterARestart(t *testing.T) {
 	if _, problem := send(asSession(r.root), "review 2", "pr-2"); problem != nil {
 		t.Fatal(problem)
 	}
-	other, e := r.s.SessionStart(r.ctx, ownerCaller, contract.SessionStartRequest{Room: r.room, Name: "other", Profile: "test", Brief: "other work", Goal: "Do the work"})
+	other, e := r.s.SessionStart(r.ctx, ownerCaller, contract.SessionStartRequest{Room: r.room, Name: "other", Profile: "test", Brief: "other work"})
 	if e != nil {
 		t.Fatal(e)
 	}

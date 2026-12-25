@@ -214,10 +214,6 @@ func (s *Store) SetGoal(ctx context.Context, req contract.GoalSetRequest, event 
 				return err
 			}
 		}
-		// Its job line follows the goal it was given.
-		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET goal=? WHERE id=?", body.Text, body.Session); err != nil {
-			return err
-		}
 		event.Body = body
 		seq, err := s.AppendEvent(tx, event)
 		if err != nil {

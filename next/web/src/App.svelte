@@ -1,6 +1,6 @@
 <script lang="ts">
   import VoiceWidget from "./lib/voice/VoiceWidget.svelte";
-  import { jobLine, type CommandContext } from "./lib/composer-commands.ts";
+  import { type CommandContext } from "./lib/composer-commands.ts";
   import { roomIsLive } from "./lib/source.ts";
   import { railRooms } from "./lib/rooms.ts";
   import { paneCounts, roomRoute, settingsRoute } from "./lib/routes.ts";
@@ -414,7 +414,7 @@
       dm: !!dm,
       start: async (profile, brief) => {
         submitted = capture();
-        const result = await call("session.start", { clientId: crypto.randomUUID(), room: targetRoom, profile, brief, goal: jobLine(brief) });
+        const result = await call("session.start", { clientId: crypto.randomUUID(), room: targetRoom, profile, brief });
         startingBriefs[result.session] = brief;
         openLocation(targetRoom, result.session);
       },
@@ -632,10 +632,12 @@
       default: return reason ? waits[reason] : starting(id) ? store?.startLine(id) ?? "Starting" : store?.boxes.get(id) === "stopped" ? "Asleep" : "";
     }
   };
-  // A row's line: what needs the owner or stops the session, else its job. The dot says that it works.
-  const rowLine = (id: string) => {
-    const job = store?.sessions.get(id)?.goal, state = store?.status(id);
-    return !job || state === "waiting" || state === "failed" || store?.pendingReasons.get(id) ? status(id) : job;
+  // A row's line: what needs the owner, else what the session works on.
+  const rowLine = (id: string) => status(id) || goalLine(id);
+  // What the session works on, for its row in the list: the first open item of its first goal, or that goal.
+  const goalLine = (id: string) => {
+    const goal = store?.goals.get(id)?.at(-1);
+    return goal?.items?.find(item => item.state === "open")?.text ?? goal?.text ?? "";
   };
   // A DM's header says the status word in every state, as the live line can be scrolled out of view; the live line and
   // About say what the session does. A failed session has no live line, so the header gives its reason.

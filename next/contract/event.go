@@ -97,12 +97,11 @@ type SessionSizeChanged struct {
 func (SessionSizeChanged) EventType() EventType { return "session.size_changed" }
 func (SessionSizeChanged) isEventBody()         {}
 
-// SessionRenamed records a session's new name, its new job line or both. Name and Goal are what it has now.
+// SessionRenamed records a session's new name.
 type SessionRenamed struct {
 	Session  SessionID `json:"session"`
 	Name     string    `json:"name"`
-	Previous string    `json:"previous,omitempty"` // its earlier name, when that changed
-	Goal     string    `json:"goal,omitempty"`
+	Previous string    `json:"previous"`
 }
 
 func (SessionRenamed) EventType() EventType { return "session.renamed" }

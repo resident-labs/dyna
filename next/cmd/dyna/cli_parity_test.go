@@ -413,7 +413,7 @@ func TestSessionListAndStartParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Default session start ends with the plain session ID.
-	out, err = execParityCLI(p, "", "session", "start", "--goal", "Fix the build", "--profile", "astra", "--client-id", "start_1", "--brief-file", briefPath)
+	out, err = execParityCLI(p, "", "session", "start", "--profile", "astra", "--client-id", "start_1", "--brief-file", briefPath)
 	if err != nil {
 		t.Fatalf("session start default: %v (%s)", err, out)
 	}
@@ -421,7 +421,7 @@ func TestSessionListAndStartParity(t *testing.T) {
 		t.Fatalf("session start default mismatch: req=%+v out=%q", p.start, out)
 	}
 	// --json returns full {session, box}.
-	out, err = execParityCLI(p, "", "session", "start", "--goal", "Fix the build", "--profile", "astra", "--json")
+	out, err = execParityCLI(p, "", "session", "start", "--profile", "astra", "--json")
 	if err != nil {
 		t.Fatalf("session start --json: %v (%s)", err, out)
 	}

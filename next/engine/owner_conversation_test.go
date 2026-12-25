@@ -256,7 +256,7 @@ func TestSessionPostAtMentionTextDoesNotNotifyWithoutMentions(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			s, room, root, ctx := setupRoot(t)
-			started, problem := s.SessionStart(ctx, boxCaller(root), contract.SessionStartRequest{Room: room, Name: "reviewer", Profile: "test", Goal: "Do the work"})
+			started, problem := s.SessionStart(ctx, boxCaller(root), contract.SessionStartRequest{Room: room, Name: "reviewer", Profile: "test"})
 			if problem != nil {
 				t.Fatal(problem)
 			}

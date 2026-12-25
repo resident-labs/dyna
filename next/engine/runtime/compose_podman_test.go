@@ -438,7 +438,7 @@ func TestAComposeSessionFromStartToClose(t *testing.T) {
 	if problem != nil || len(listed.Files) != 1 || listed.Files[0].Name != compose.Default || listed.Files[0].Level != contract.ComposeGlobal || listed.Files[0].Problem != "" {
 		t.Fatalf("list %+v: %v", listed, problem)
 	}
-	started, problem := service.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room.Room, Name: "child", Profile: "test", Goal: "Do the work"})
+	started, problem := service.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room.Room, Name: "child", Profile: "test"})
 	if problem != nil {
 		t.Fatal(problem)
 	}
