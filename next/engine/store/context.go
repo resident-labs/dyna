@@ -149,7 +149,7 @@ func (s *Store) ContextGoals(ctx context.Context, id contract.SessionID) ([]Cont
 // ContextChildren lists the open children in the order they were created, so a child's activity never reorders the list
 // and a snapshot changes only when its set or a row does.
 func (s *Store) ContextChildren(ctx context.Context, id contract.SessionID) ([]ContextChild, error) {
-	rows, err := s.Read().QueryContext(ctx, `SELECT s.id,s.room,s.name,s.profile,b.state,b.id,COALESCE((SELECT COALESCE((SELECT i.text FROM goal_items i WHERE i.room=g.room AND i.goal=g.number AND i.state='open' AND NOT EXISTS (SELECT 1 FROM goal_items c WHERE c.room=i.room AND c.goal=i.goal AND c.parent=i.number AND c.state='open') ORDER BY CASE i.parent WHEN 0 THEN i.number ELSE i.parent END,i.parent<>0,i.number LIMIT 1),g.text) FROM goals g WHERE g.session=s.id AND g.state='active'),s.goal) FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.parent=? AND s.closed_at IS NULL ORDER BY s.created_at,s.id`, id)
+	rows, err := s.Read().QueryContext(ctx, `SELECT s.id,s.room,s.name,s.profile,b.state,b.id,COALESCE((SELECT COALESCE((SELECT i.text FROM goal_items i WHERE i.room=g.room AND i.goal=g.number AND i.state='open' AND NOT EXISTS (SELECT 1 FROM goal_items c WHERE c.room=i.room AND c.goal=i.goal AND c.parent=i.number AND c.state='open') ORDER BY CASE i.parent WHEN 0 THEN i.number ELSE i.parent END,i.parent<>0,i.number LIMIT 1),g.text) FROM goals g WHERE g.session=s.id AND g.state='active'),'') FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.parent=? AND s.closed_at IS NULL ORDER BY s.created_at,s.id`, id)
 	if err != nil {
 		return nil, err
 	}

@@ -156,8 +156,7 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 			return err
 		}
 		var number int64
-		// Without doneWhen the job line is only a label. A goal blocks the seven-day close and starts stall reports.
-		if started.DoneWhen != "" && parent != "" && session.TaskEvery == 0 {
+		if goal != "" && parent != "" && session.TaskEvery == 0 {
 			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(number),0)+1 FROM goals WHERE room=?", session.Room).Scan(&number); err != nil {
 				return err
 			}

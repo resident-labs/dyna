@@ -20,8 +20,8 @@ type sessionStartFlags struct {
 func (f *sessionStartFlags) bind(start *cobra.Command) {
 	start.Flags().StringVar(&f.profile, "profile", "", "Profile")
 	start.Flags().StringVar(&f.repo, "repo", "", "Session repository")
-	start.Flags().StringVar(&f.goal, "goal", "", "One line that says what the job is")
-	start.Flags().StringVar(&f.doneWhen, "done-when", "", "When the job is done; the session then holds it as a goal until goal done")
+	start.Flags().StringVar(&f.goal, "goal", "", "Goal")
+	start.Flags().StringVar(&f.doneWhen, "done-when", "", "When the goal is done")
 	start.Flags().StringVar(&f.brief, "brief", "", "Brief")
 	start.Flags().StringVar(&f.size, "size", "", "Box size for a lead: agent, small, medium or large")
 	start.Flags().BoolVar(&f.sameHost, "same-host", false, "Place the box on its parent’s host")
@@ -82,7 +82,6 @@ func sessionCommand(getClient func() client) *cobra.Command {
 	start.Flags().StringVar(&briefFile, "brief-file", "", "Read the brief from a file, or '-' for stdin")
 	start.Flags().BoolVar(&startJSON, "json", false, "Print full JSON response ({session, name, box}) instead of the session ID alone")
 	f.bind(start)
-	_ = start.MarkFlagRequired("goal")
 	var withHelpers bool
 	closeCmd := &cobra.Command{Use: "close SESSION", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		closed, err := getClient().SessionClose(cmd.Context(), contract.SessionCloseRequest{Session: contract.SessionID(args[0]), WithHelpers: withHelpers})
@@ -152,9 +151,9 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		_, err := getClient().SessionSetSize(cmd.Context(), contract.SessionSetSizeRequest{Session: contract.SessionID(args[0]), Size: contract.BoxSizeName(args[1])})
 		return err
 	}}
-	var newName, newGoal string
-	rename := &cobra.Command{Use: "rename SESSION", Short: "Give a session another name or job line; without flags Dyna picks a name", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		r, err := getClient().SessionRename(cmd.Context(), contract.SessionRenameRequest{Session: contract.SessionID(args[0]), Name: newName, Goal: newGoal})
+	var newName string
+	rename := &cobra.Command{Use: "rename SESSION", Short: "Give a session another name; without --name Dyna picks one", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		r, err := getClient().SessionRename(cmd.Context(), contract.SessionRenameRequest{Session: contract.SessionID(args[0]), Name: newName})
 		if err != nil {
 			return err
 		}
@@ -162,7 +161,6 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		return err
 	}}
 	rename.Flags().StringVar(&newName, "name", "", "New name; mentions of the old one still reach the session unless another one takes it")
-	rename.Flags().StringVar(&newGoal, "goal", "", "One line that says what its job is now")
 	setBranch := &cobra.Command{Use: "set-branch SESSION BRANCH", Short: "Make BRANCH the session's branch on its repository (owner socket only; renames nothing on GitHub)", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		_, err := getClient().SessionSetBranch(cmd.Context(), contract.SessionSetBranchRequest{Session: contract.SessionID(args[0]), Branch: args[1]})
 		return err

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"strings"
@@ -25,7 +24,7 @@ func chainTree(t *testing.T) (s *Service, room contract.RoomID, root, worker, ki
 	t.Helper()
 	s, room, root, worker, kid, ctx = receiveTree(t)
 	start := func(caller contract.Principal, name, goal string) contract.SessionID {
-		started, problem := s.SessionStart(ctx, caller, contract.SessionStartRequest{Room: room, Name: name, Profile: "test", Goal: cmp.Or(goal, "Do the work")})
+		started, problem := s.SessionStart(ctx, caller, contract.SessionStartRequest{Room: room, Name: name, Profile: "test", Goal: goal})
 		if problem != nil {
 			t.Fatal(problem)
 		}
@@ -81,7 +80,7 @@ func TestMentionOutsideChainIsRefused(t *testing.T) {
 // A session reaches its parent and any session under its parent, by role, name or ID. Root reaches any session under it.
 func TestParentAndSessionsUnderItAreReached(t *testing.T) {
 	s, room, root, worker, kid, peer, other, cousin, ctx := chainTree(t)
-	grandkid, problem := s.SessionStart(ctx, asSession(peer), contract.SessionStartRequest{Room: room, Name: "grandkid", Profile: "test", Goal: "Do the work"})
+	grandkid, problem := s.SessionStart(ctx, asSession(peer), contract.SessionStartRequest{Room: room, Name: "grandkid", Profile: "test"})
 	if problem != nil {
 		t.Fatal(problem)
 	}

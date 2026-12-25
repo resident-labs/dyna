@@ -178,7 +178,7 @@ func (r *poolRig) addPool(max int, perSession bool) {
 
 func (r *poolRig) start(name string) contract.SessionID {
 	r.t.Helper()
-	session, e := r.s.SessionStart(r.ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: name, Profile: "test", Goal: "Do the work"})
+	session, e := r.s.SessionStart(r.ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: name, Profile: "test"})
 	if e != nil {
 		r.t.Fatal(e)
 	}

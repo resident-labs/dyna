@@ -227,7 +227,7 @@ func TestSubscriptionAuthority(t *testing.T) {
 	if err := s.store.Read().QueryRowContext(ctx, "SELECT parent FROM sessions WHERE id=?", worker).Scan(&rootID); err != nil {
 		t.Fatal(err)
 	}
-	child, problem := s.SessionStart(ctx, ownerCaller, contract.SessionStartRequest{Room: room, Parent: worker, Name: "child", Profile: "test", Goal: "Do the work"})
+	child, problem := s.SessionStart(ctx, ownerCaller, contract.SessionStartRequest{Room: room, Parent: worker, Name: "child", Profile: "test"})
 	if problem != nil {
 		t.Fatal(problem)
 	}

@@ -42,7 +42,7 @@ func newNavRig(t *testing.T) navRig {
 		t.Fatal(err)
 	}
 	r.a = contract.Principal{Kind: contract.PrincipalSession, Session: workerA}
-	if _, e := s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.roomB, Name: "only-in-b", Profile: "test", Goal: "Do the work"}); e != nil {
+	if _, e := s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.roomB, Name: "only-in-b", Profile: "test"}); e != nil {
 		t.Fatal(e)
 	}
 	r.b = contract.Principal{Kind: contract.PrincipalSession, Session: rootB}
@@ -490,7 +490,7 @@ func TestTranscriptDigestShowsTurnsAndReadsCutTextWhole(t *testing.T) {
 
 func TestTranscriptDigestFindsAnOwnRoomSessionByName(t *testing.T) {
 	r := newNavRig(t)
-	if _, e := r.s.SessionStart(r.ctx, r.owner, contract.SessionStartRequest{Room: r.roomA, Name: "peer-a", Profile: "test", Goal: "Do the work"}); e != nil {
+	if _, e := r.s.SessionStart(r.ctx, r.owner, contract.SessionStartRequest{Room: r.roomA, Name: "peer-a", Profile: "test"}); e != nil {
 		t.Fatal(e)
 	}
 	got, e := r.s.TranscriptDigest(r.ctx, r.a, contract.TranscriptDigestRequest{Session: "peer-a"})

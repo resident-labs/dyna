@@ -19,7 +19,7 @@ func TestAuthorityTree(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			child, problem := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "fork-review", Profile: "test", Parent: r.worker.Session, Goal: "Do the work"})
+			child, problem := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "fork-review", Profile: "test", Parent: r.worker.Session})
 			if problem != nil {
 				t.Fatal(problem)
 			}
@@ -46,7 +46,7 @@ func TestAuthorityTree(t *testing.T) {
 			if problem != nil {
 				t.Fatal(problem)
 			}
-			peer, p := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "peer", Profile: "test", Goal: "Do the work"})
+			peer, p := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "peer", Profile: "test"})
 			if p != nil {
 				t.Fatal(p)
 			}
@@ -171,7 +171,7 @@ func TestApprovalInputGolden(t *testing.T) {
 func TestHolderAboveTargetButNotRequesterCannotDecide(t *testing.T) {
 	r := newGrantRig(t)
 	ctx := t.Context()
-	child, p := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "target", Profile: "test", Parent: r.worker.Session, Goal: "Do the work"})
+	child, p := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "target", Profile: "test", Parent: r.worker.Session})
 	if p != nil {
 		t.Fatal(p)
 	}
@@ -192,7 +192,7 @@ func TestHolderAboveTargetButNotRequesterCannotDecide(t *testing.T) {
 	if _, p := r.s.OpDecide(ctx, r.worker, contract.OpDecideRequest{ID: res.Operation.ID, Approve: true}); p == nil {
 		t.Fatal("holder below requester decided")
 	}
-	grandchild, p := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "grandchild", Profile: "test", Parent: child.Session, Goal: "Do the work"})
+	grandchild, p := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "grandchild", Profile: "test", Parent: child.Session})
 	if p != nil {
 		t.Fatal(p)
 	}
@@ -214,7 +214,7 @@ func TestPendingListRefreshesAClosedDecider(t *testing.T) {
 		t.Run(map[bool]string{false: "root", true: "owner"}[owner], func(t *testing.T) {
 			r := newGrantRig(t)
 			ctx := t.Context()
-			child, p := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "target", Profile: "test", Parent: r.worker.Session, Goal: "Do the work"})
+			child, p := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "target", Profile: "test", Parent: r.worker.Session})
 			if p != nil {
 				t.Fatal(p)
 			}

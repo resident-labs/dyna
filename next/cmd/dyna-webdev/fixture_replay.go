@@ -69,7 +69,7 @@ func seedReplay(ctx context.Context, s *engine.Service, st *store.Store, path st
 		if p, ok := parents[real]; ok {
 			parent = start(p)
 		}
-		started, problem := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: created.Room, Name: log.Names[real], Parent: parent, Profile: "fake", Goal: "Replay the log"})
+		started, problem := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: created.Room, Name: log.Names[real], Parent: parent, Profile: "fake"})
 		if problem != nil {
 			fatal(fmt.Errorf("start %s: %s", log.Names[real], problem.Message))
 		}

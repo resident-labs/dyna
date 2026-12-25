@@ -20,7 +20,7 @@ func TestSessionStartGPUReadsTrueAsOneGiB(t *testing.T) {
 		}
 	}
 	out, err := json.Marshal(SessionStartRequest{GPU: 4})
-	if err != nil || string(out) != `{"room":"","profile":"","goal":"","gpu":4}` {
+	if err != nil || string(out) != `{"room":"","profile":"","gpu":4}` {
 		t.Errorf("encoded %s, %v", out, err)
 	}
 }

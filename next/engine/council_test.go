@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/room"
 )
 
@@ -158,6 +159,10 @@ func TestEveryMemberManagesTheCrewAndSharesHosts(t *testing.T) {
 	grants, err := r.s.store.ListActiveGrants(r.ctx, r.room, as(r.b), r.s.now())
 	if err != nil || len(grants) != 1 {
 		t.Fatalf("grants of a second member: %+v %v", grants, err)
+	}
+	r.exec("INSERT INTO operations(id,kind,room,by_kind,by_id,class,state,card,args,args_sha256,created_at,expires_at) VALUES('op','hostexec.run',?,'session',?,'auto','approved',x'00',x'00',x'00',0,1)", r.room, r.b)
+	if err := r.s.store.StartHostexec(r.ctx, store.HostexecRun{Op: "op", Grant: grants[0].ID, Host: "host"}, as(r.b), r.room, r.s.now()); err != nil {
+		t.Fatal(err)
 	}
 	if grants, err = r.s.store.ListActiveGrants(r.ctx, r.room, as(r.worker), r.s.now()); err != nil || len(grants) != 0 {
 		t.Fatalf("grants of a worker: %+v %v", grants, err)

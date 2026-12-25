@@ -529,7 +529,7 @@ func TestSessionStartMapsFlags(t *testing.T) {
 }
 func TestSessionStartPassesAComposeName(t *testing.T) {
 	f := &fakeClient{}
-	runCLI(t, f, "session", "start", "--room", "r", "--profile", "p", "--goal", "g", "--compose", "ci")
+	runCLI(t, f, "session", "start", "--room", "r", "--profile", "p", "--compose", "ci")
 	if f.start.Compose != "ci" {
 		t.Fatalf("%+v", f.start)
 	}
@@ -550,8 +550,8 @@ func TestSessionSetProfileMapsArgs(t *testing.T) {
 }
 func TestSessionRenameMapsArgsAndPrintsTheName(t *testing.T) {
 	f := &fakeClient{}
-	out := runCLI(t, f, "session", "rename", "fix-ci-2", "--goal", "Fix the web build")
-	if f.rename != (contract.SessionRenameRequest{Session: "fix-ci-2", Goal: "Fix the web build"}) || out != "Maeve\n" {
+	out := runCLI(t, f, "session", "rename", "fix-ci-2", "--name", "Maeve")
+	if f.rename != (contract.SessionRenameRequest{Session: "fix-ci-2", Name: "Maeve"}) || out != "Maeve\n" {
 		t.Fatalf("%+v %q", f.rename, out)
 	}
 }
@@ -974,7 +974,7 @@ func TestDeviceSetHostMapsFlag(t *testing.T) {
 
 func TestSessionStartPassesGPUGiB(t *testing.T) {
 	f := &fakeClient{}
-	runCLI(t, f, "session", "start", "--room", "r", "--profile", "p", "--goal", "g", "--gpu", "8")
+	runCLI(t, f, "session", "start", "--room", "r", "--profile", "p", "--gpu", "8")
 	if f.start.GPU != 8 {
 		t.Fatalf("%+v", f.start)
 	}

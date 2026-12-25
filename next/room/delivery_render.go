@@ -90,14 +90,7 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 		}
 		return head + "\n\n" + b.Question + "\n\n" + strings.Join(lines, "\n"), nil
 	case contract.SessionRenamed:
-		var parts []string
-		if b.Previous != "" {
-			parts = append(parts, fmt.Sprintf("Your name is now %s. Mentions of %s still reach you.", b.Name, b.Previous))
-		}
-		if b.Goal != "" {
-			parts = append(parts, "Your job is now: "+b.Goal)
-		}
-		return strings.Join(parts, "\n"), nil
+		return fmt.Sprintf("Your name is now %s. Mentions of %s still reach you.", b.Name, b.Previous), nil
 	case contract.SessionSizeChanged:
 		return fmt.Sprintf("Your box is now size %s. It keeps its current limits until it next stops and holds to the new size from its next start; start a child with a bigger size for a heavy build.", b.Size), nil
 	case contract.OpRequested:

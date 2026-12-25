@@ -186,7 +186,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     case "vote.closed": return say("question", event.body.late ? `${(event.body.answers ?? []).map(voteAnswer).join("")} (a late answer to: ${event.body.question})`
       : `The council ${event.body.passed ? "agreed" : "did not agree"}: ${event.body.question}`, event.body.late ? {} : { row: true });
     case "session.cleared": return say("session", `Cleared ${name(event.body.session)}'s conversation`, { row: true });
-    case "session.renamed": return event.body.previous ? say("session", `${event.body.previous} is now ${event.body.name}`) : say("session", `${event.body.name}'s job is now: ${event.body.goal}`);
+    case "session.renamed": return say("session", `${event.body.previous} is now ${event.body.name}`);
     case "session.size_changed": return say("session", `${name(event.body.session)}'s box is now ${event.body.size}`);
     // The engine records a profile or account change for the room, but it is about one session, whose lane shows it.
     case "session.profile_changed": {

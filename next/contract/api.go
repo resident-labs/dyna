@@ -587,12 +587,13 @@ type SessionStartRequest struct {
 	ClientID    string      `json:"clientId,omitempty"`
 	Room        RoomID      `json:"room"`
 	Name        string      `json:"-"` // engine-only: a room's first session is root. The engine names every other one.
+	OldCLI      string      `json:"name,omitempty" desc:"Ignored. Dyna picks the name; a box that still runs an older CLI sends one."`
 	Parent      SessionID   `json:"parent,omitempty"`
 	Repo        RepoName    `json:"repo,omitempty"`
 	Profile     ProfileName `json:"profile"`
 	Member      bool        `json:"-"` // engine-only: the session runs the room with its members, under none of them
 	Perspective string      `json:"-"` // a member's
-	Goal        string      `json:"goal" desc:"One line that says what the job is. It shows beside the session's name."`
+	Goal        string      `json:"goal,omitempty"`
 	DoneWhen    string      `json:"doneWhen,omitempty"`
 	Brief       string      `json:"brief,omitempty"`
 	Size        BoxSizeName `json:"size,omitempty" desc:"What the box reserves on its host, as CPUs and memory; memory may burst to 1.5 times that. agent (1 CPU, 2 GiB) suits writing, review and coordination; small (2 CPUs, 4 GiB) a lead that runs tests; medium (4, 8 GiB), large (8, 16 GiB) and xlarge (16, 32 GiB) large builds such as a Rust workspace. A bigger box waits longer for a host with room. Without size, a child of the room's root gets small and any other child agent, unless the room's image has a size file. session set_size can shrink a box later, never grow it."`
@@ -667,11 +668,10 @@ type SessionSetSizeRequest struct {
 }
 type SessionSetSizeResponse struct{}
 
-// SessionRenameRequest gives a session another name, another job line or both. With neither, the engine picks a name.
+// SessionRenameRequest gives a session another name. Without one, the engine picks it.
 type SessionRenameRequest struct {
 	Session SessionID `json:"session"`
 	Name    string    `json:"name,omitempty"`
-	Goal    string    `json:"goal,omitempty"`
 }
 type SessionRenameResponse struct {
 	Name string `json:"name"`

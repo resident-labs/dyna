@@ -73,7 +73,7 @@ func agySetup(t *testing.T) (*Service, contract.RoomID, contract.SessionID, cont
 func TestAgyPlacementRetired(t *testing.T) {
 	s, room, root, owner := agySetup(t)
 	for _, req := range []contract.SessionStartRequest{{}, {Host: "host"}, {Host: "hermeslab"}, {SameHost: true}} {
-		req.Room, req.Parent, req.Name, req.Profile, req.Goal = room, root, "retired", "gem", "Do the work"
+		req.Room, req.Parent, req.Name, req.Profile = room, root, "retired", "gem"
 		if _, p := s.SessionStart(t.Context(), owner, req); p == nil || p.Message != contract.AgyLegacyRetired {
 			t.Fatalf("%+v: %v", req, p)
 		}
