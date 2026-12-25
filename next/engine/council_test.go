@@ -256,6 +256,22 @@ func TestRootMeansAMemberAfterTheFirstRootLeft(t *testing.T) {
 	}
 }
 
+func TestAVoteClosesInARoomWithNobodyLeft(t *testing.T) {
+	r := setupCouncil(t)
+	asked, e := r.s.CouncilAsk(r.ctx, as(r.a), contract.CouncilAskRequest{Room: r.room, Question: "Drop the cache?"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	r.exec("UPDATE sessions SET closed_at=1 WHERE room=?", r.room)
+	if err := r.s.store.CloseVotes(r.ctx, r.s.now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var open int
+	if err := r.s.store.Read().QueryRowContext(r.ctx, "SELECT COUNT(*) FROM votes WHERE id=? AND closed_at=0", asked.Vote).Scan(&open); err != nil || open != 0 {
+		t.Fatalf("%d votes are open: %v", open, err)
+	}
+}
+
 // closed returns the closed vote each session was told about, newest last.
 func (r councilRoom) closed(to contract.SessionID) []contract.VoteClosed {
 	r.Helper()

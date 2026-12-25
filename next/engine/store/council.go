@@ -444,7 +444,9 @@ func (s *Store) tellVote(ctx context.Context, tx *sql.Tx, vote contract.VoteID, 
 	}
 	// Another member gets it when the one that asked left or can't receive.
 	var to contract.SessionID
-	if err := tx.QueryRowContext(ctx, `SELECT m.id FROM `+members+`? ORDER BY m.id=? AND NOT `+cantReceiveSQL+` DESC,`+pickOrder+` LIMIT 1`, room, body.By.Session).Scan(&to); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT m.id FROM `+members+`? ORDER BY m.id=? AND NOT `+cantReceiveSQL+` DESC,`+pickOrder+` LIMIT 1`, room, body.By.Session).Scan(&to); errors.Is(err, sql.ErrNoRows) {
+		return nil // The room is being deleted, and nobody is left to tell.
+	} else if err != nil {
 		return err
 	}
 	return s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: to}, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true})
