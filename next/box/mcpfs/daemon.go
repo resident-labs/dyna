@@ -820,7 +820,9 @@ func (c *BoxClient) ServeResourcesWithBinding(ctx context.Context, onConnect fun
 				mu.Unlock()
 			}()
 			data, readErr := readFn(reqCtx, rreq.Server, rreq.Binding, rreq.URI)
-			c.sendResourceAnswer(reqCtx, rreq.ID, data, readErr)
+			// Not reqCtx: closing a finished read cancels it, which can close the pooled connection the next answer already
+			// uses, and that answer's reader would wait forever.
+			c.sendResourceAnswer(ctx, rreq.ID, data, readErr)
 		}(rreq, reqCtx, cancel)
 	}
 	return scanner.Err()

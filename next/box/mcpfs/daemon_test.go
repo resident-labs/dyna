@@ -226,3 +226,64 @@ func TestDaemonRegisterIsolatesScopesAndStreamsResources(t *testing.T) {
 		t.Fatalf("Serve error: %v", err)
 	}
 }
+
+// Closing a finished read cancels it in the box, which must not lose the answer to the next read.
+func TestClosingAReadKeepsTheNextAnswer(t *testing.T) {
+	dir, err := os.MkdirTemp("", "dyna-mcpfs-c-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ctrl := filepath.Join(dir, "control.sock")
+	d := NewDaemon(DaemonConfig{ControlSocket: ctrl, SocketsDir: filepath.Join(dir, "sockets"), SkipMount: true})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { _ = d.Serve(ctx) }()
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(ctrl); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("control socket did not appear")
+		}
+	}
+	sock, err := Register(ctx, ctrl, "box_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected := make(chan struct{})
+	go func() {
+		_ = NewBoxClient(sock).ServeResourcesWithBinding(ctx, func() { close(connected) }, func(_ context.Context, _, _, uri string) ([]byte, error) {
+			switch uri {
+			case "docs://refused.md":
+				return nil, errors.New("refused")
+			case "docs://long.md":
+				return make([]byte, 1<<20), nil
+			}
+			return []byte("hello"), nil
+		})
+	}()
+	<-connected
+	// The loss is a race, so it takes many rounds to show.
+	for round := range 10000 {
+		uris := []string{"docs://guide.md", "docs://refused.md"}
+		if round%100 == 0 {
+			uris = append(uris, "docs://long.md")
+		}
+		for _, uri := range uris {
+			readCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+			rc, err := d.readResource(readCtx, "box_a", "docs", "bind", uri)
+			if refused := uri == "docs://refused.md"; refused != (err != nil) || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("round %d: read %s: %v", round, uri, err)
+			}
+			if err == nil {
+				// The long one is closed before its end.
+				if _, err := io.ReadAll(io.LimitReader(rc, 64)); err != nil {
+					t.Fatalf("round %d: read %s: %v", round, uri, err)
+				}
+				_ = rc.Close()
+			}
+			stop()
+		}
+	}
+}
