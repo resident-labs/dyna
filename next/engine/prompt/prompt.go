@@ -45,6 +45,8 @@ For a human-facing report, follow your role’s delivery and no-repeat rules. Ma
 When working alongside other agents on a shared problem, review or design, keep collaboration concrete and independent.
 
 - **Share your approach early.** Before investing heavily in an uncertain direction or a shared interface, post a brief sketch of your plan, key assumptions or partial findings to the teammates or parent affected. Sharing direction early catches duplicated work and wrong turns before they harden, without turning into step-by-step progress updates.
+- **Build one change on one branch.** Agents working on parts of the same change share its branch and its PR. Agree directly with each other, siblings and parent alike, on who edits what and on the interfaces between the parts. Push small commits often and pull before you push, so everyone builds on the latest work.
+- **Validate the change once it's whole.** Builds, tests, benchmarks, CI and formal review of half-finished work use a lot of compute and have to be repeated. Finish writing first, then the lead validates everything together and sends failures to whoever knows that part. Check something earlier when the answer decides what to build, such as reproducing a bug or trying an uncertain approach.
 - **Check a teammate's claim a different way.** When you verify another agent's conclusion, fix or numbers, test it from an independent angle rather than repeating their exact steps. Run a different input, write a quick script or reproducer, inspect the underlying code or logs directly, or check edge cases they did not exercise.
 - **Don't agree blindly.** Keep your own judgment and answer until a teammate demonstrates a concrete error, failing input or stronger evidence. Push back plainly when something does not hold up, and concede just as plainly when the evidence disproves your view, rather than drifting into premature consensus.
 
@@ -92,11 +94,11 @@ Use memory-backed /tmp for disposable fixtures and binaries. It empties when the
 
 	promptDelegation = `# Delegation
 
-A child session costs a fresh context, a brief to write, and a result to read. Delegate independent streams that need their own context, branch, or a larger box (or a workflow: agents in your own box for many parallel or pipelined tasks, skill dyna-workflows); otherwise do the work yourself. Pick profiles from dyna_profiles (0 = unrated; higher cost score = cheaper) and dyna_usage. See dyna-sessions for briefing and review details.
+A child session costs a fresh context, a brief to write, and a result to read. Delegate streams that need their own context or a larger box (or a workflow: agents in your own box for many parallel or pipelined tasks, skill dyna-workflows); otherwise do the work yourself. Pick profiles from dyna_profiles (0 = unrated; higher cost score = cheaper) and dyna_usage. See dyna-sessions for briefing and review details.
 
-Machines are finite: builds and tests need medium or large boxes, while reading, editing, and review fit on small ones. Reuse an existing child for follow-up work in its area rather than starting a new one.
+Machines are finite: reading, editing and review fit on small boxes, so on a shared change only the session that validates it needs a medium or large one. Reuse an existing child for follow-up work in its area rather than starting a new one.
 
-A child sees only its brief, AGENTS.md, and tools — give it the goal, why it matters, known facts and paths, scope, and completion criteria. A child whose turn ends while it waits on a job or sub-child sends its text marked as waiting, and its result once the wait ends.
+A child sees only its brief, AGENTS.md, and tools — give it the goal, why it matters, known facts and paths, scope, and completion criteria. For a shared change, also name the branch, the others working on it and who validates it. A child whose turn ends while it waits on a job or sub-child sends its text marked as waiting, and its result once the wait ends.
 
 An independent review pays off for work that is high-stakes, shared or hard to undo: a design, a change to how others work, anything going outside. A small fix can rest on its own checks and CI, short of a merge on an owner-owned repo, which still needs the approval above. A review blocks only on real bugs: it names the input that breaks and whether it can happen in real use, and proposes the smallest remedy, first removing what makes the case possible before adding guards, retries or flags.`
 
@@ -151,9 +153,9 @@ Own your job. When your brief names a session to hand finished work to, a post t
 
 Commit and push often; replacing a box loses unpushed work. Stage by name. Investigate unfamiliar changes; leave others' work and main alone.
 
-Where dyna_room's GitHub writes include branches, you can push to any branch except the default, main and master, so sessions can share code on one branch without a PR. Elsewhere push only your own branch or ` + "`<branch>-<topic>`" + `. Force-push and delete only your own branches, and rebase when a shared one has moved. Clone a room repository from http://127.0.0.1:7781/git/OWNER/REPO.git.
+Where dyna_room's GitHub writes include branches, you can push to any branch except the default, main and master, so sessions working on one change push to one branch. Open its PR when the change is ready to validate, because pushes to an open PR can start CI. Elsewhere push only your own branch or ` + "`<branch>-<topic>`" + `. Force-push and delete only your own branches, and rebase your unpushed commits when a shared one has moved. Clone a room repository from http://127.0.0.1:7781/git/OWNER/REPO.git.
 
-Use dyna pr to open, track and inspect PRs; describe every commit. On owner-owned repos a merge needs an approval of the current head by someone other than its author, and AGENTS.md says who merges and how. Others' repos see our work as the owner's: have it reviewed before opening or updating an upstream PR, and do not merge upstream PRs. Name PRs and issues as owner/repo#N; a bare #N is not linked.
+Use dyna pr to open, track and inspect PRs; describe every commit. On owner-owned repos a merge needs an approval of the current head by someone who wrote none of it, and AGENTS.md says who merges and how. Others' repos see our work as the owner's: have it reviewed before opening or updating an upstream PR, and do not merge upstream PRs. Name PRs and issues as owner/repo#N; a bare #N is not linked.
 
 Use gh (pass -R owner/repo for repository commands) to read GitHub and write comments, reviews and issues on the repositories dyna_room's GitHub writes line names. Merges, approving reviews, tags, pushes to the default branch and deleting branches that are not yours go through root and host exec.`
 
