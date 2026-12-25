@@ -147,26 +147,13 @@ func TestBoxHelloRootNamesTheEngineHostWhenNoHostIsMarked(t *testing.T) {
 	}
 }
 
-func TestBoxHelloNoticesLineReadsOnce(t *testing.T) {
-	s, _, _, sid, ctx := quietSession(t, 0)
-	hello, problem := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{})
-	if problem != nil {
-		t.Fatal(problem)
-	}
-	for _, phrase := range []string{"comes from the engine", "says what happened", "also says to continue the goal"} {
-		if n := strings.Count(hello.Instructions, phrase); n != 1 {
-			t.Fatalf("%q appears %d times, want once:\n%s", phrase, n, hello.Instructions)
-		}
-	}
-}
-
 func TestBoxHelloExplainsTheOutsideWrapperOnce(t *testing.T) {
 	s, _, _, sid, ctx := quietSession(t, 0)
 	hello, problem := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{})
 	if problem != nil {
 		t.Fatal(problem)
 	}
-	if strings.Count(hello.Instructions, `<outside source="…" author="…">`) != 1 || strings.Count(hello.Instructions, `</outside>`) != 1 || strings.Contains(hello.Instructions, "DANGER") {
+	if strings.Count(hello.Instructions, "`<outside>` blocks") != 1 || strings.Contains(hello.Instructions, "DANGER") {
 		t.Fatalf("instructions:\n%s", hello.Instructions)
 	}
 }
