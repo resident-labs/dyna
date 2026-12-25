@@ -56,7 +56,7 @@ func TestTaskToolStartsOnlyAFreshLeadInItsRoom(t *testing.T) {
 	if _, err := forward(t.Context(), contract.MethodTaskStart, []byte(body)); err != nil {
 		t.Fatal(err)
 	}
-	want := contract.SessionStartRequest{ClientID: "retry", Room: "room-a", Name: "lead", Profile: "p", Repo: "o/r", Goal: "ship", DoneWhen: "merged", Brief: "details", Size: "medium", SameHost: true, GPU: 2, Compose: "ci"}
+	want := contract.SessionStartRequest{ClientID: "retry", Room: "room-a", Profile: "p", Repo: "o/r", Goal: "ship", DoneWhen: "merged", Brief: "details", Size: "medium", SameHost: true, GPU: 2, Compose: "ci"}
 	if s.caller != boxCaller().Principal || s.start.SessionStart() != want || s.start.Duration != "1h" {
 		t.Fatalf("got %+v as %+v", s.start, s.caller)
 	}
