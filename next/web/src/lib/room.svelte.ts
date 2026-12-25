@@ -263,7 +263,7 @@ export class RoomStore {
     for (const session of list.sessions ?? []) {
       this.sessions.set(session.id, {
         session: session.id, name: session.name, parent: session.parent || undefined,
-        profile: session.profile, goal: session.goal || undefined, startedAt: session.startedAt, lastTurnAt: session.lastTurnAt,
+        profile: session.profile, goal: session.goal || undefined, soul: session.soul, startedAt: session.startedAt, lastTurnAt: session.lastTurnAt,
       });
       this.names.set(session.id, session.name);
       if (session.oldName) this.oldNames.set(session.id, session.oldName);

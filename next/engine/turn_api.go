@@ -232,11 +232,11 @@ func (s *Service) currentPrompt(ctx context.Context, session store.Session, size
 // sessionPrompt describes the session and its compute, independent of where the model runs.
 // Unlike BoxHello it never acknowledges startup, seeds a checkout or forgets running jobs.
 func (s *Service) sessionPrompt(ctx context.Context, session store.Session, size contract.BoxSize, repos []contract.BoxRepo) (prompt.Vars, error) {
-	roomName, parentName, err := s.store.SessionContextNames(ctx, session.ID)
+	roomName, parentName, soul, err := s.store.SessionPromptFacts(ctx, session.ID)
 	if err != nil {
 		return prompt.Vars{}, err
 	}
-	vars := prompt.Vars{Role: prompt.Worker, Name: session.Name, ID: session.ID, Room: roomName, RoomID: session.Room, Parent: parentName, CPUs: size.CPUs, MemBytes: size.MemBytes}
+	vars := prompt.Vars{Role: prompt.Worker, Name: session.Name, ID: session.ID, Room: roomName, RoomID: session.Room, Parent: parentName, Soul: soul, CPUs: size.CPUs, MemBytes: size.MemBytes}
 	if len(repos) > 0 {
 		vars.Repo = &repos[0]
 	}

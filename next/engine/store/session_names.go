@@ -40,11 +40,10 @@ func (s *Store) SessionNames(ctx context.Context, ids []contract.SessionID) (map
 	return names, rows.Err()
 }
 
-// SessionContextNames returns a session's room and parent names.
-func (s *Store) SessionContextNames(ctx context.Context, session contract.SessionID) (string, string, error) {
-	var room, parent string
-	err := s.Read().QueryRowContext(ctx, "SELECT r.name,COALESCE(p.name,'') FROM sessions s JOIN rooms r ON r.id=s.room LEFT JOIN sessions p ON p.id=s.parent WHERE s.id=?", session).Scan(&room, &parent)
-	return room, parent, err
+// SessionPromptFacts returns a session's room and parent names and its SOUL.md.
+func (s *Store) SessionPromptFacts(ctx context.Context, session contract.SessionID) (room, parent, soul string, err error) {
+	err = s.Read().QueryRowContext(ctx, "SELECT r.name,COALESCE(p.name,''),s.soul FROM sessions s JOIN rooms r ON r.id=s.room LEFT JOIN sessions p ON p.id=s.parent WHERE s.id=?", session).Scan(&room, &parent, &soul)
+	return room, parent, soul, err
 }
 
 // checkNameFree refuses a name that an open session in the room has.
