@@ -117,7 +117,7 @@
   async function askClear(event: MouseEvent & { currentTarget: HTMLButtonElement }): Promise<void> {
     await confirmClear(session, open?.name ?? "this session", event.currentTarget);
   }
-  // An agent without a SOUL.md of its own shows only the button, since a helper's brief is enough.
+  // An agent without a SOUL.md of its own has the default, which takes one quiet row.
   let editingSoul = $state(false);
   $effect(() => { void session; editingSoul = false; });
   let canClear = $derived(switchable && open !== undefined && !store.running(session) && !store.starting(session));
@@ -131,11 +131,14 @@
     {#if account}<dt>Account</dt><dd><AccountMenu {session} {account} {switchable} onchanged={loadAccount} /></dd>{/if}
   </dl>
   {#key session}<BoxFacts {store} {session} {shown} />{/key}
-  {#if open && (open.soul || switchable)}
+  {#snippet editSoul()}{#if switchable}<button type="button" class="action-link edit" aria-haspopup="dialog" aria-label="Edit SOUL.md" onclick={() => { editingSoul = true; }}>Edit</button>{/if}{/snippet}
+  {#if open?.soul}
     <section>
-      <h3>SOUL.md{#if switchable}<button type="button" class="action-link edit" aria-haspopup="dialog" aria-label="Edit SOUL.md" onclick={() => { editingSoul = true; }}>Edit</button>{/if}</h3>
-      {#if open.soul}{#key session}<FoldRow>{#snippet head()}<WrapText text={open?.soul ?? ""} />{/snippet}</FoldRow>{/key}{/if}
+      <h3>SOUL.md{@render editSoul()}</h3>
+      {#key session}<FoldRow>{#snippet head()}<WrapText text={open?.soul ?? ""} />{/snippet}</FoldRow>{/key}
     </section>
+  {:else if open}
+    <dl class="facts"><dt>SOUL.md</dt><dd class="soul">Default{@render editSoul()}</dd></dl>
   {/if}
   {#if goal}
     <section>
@@ -242,6 +245,7 @@
   .endnote { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 12px; }
   .end-actions { display: flex; flex-wrap: wrap; gap: 4px 12px; }
   .action-link, .close-link { flex: none; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+  .soul { display: flex; align-items: baseline; gap: 6px; }
   .edit { margin-left: auto; font-weight: 400; }
   .action-link:hover { color: var(--text); text-decoration: underline; }
   .close-link:hover { color: var(--danger); text-decoration: none; }
