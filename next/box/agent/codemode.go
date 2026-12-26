@@ -157,7 +157,8 @@ func (t *codemodeTool) Call(ctx context.Context, req contract.ToolRequest) contr
 	if err != nil {
 		return contract.ToolResult{Error: err.Error()}
 	}
-	return contract.ToolResult{Content: append([]contract.ToolContent{{Type: "text", Text: text}}, r.images...), Details: details, TaskCompleted: completed}
+	// The script only exits nonzero on failure. Individual shell exit codes are data for it.
+	return contract.ToolResult{Content: append([]contract.ToolContent{{Type: "text", Text: text}}, r.images...), Details: details, TaskCompleted: completed, IsError: answer.ExitCode != nil && *answer.ExitCode != 0}
 }
 
 // execute runs the script and returns its exit code. What goes wrong ends its output.

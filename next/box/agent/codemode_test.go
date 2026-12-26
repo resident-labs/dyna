@@ -132,10 +132,30 @@ func TestScriptShowsWhatItReturns(t *testing.T) {
 	}
 }
 
+func TestScriptFailureStatus(t *testing.T) {
+	b := newScriptBox(t)
+	for _, tc := range []struct {
+		code   string
+		failed bool
+	}{
+		{"text(", true},
+		{"throw new Error('broke')", true},
+		{"await tools.read({path:'missing'})", true},
+		{"try { await tools.read({path:'missing'}) } catch {}", false},
+		{"text(await tools.bash({command:'exit 1'}))", false},
+	} {
+		if text, result := b.run(tc.code); result.IsError != tc.failed {
+			t.Errorf("%s: IsError=%v: %s", tc.code, result.IsError, text)
+		}
+	}
+}
+
 func TestScriptErrors(t *testing.T) {
 	b := newScriptBox(t)
 	b.want("text('before')\n\nthrow new Error('broke')", "before\n", "Error: broke (line 3)", "exit 1]")
-	b.want("text('never'\n", "SyntaxError", "exit 1]")
+	b.want("text('never'\n", "SyntaxError", "at end of script", "exit 1]")
+	b.want("text('never');\nconst n = ;", "SyntaxError", "(line 2)")
+	b.want("await tools.job.list()", "tools.job.list does not exist. Closest: tools.job")
 	b.want(`await dyna.pr.create({})`, "dyna.pr.create does not exist. Closest: ", "ALL_TOOLS")
 	b.want(`await dyna.sesion.list({})`, "dyna.sesion does not exist. Closest: ")
 	b.want(`await dyna.pr.open({ titel: "x" })`, "dyna.pr.open: ", `unknown field "titel"`, "title: string")
@@ -162,7 +182,10 @@ func TestScriptStore(t *testing.T) {
 func TestScriptMovesToTheBackground(t *testing.T) {
 	b := newScriptBox(t)
 	b.limit <- time.Time{}
-	b.want(`text("start"); await tools.bash({ command: "while [ ! -e go ]; do sleep 0.05; done" }); text("end")`, "Dyna will wake you")
+	text, result := b.run("await tools.bash({ command: 'while [ ! -e go ]; do sleep 0.05; done' }); text('end')")
+	if result.IsError || !strings.Contains(text, "Dyna will wake you") {
+		t.Error(text)
+	}
 	if err := os.WriteFile(filepath.Join(b.dir, "go"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +247,11 @@ func TestScriptOutputAndImages(t *testing.T) {
 	if len(result.Content) != 3 || result.Content[1].Type != "image" || result.Content[2].MimeType != "image/png" {
 		t.Fatalf("%+v", result.Content)
 	}
-	b.want(`image("nothing.png")`, "[image not shown: ")
+	text, result := b.run("image('data:image/png;base64," + png + "'); text('before'); throw new Error('broke')")
+	if !result.IsError || len(result.Content) != 2 || result.Content[1].Type != "image" || !strings.Contains(text, "before\nError: broke") {
+		t.Fatalf("%+v", result)
+	}
+	b.want("image('nothing.png')", "[image not shown: ")
 }
 
 // Every action has one name, no name is also a group, and an agent finds it in ALL_TOOLS.
