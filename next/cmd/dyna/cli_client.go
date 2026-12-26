@@ -22,6 +22,7 @@ type client interface {
 	AddonSetEnabled(context.Context, contract.AddonSetEnabledRequest) (contract.AddonSetEnabledResponse, error)
 	SessionSetAccount(context.Context, contract.SessionSetAccountRequest) (contract.SessionSetAccountResponse, error)
 	AccountsSetLimits(context.Context, contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, error)
+	AccountsRemove(context.Context, contract.AccountsRemoveRequest) (contract.AccountsRemoveResponse, error)
 	AccountsResume(context.Context, contract.AccountsResumeRequest) (contract.AccountsResumeResponse, error)
 	AccountsActivate(context.Context, contract.AccountsActivateRequest) (contract.AccountsActivateResponse, error)
 	AccountsRefresh(context.Context, contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, error)

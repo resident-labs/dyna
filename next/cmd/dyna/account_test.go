@@ -21,6 +21,9 @@ func (f *fakeClient) AccountsQuota(context.Context, contract.AccountsQuotaReques
 func (f *fakeClient) AccountsSetLimits(context.Context, contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, error) {
 	return contract.AccountsSetLimitsResponse{}, nil
 }
+func (f *fakeClient) AccountsRemove(context.Context, contract.AccountsRemoveRequest) (contract.AccountsRemoveResponse, error) {
+	return contract.AccountsRemoveResponse{}, nil
+}
 func (f *fakeClient) AccountsResume(context.Context, contract.AccountsResumeRequest) (contract.AccountsResumeResponse, error) {
 	return contract.AccountsResumeResponse{}, nil
 }
@@ -67,6 +70,7 @@ func TestAccountAndAddonRequests(t *testing.T) {
 		args []string
 		want string
 	}{
+		{accountCommand(func() client { return c }), []string{"remove", "vibe_fixture", "--confirm"}, `/v1/accounts.remove {"accountId":"vibe_fixture","stopLast":true}`},
 		{accountCommand(func() client { return c }), []string{"list"}, "/v1/accounts.list {}"},
 		{accountCommand(func() client { return c }), []string{"activate", "primary", "--confirm", "--when-idle"}, `/v1/accounts.activate {"account":"acc","confirm":true,"whenIdle":true}`},
 		{accountCommand(func() client { return c }), []string{"refresh", "agy_fixture"}, `/v1/accounts.refresh {"account":"agy_fixture","recreate":false}`},

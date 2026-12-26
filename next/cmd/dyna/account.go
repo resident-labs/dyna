@@ -189,6 +189,16 @@ func accountCommand(get func() client) *cobra.Command {
 		_, err = get().AccountsResume(cmd.Context(), contract.AccountsResumeRequest{AccountID: a.ID})
 		return err
 	}})
+	var discard bool
+	remove := &cobra.Command{Use: "remove ACCOUNT_ID --confirm", Short: "Delete a sign-in by ID. If it is the only Vibe or Antigravity account, stop its idle runtime first.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if !discard {
+			return fmt.Errorf("pass --confirm to delete this sign-in")
+		}
+		_, err := get().AccountsRemove(cmd.Context(), contract.AccountsRemoveRequest{AccountID: contract.AccountID(args[0]), StopLast: true})
+		return err
+	}}
+	remove.Flags().BoolVar(&discard, "confirm", false, "delete the sign-in")
+	root.AddCommand(remove)
 	return root
 }
 
@@ -284,6 +294,10 @@ func (c *socketClient) AccountsActivate(ctx context.Context, q contract.Accounts
 
 func (c *socketClient) AccountsRefresh(ctx context.Context, q contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, error) {
 	return call[contract.AccountsRefreshRequest, contract.AccountsRefreshResponse](ctx, c, contract.MethodAccountsRefresh, q)
+}
+
+func (c *socketClient) AccountsRemove(ctx context.Context, q contract.AccountsRemoveRequest) (contract.AccountsRemoveResponse, error) {
+	return call[contract.AccountsRemoveRequest, contract.AccountsRemoveResponse](ctx, c, contract.MethodAccountsRemove, q)
 }
 
 func (c *socketClient) AccountsResume(ctx context.Context, q contract.AccountsResumeRequest) (contract.AccountsResumeResponse, error) {
