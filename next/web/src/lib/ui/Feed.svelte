@@ -300,9 +300,9 @@
         shows as waiting that the store lacks was decided outside the window, so it gets no buttons. -->
       {:else if item.kind === "request"}{@const live = store.requests.get(item.request.id)}
         <RequestCard {admin} request={live ?? item.request} gone={!live && item.request.state === "pending"} {store} {now} feed />
-      <!-- A question the store no longer lists was settled outside the window, so it gets no answer box. -->
+      <!-- A question the store no longer lists was settled outside the window, so it gets no answer box and doesn't say how it ended. -->
       {:else if item.kind === "question"}{@const live = store.questions.get(item.question.id)}
-        <QuestionCard feed question={live ?? (item.question.state === "pending" ? { ...item.question, state: "withdrawn" } : item.question)} name={name(item.question.session)} {operate} />
+        <QuestionCard feed question={live ?? (item.question.state === "pending" ? { ...item.question, state: "answered" } : item.question)} name={name(item.question.session)} {operate} />
       {:else if item.kind === "work"}<WorkRow row={item} {name} {opened} ontoggle={toggle} {transcripts} {transcriptOf} {onjobs} prs={store.prs} onmedia={openStep} />
       {:else if item.kind === "new"}<p class="new"><span>New</span></p>
       {:else if item.kind === "day"}<p class="day"><span>{dayLabel(item.at, Date.now())}</span></p>

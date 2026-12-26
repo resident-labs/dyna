@@ -100,6 +100,18 @@ func (s *Store) AnswerQuestion(ctx context.Context, id contract.QuestionID, answ
 	})
 }
 
+// WithdrawQuestion moves a waiting question to withdrawn. It has no delivery, so it wakes nobody.
+func (s *Store) WithdrawQuestion(ctx context.Context, id contract.QuestionID, event contract.Event) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, "UPDATE questions SET state=? WHERE id=? AND state=?", contract.QuestionStateWithdrawn, id, contract.QuestionStatePending)
+		if err := noRows(result, err, ErrQuestionNotWaiting); err != nil {
+			return err
+		}
+		_, err = s.AppendEvent(tx, event)
+		return err
+	})
+}
+
 // withdrawQuestions ends the waiting questions of closing sessions in the write that started the close.
 func (s *Store) withdrawQuestions(ctx context.Context, tx *sql.Tx, at time.Time) error {
 	return s.withdrawPendingQuestions(ctx, tx, at, "SELECT id FROM sessions WHERE state='closing'")

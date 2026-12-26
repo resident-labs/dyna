@@ -20,7 +20,7 @@
   <div class="settled">
     <p class="top"><Avatar kind="session" {name} size={24} /><strong style:--hue={hue(name)}>{name}</strong><span>asked</span></p>
     <div class="text"><Markdown rhythm="thread" text={question.text} /></div>
-    <p class="answer"><span>{question.answer ? "You answered" : "No longer waiting"}</span>{#if question.answer}{" "}{question.answer}{/if}</p>
+    <p class="answer"><span>{question.answer ? "You answered" : question.state === "withdrawn" ? "Withdrawn" : "No longer waiting"}</span>{#if question.answer}{" "}{question.answer}{/if}</p>
   </div>
 {:else}
   <p class="decided"><span class="line">{name} asked {question.text}</span>{#if question.answer}<span class="line">You answered {question.answer}</span>{/if}</p>

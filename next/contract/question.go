@@ -3,12 +3,13 @@ package contract
 import "time"
 
 const (
-	MethodQuestionAsk    Method = "question.ask"
-	MethodQuestionAnswer Method = "question.answer"
-	MethodQuestionList   Method = "question.list"
+	MethodQuestionAsk      Method = "question.ask"
+	MethodQuestionAnswer   Method = "question.answer"
+	MethodQuestionWithdraw Method = "question.withdraw"
+	MethodQuestionList     Method = "question.list"
 )
 
-// QuestionState is where a question stands. A close withdraws what is still pending.
+// QuestionState is where a question stands. The session that asked can withdraw it, and a close withdraws what is still pending.
 type QuestionState string
 
 const (
@@ -53,6 +54,12 @@ type QuestionAnswerRequest struct {
 	Text string       `json:"text"`
 }
 type QuestionAnswerResponse struct{}
+
+// QuestionWithdrawRequest takes back a waiting question. Nobody is woken.
+type QuestionWithdrawRequest struct {
+	ID QuestionID `json:"id"`
+}
+type QuestionWithdrawResponse struct{}
 
 // QuestionListRequest names a room. A session may omit it for its own.
 type QuestionListRequest struct {

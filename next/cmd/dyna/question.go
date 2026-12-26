@@ -33,6 +33,10 @@ func questionCommand(get func() *socketClient) *cobra.Command {
 		_, err := call[contract.QuestionAnswerRequest, contract.QuestionAnswerResponse](cmd.Context(), get(), contract.MethodQuestionAnswer, contract.QuestionAnswerRequest{ID: contract.QuestionID(args[0]), Text: args[1]})
 		return err
 	}}
-	c.AddCommand(ask, list, answer)
+	withdraw := &cobra.Command{Use: "withdraw ID", Short: "Take back a waiting question you asked. Nobody is woken.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		_, err := call[contract.QuestionWithdrawRequest, contract.QuestionWithdrawResponse](cmd.Context(), get(), contract.MethodQuestionWithdraw, contract.QuestionWithdrawRequest{ID: contract.QuestionID(args[0])})
+		return err
+	}}
+	c.AddCommand(ask, list, answer, withdraw)
 	return c
 }
