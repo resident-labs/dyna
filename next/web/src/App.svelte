@@ -904,7 +904,7 @@
         {#if store?.ready && !session}<span class="count narrow">{count(store.members.length, "session")}</span>{/if}</span>
       {#if store && !unavailable}
         {#if room}<VoiceWidget {room} name={roomName} {composer} />{/if}
-        {#if !session}<FeedDepthControl value={feedDepth} onchange={chooseDepth} {commentary} oncommentary={chooseCommentary} tight={mainWidth <= 1000} />{/if}
+        {#if !session}<FeedDepthControl value={feedDepth} onchange={chooseDepth} {commentary} oncommentary={chooseCommentary} tight={mainWidth <= 700} />{/if}
         {#if session}<span class="session-spacer"></span>{/if}
         {#if session && !closed && attention.can("computers") && store.boxes.get(session) === "ready"}<button type="button" class="tool" aria-label="Computer" title={watching === session ? "Show this session's computer" : "Open this session's computer"} aria-pressed={watching === session} onclick={event => watch(session, event.currentTarget)}><Icon name="monitor" /></button>{/if}
         {#key session}<HeaderActions {store} {session} {attention} {closed} phone={phone.current} {paused} panelShown={panelShown} requestsOpen={section === "requests"}
