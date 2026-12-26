@@ -12,6 +12,7 @@ test("only a message to or from the owner in the room chat counts", () => {
   assert.equal(post(nora, "it works")?.text, "it works");
   assert.equal(post(nora, "@user @Milo it works", { mentions: [milo] })?.text, "@user @Milo it works");
   assert.equal(post(nora, "please review", { mentions: [milo] }), undefined);
+  assert.equal(post(nora, "@Milo I'll answer @user, you go on", { mentions: [milo] }), undefined);
   assert.equal(post(nora, "@dyna a bug", { rooms: ["r2"] }), undefined);
   assert.equal(post(nora, "a bug", { source: { room: "r2", roomName: "b", sessionName: "Otto" } }), undefined);
   assert.equal(ownerMessage(event(nora, { type: "post.created", body: { home: { kind: "dm", session: "nora" }, text: "psst" } })), undefined);
@@ -27,7 +28,8 @@ test("a final answer counts when it went to the owner in the room chat and no po
 });
 
 test("a message reads as one line of plain words", () => {
-  assert.equal(plainLine("@user it's **live** in `main`.\n\n- one\n- [two](https://a.b)"), "It's live in main. one two");
+  assert.equal(plainLine("@user it's **live** in `main`.\n\n- one\n- [two](https://a.b)"), "It's live in main. · one · two");
+  assert.equal(plainLine("I found:\n\n1. one\n2. two"), "I found: one · two");
   assert.equal(plainLine("> old words\n\nYes."), "Yes.");
   assert.equal(plainLine("Before\n\n```visual title=\"x\"\n<b>hi</b>\n```\n\nAfter"), "Before After");
   assert.equal(plainLine("```visual\n<b>only this"), "");

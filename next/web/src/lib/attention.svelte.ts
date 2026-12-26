@@ -119,11 +119,19 @@ export class Attention {
     });
   }
 
-  // Reads a room's newest message for Home, with the names of everyone in that page, closed sessions too.
+  // Reads a room's newest message for Home, with the names of everyone in those pages, closed sessions too. Agents can talk
+  // for long without the owner, so it reads back at most 5 pages.
   async readLast(room: string): Promise<Record<string, string>> {
-    const page = await call("events.list", { room, afterSeq: 0, beforeSeq: this.head + 1, limit: 100, types: ["post.created", "turn.ended"] });
-    for (const event of page.events ?? []) this.hear(event);
-    return page.names ?? {};
+    const names: Record<string, string> = {};
+    for (let page = 0, beforeSeq = this.head + 1; page < 5 && beforeSeq > 1 && !this.last.has(room); page++) {
+      const answer = await call("events.list", { room, afterSeq: 0, beforeSeq, limit: 100, types: ["post.created", "turn.ended"] });
+      const events = answer.events ?? [];
+      for (const event of events) this.hear(event);
+      Object.assign(names, answer.names);
+      if (events.length < 100) break;
+      beforeSeq = Math.min(...events.map(event => event.seq));
+    }
+    return names;
   }
 
   private hear(event: Event): void {

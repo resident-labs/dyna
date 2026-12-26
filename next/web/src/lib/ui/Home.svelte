@@ -265,7 +265,7 @@
       {#if hosts?.length}<div class="cards">{#each hosts as host (host.name)}<HostCard {host} now={hostsAt} {roomName} {navigate} />{/each}</div>{/if}</details>{/if}
     {#if usage.length || accountsFailed}<details open={!!folds.usage} ontoggle={event => fold("usage", event.currentTarget.open)}>
       <summary><b>Usage</b><span class="facts">{#if accountsFailed}Usage could not load.{/if}
-        {#each spent as { id, title, top, balance } (id)}<span class="spent" class:warning={top?.busy} title={top && `${top.label} · ${top.text}`}>{title}{#if top}<i style:--used="{top.percent}%"></i>{top.percent}%{:else if balance}{" "}{balance}{/if}</span>{/each}</span><Icon name="chevron" /></summary>
+        {#each spent as { id, title, top, balance } (id)}<span class="spent" class:warning={top?.busy} title={top && `${top.label} · ${top.text}`}>{title}{#if top}<i style:--used="{top.percent}%"></i>{top.percent}%{:else if balance}{" "}{balance}{/if}</span>{:else}{#if hiddenRows.length}{hiddenRows.length} hidden{/if}{/each}</span><Icon name="chevron" /></summary>
       {#if shown.length}<div class="cards">{#each shown as row, i (i)}<UsageCard {row} now={loadedAt} onhide={() => hide(row)} />{/each}</div>{/if}
       {#if hiddenRows.length}<details class="tucked"><summary>Hidden<span>{hiddenRows.length}</span><i><Icon name="chevron" /></i></summary>
         <div class="cards">{#each hiddenRows as row, i (i)}<UsageCard {row} now={loadedAt} onshow={outOfLimit(row, loadedAt) ? undefined : () => show(row)} />{/each}</div></details>{/if}</details>{/if}</div>{/if}
@@ -300,7 +300,7 @@
   .room time { flex: none; min-width: 64px; color: var(--muted); font-size: 12.5px; text-align: right; font-variant-numeric: tabular-nums; }
   .work { flex: none; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
   .faces { display: flex; --under: var(--raised); }
-  .faces :global(.avatar + .avatar) { margin-left: -7px; }
+  .faces :global(.avatar + .avatar) { margin-left: -3px; }
   .faces :global(.avatar) { box-shadow: 0 0 0 2px var(--raised); }
   .folds { margin-top: 24px; }
   .folds > details > summary { display: flex; align-items: center; gap: 14px; min-height: 44px; padding: 10px 14px; font-size: 13px; line-height: 1.4; cursor: pointer; list-style: none; }
@@ -371,7 +371,7 @@
     .home { padding: 12px 8px 24px; }
     /* On a phone the name and the time share the first line, and the message gets two lines of its own. */
     .room { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 12px; align-items: start; }
-    .room > :global(.avatar) { grid-row: 1 / 4; }
+    .room > :global(.avatar) { grid-row: 1 / 3; }
     .room .lines { display: contents; }
     .room .title { grid-area: 1 / 2; }
     .room .line { grid-area: 2 / 2 / auto / 4; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }

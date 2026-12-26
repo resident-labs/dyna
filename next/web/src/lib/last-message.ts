@@ -1,8 +1,11 @@
 import type { Event, Principal } from "./contract.gen.ts";
-import { namesUser } from "./mentions.ts";
 
 // The newest message between the owner and a room's agents, for the room's row on Home.
 export type LastMessage = { seq: number; at: string; from: Principal; text: string };
+
+// Whether a text that also went to agents opens with the owner's name, as in "@user @Milo it works". One that only mentions
+// her further on is theirs.
+const opensWithUser = (text: string) => /^\s*(?:@[\w.:-]+[\s,]+)*@user\b/.test(text);
 
 // The message an event carries to or from the owner in the room chat. What agents write to each other or to another room is
 // theirs, so it never fills the row.
@@ -10,7 +13,7 @@ export function ownerMessage(event: Event): LastMessage | undefined {
   if (event.type === "post.created") {
     const { home, source, mentions, rooms, text } = event.body;
     if (home.kind !== "feed" || source) return undefined;
-    const toOwner = event.from.kind === "owner" || event.from.kind === "session" && (!mentions?.length && !rooms?.length || mentions?.some(({ kind }) => kind === "owner") || namesUser(text));
+    const toOwner = event.from.kind === "owner" || event.from.kind === "session" && (!mentions?.length && !rooms?.length || mentions?.some(({ kind }) => kind === "owner") || opensWithUser(text));
     return toOwner ? { seq: event.seq, at: event.at, from: event.from, text } : undefined;
   }
   if (event.type !== "turn.ended" || !event.body.final) return undefined;
@@ -24,11 +27,12 @@ export function plainLine(text: string): string {
     .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, "")
     .replace(/^[ \t]*>.*$/gm, "")
     .replace(/^[ \t]*\|?[ \t:|-]*-{3,}[ \t:|-]*$/gm, "")
-    .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+[.)])[ \t]+/gm, "")
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/gm, "· ")
     .replace(/!?\[([^\]\n]*)\]\([^)\s]*\)/g, "$1")
     .replace(/\*\*|`+/g, "")
     .replace(/[ \t]*\|[ \t]*/g, " ")
-    .replace(/\s+/g, " ").trim()
+    .replace(/\s+/g, " ").trim().replace(/(^|[:,;] )· /g, "$1")
     .replace(/^@user[,:]?\s+(\S)/, (_, first: string) => first.toUpperCase())
     .slice(0, 240);
 }
