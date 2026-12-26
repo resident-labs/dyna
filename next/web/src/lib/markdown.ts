@@ -146,7 +146,7 @@ export function showTextLinks(html: string, { room, references }: { room?: strin
   return template.innerHTML;
 }
 
-// Joins a rendered text for one room: the name of a session links to it, and @everyone and @council have no link. This runs
+// Joins a rendered text for one room: the name of a session links to it, and a group such as @everyone or @council has no link. This runs
 // after sanitizing, which removes data-mention, so only this code writes it. A name holds only a mention's characters.
 export function showMentions(parts: string[], room: string, sessions?: ReadonlyMap<string, string>): string {
   return parts.map((part, place) => {
@@ -154,7 +154,7 @@ export function showMentions(parts: string[], room: string, sessions?: ReadonlyM
     if (!sessions) return `@${part}`;
     const name = mentionName(part, sessions), punctuation = part.slice(name.length);
     const id = sessions.get(name), group = name.toLowerCase();
-    if (!id && (group === "everyone" || group === "council")) return `<span data-mention="${group}">@${name}</span>${punctuation}`;
+    if (!id && ["everyone", "council", "council-all"].includes(group)) return `<span data-mention="${group}">@${name}</span>${punctuation}`;
     return id ? `<a href="/r/${encodeURIComponent(room)}/s/${encodeURIComponent(id)}" data-mention="${name}">@${name}</a>${punctuation}` : `@${part}`;
   }).join("");
 }

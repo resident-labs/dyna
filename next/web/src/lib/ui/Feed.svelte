@@ -47,6 +47,7 @@
   const mentioned = (names: string[]) => names.includes("everyone")
     ? [...store.sessions.keys()].map(session => ({ kind: "session" as const, session }))
     : names.flatMap(name => {
+      if (name === "council-all") return [...store.sessions.values()].filter(open => !open.parent).map(({ session }) => ({ kind: "session" as const, session }));
       const session = [...store.sessions.values()].find(open => open.name === name)?.session;
       return session ? [{ kind: "session" as const, session }] : [];
     });

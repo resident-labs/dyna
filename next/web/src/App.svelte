@@ -755,7 +755,7 @@
     // Bare @ + Enter should always pick an individual, never broadcast.
     const members = options.filter(option => option.root).length;
     options.splice(members, 0, { name: "everyone", root: false, status: size === 1 ? "1 open session" : `All ${size} open sessions` });
-    if (members > 1) options.unshift({ name: "council", root: false, status: "Whichever member is free" });
+    if (members > 1) options.unshift({ name: "council", root: false, status: "Whichever member is free" }, { name: "council-all", root: false, status: `All ${members} members` });
     return options;
   });
   let title = $derived(lost ? "Not found" : !room ? "Home" : session ? store?.names.get(session) ?? "Session" : roomName);
