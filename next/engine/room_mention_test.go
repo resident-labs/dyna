@@ -105,7 +105,7 @@ func TestARoomNameWithRootReachesItsCouncil(t *testing.T) {
 	}
 	r.s.say(r.ctx, session, "turn_x", said{id: "m1", text: "@Tools:root: this too"})
 	r.other("12")
-	for i, text := range []string{"@nowhere:root", "@room:root", "Meet @12:30 tomorrow", "See @tools:443", "Path @tools:folder\\file", "Path @tools:root\\file", "Path @tools\\file", "@tools:Brecken"} {
+	for i, text := range []string{"@nowhere:root", "@room:root", "Meet @12:30 tomorrow", "See @tools:443", "Path @tools:folder\\file", "Path @tools:root\\file", "Path @tools\\file", "@tools:root+oops", "@tools:root~1/src", "@tools=1", "@tools:Brecken"} {
 		r.s.say(r.ctx, session, "turn_x", said{id: fmt.Sprintf("plain%d", i), text: text})
 	}
 	for _, name := range []string{"tools:src/main.go", "tools:../doc", "tools:root+oops", "tools:Brecken"} {

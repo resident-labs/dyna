@@ -36,7 +36,8 @@ func MentionNames(text string) []string {
 			}
 			name := mentionName.FindString(text[i+1:])
 			after := text[i+1+len(name):]
-			if name == "" || strings.HasPrefix(after, "/") || strings.HasPrefix(after, `\`) || strings.HasPrefix(after, "@") || slices.Contains(names, name) {
+			// These go on with a path, an address or a longer word, so the name isn't whole.
+			if name == "" || after != "" && strings.ContainsRune(`/\@+~=#%$`, rune(after[0])) || slices.Contains(names, name) {
 				continue
 			}
 			names = append(names, name)
