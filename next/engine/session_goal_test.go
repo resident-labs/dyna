@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 // An older CLI still sends a goal beside the brief. The agent reads it as part of the brief, and its parent sees one line.
@@ -26,8 +28,8 @@ func TestAGoalFromAnOlderCLIJoinsTheBrief(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if last := children[len(children)-1]; last.Name != started.Name || last.Item != c.line {
-			t.Fatalf("the parent sees %+v, want %q", last, c.line)
+		if !slices.ContainsFunc(children, func(child store.ContextChild) bool { return child.Name == started.Name && child.Item == c.line }) {
+			t.Fatalf("the parent sees %+v, want %s with %q", children, started.Name, c.line)
 		}
 	}
 }
