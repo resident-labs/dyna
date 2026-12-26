@@ -190,3 +190,27 @@ func TestHeadTailKeepsTheEndOfALongError(t *testing.T) {
 		t.Fatal("short changed")
 	}
 }
+
+func TestTranscriptCommentaryRewind(t *testing.T) {
+	k, _ := workerTalk(t)
+	k.say("m1", "@joined-later check", "toolUse", true)
+	k.say("m2", "Done", "stop", false)
+	helper := addSession(t, k.s, k.ctx, k.room, ownerCaller, "joined-later")
+	const path = "sessions/a.jsonl"
+	if err := os.Truncate(filepath.Join(transcripts(t, k.s, k.ctx, k.caller), path), 1); err != nil {
+		t.Fatal(err)
+	}
+	end := int64(len(k.sent))
+	if resp, p := appendTranscript(k.s, k.ctx, k.caller, path, end, "\n"); p != nil || resp.AckedOffset != 0 {
+		t.Fatal(resp, p)
+	}
+	if resp, p := appendTranscript(k.s, k.ctx, k.caller, path, 0, k.sent+"\n"); p != nil || resp.AckedOffset != end+1 {
+		t.Fatal(resp, p)
+	}
+	k.end(contract.TurnCompleted, "Done")
+	page, p := k.s.TranscriptCommentary(k.ctx, ownerCaller, contract.TranscriptCommentaryRequest{Room: k.room})
+	if p != nil || len(page.Items) != 1 || page.Items[0].Text != "@joined-later check" {
+		t.Errorf("rewound commentary: %+v, %v", page, p)
+	}
+	k.wants(helper)
+}

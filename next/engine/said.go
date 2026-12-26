@@ -61,6 +61,7 @@ func parseSaid(line []byte) (said, bool) {
 
 // unsent is a message that may be its turn's last, which goes out with the turn's end.
 type unsent struct {
+	path string
 	turn contract.TurnID
 	said said
 }
@@ -108,6 +109,7 @@ func (s *Service) deliverSaid(ctx context.Context, session store.Session, path s
 			return r.Path == path && r.Start <= m.start && (r.End == nil || m.start < *r.End)
 		}) {
 			held.next(turn, m, func(m said) { s.say(ctx, session, turn, m) })
+			held.path = path
 		}
 	}
 	return nil
@@ -120,10 +122,6 @@ func (s *Service) finishSaid(ctx context.Context, session store.Session, turn co
 		return "", err
 	}
 	ranges, err := s.store.TranscriptTurnRanges(ctx, session.ID, turn)
-	if err != nil {
-		return "", err
-	}
-	shown, err := s.store.ShownMessages(ctx, session.ID, turn)
 	if err != nil {
 		return "", err
 	}
@@ -157,11 +155,7 @@ func (s *Service) finishSaid(ctx context.Context, session store.Session, turn co
 				continue
 			}
 			if m, ok := parseSaid(line); ok {
-				held.next(turn, m, func(m said) {
-					if !shown[m.id] {
-						s.say(ctx, session, turn, m)
-					}
-				})
+				held.next(turn, m, func(m said) { s.say(ctx, session, turn, m) })
 			}
 		}
 		file.Close()
@@ -175,6 +169,14 @@ func (s *Service) finishSaid(ctx context.Context, session store.Session, turn co
 // say posts a message to the agents it names, as dyna post would. Its place in the transcript is the post's client ID.
 func (s *Service) say(ctx context.Context, session store.Session, turn contract.TurnID, m said) {
 	if m.text == "" {
+		return
+	}
+	shown, err := s.store.MessageShown(ctx, session.ID, turn, m.id)
+	if err != nil {
+		log.Printf("check message %s of %s: %v", m.id, session.ID, err)
+		return
+	}
+	if shown {
 		return
 	}
 	mentions, user, err := s.reached(ctx, session, turn, m.text)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -312,26 +313,14 @@ func (s *Store) TranscriptRoom(ctx context.Context, session contract.SessionID) 
 	return room, err
 }
 
-// ShownMessages keeps end-of-turn replay from routing a message a second
-// time after a name changed. A room mention can have posted in another room.
-func (s *Store) ShownMessages(ctx context.Context, session contract.SessionID, turn contract.TurnID) (map[string]bool, error) {
-	prefix := SaidPrefix + string(turn) + ":"
-	rows, err := s.Read().QueryContext(ctx, `SELECT message FROM transcript_commentary WHERE turn=?
- UNION ALL SELECT substr(client_id,length(?)+1) FROM events WHERE room IN (SELECT id FROM rooms)
- AND from_kind='session' AND from_id=? AND client_id>=? AND client_id<?`, turn, prefix, session, prefix, SaidPrefix+string(turn)+";")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	shown := map[string]bool{}
-	for rows.Next() {
-		var message string
-		if err := rows.Scan(&message); err != nil {
-			return nil, err
-		}
-		shown[message] = true
-	}
-	return shown, rows.Err()
+// MessageShown keeps both transcript rewinds and turn-end replay from routing
+// a message again after names change. A post may be in another room.
+func (s *Store) MessageShown(ctx context.Context, session contract.SessionID, turn contract.TurnID, message string) (bool, error) {
+	var shown bool
+	err := s.Read().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM transcript_commentary WHERE turn=? AND message=?)
+ OR EXISTS(SELECT 1 FROM events WHERE room IN (SELECT id FROM rooms)
+ AND from_kind='session' AND from_id=? AND client_id=?)`, turn, message, session, SaidPrefix+string(turn)+":"+message).Scan(&shown)
+	return shown, err
 }
 
 // RecordCommentary keeps text out of events, deliveries, notifications and agent
@@ -350,8 +339,11 @@ func (s *Store) RecordCommentary(ctx context.Context, session Session, turn cont
 func (s *Store) Commentary(ctx context.Context, req contract.TranscriptCommentaryRequest) (contract.TranscriptCommentaryResponse, error) {
 	var out contract.TranscriptCommentaryResponse
 	const limit = 100
+	if req.ThroughSeq == 0 {
+		req.ThroughSeq = math.MaxInt64
+	}
 	rows, err := s.Read().QueryContext(ctx, `SELECT id,session,turn,message,seq,at,text FROM transcript_commentary
- WHERE room=?1 AND seq>=?2 AND (?3=0 OR seq<=?3) AND id>?4 ORDER BY seq,id LIMIT ?5`, req.Room, req.FromSeq, req.ThroughSeq, req.After, limit+1)
+ WHERE room=?1 AND seq BETWEEN ?2 AND ?3 AND id>?4 ORDER BY seq,id LIMIT ?5`, req.Room, req.FromSeq, req.ThroughSeq, req.After, limit+1)
 	if err != nil {
 		return out, err
 	}
