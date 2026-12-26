@@ -57,7 +57,8 @@ function answer(method, request) {
     case "goal.list": return { goals: [] };
     case "pr.list": return { prs: [] };
     case "host.list": return { hosts: [] };
-    case "accounts.list": case "accounts.quota": return { accounts: [] };
+    case "accounts.list": return { accounts: [{ id: "a", provider: "openai", state: "connected", label: "a" }] };
+    case "accounts.quota": return { accounts: [] };
     default: return {};
   }
 }
@@ -90,29 +91,30 @@ try {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(String(error)));
-  const select = page.getByRole("combobox", { name: "Feed visibility" });
+  const select = page.getByRole("button", { name: /^Show: / });
+  const label = async () => (await select.getAttribute("aria-label")).replace("Show: ", "").replace(", with commentary", "");
+  const pick = async name => { await select.click(); await page.getByRole("menuitemradio", { name }).click(); };
   const count = async expected => {
     await page.waitForFunction(expected => document.querySelectorAll("article.post").length === expected, expected);
     assert.ok((await page.getByText("deep-builder worked for 6 min", { exact: false }).count()) > 0, "activity always visible");
   };
   await page.goto(`${base}/r/room-a`);
   await select.waitFor();
-  assert.equal(await select.inputValue(), "all", "All is the default");
-  assert.deepEqual(await select.locator("option").allTextContents(), ["Council", "Leads", "All"]);
+  assert.equal(await label(), "All", "All is the default");
   await count(8);
-  await select.selectOption("root"); await count(3);
+  await pick(/^Council/); await count(3);
   assert.equal(await page.getByText("The change is ready for independent review.", { exact: true }).count(), 0, "lead to lead hidden in Root");
   assert.equal(await page.getByText("Historical update from a closed session.", { exact: true }).count(), 0, "unknown post is not a Root exemption");
   assert.equal(await page.evaluate(() => localStorage.getItem("dyna.feed-depth:room-a")), "root");
-  await page.reload(); await select.waitFor(); assert.equal(await select.inputValue(), "root"); await count(3);
+  await page.reload(); await select.waitFor(); assert.equal(await label(), "Council"); await count(3);
   await page.locator('nav[aria-label="Rooms"] a[href="/r/room-b"]').click();
-  await page.waitForURL("**/r/room-b"); assert.equal(await select.inputValue(), "all", "new room defaults independently"); await count(8);
-  await select.selectOption("leads"); await count(6);
-  await page.reload(); await select.waitFor(); assert.equal(await select.inputValue(), "leads"); await count(6);
+  await page.waitForURL("**/r/room-b"); assert.equal(await label(), "All", "new room defaults independently"); await count(8);
+  await pick(/^Leads/); await count(6);
+  await page.reload(); await select.waitFor(); assert.equal(await label(), "Leads"); await count(6);
   await page.locator('nav[aria-label="Rooms"] a[href="/r/room-a"]').click();
-  await page.waitForURL("**/r/room-a"); assert.equal(await select.inputValue(), "root"); await count(3);
-  await select.focus(); await page.keyboard.press("Home"); await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter");
-  assert.equal(await select.inputValue(), "leads", "native keyboard selection works"); await count(6);
+  await page.waitForURL("**/r/room-a"); assert.equal(await label(), "Council"); await count(3);
+  await select.focus(); await page.keyboard.press("ArrowDown"); await page.getByRole("menu").waitFor(); await page.keyboard.press("Home"); await page.keyboard.press("ArrowDown"); await page.keyboard.press("Enter");
+  assert.equal(await label(), "Leads", "the menu works from the keyboard"); await count(6);
   assert.equal(await page.getByText("The change is ready for independent review.", { exact: true }).count(), 1);
   assert.equal(await page.getByText("The focused tests are passing.", { exact: true }).count(), 0, "depth 2 builder to depth 1 build-lead hidden in Leads");
   assert.equal(await page.getByText("I checked the remaining edge cases.", { exact: true }).count(), 0, "known deep-to-worker hidden in Leads");
@@ -130,7 +132,7 @@ try {
     await page.screenshot({ path: `${output}/feed-depth-${theme === "carbon" ? "dark" : theme}-${width}.png`, fullPage: true });
   }
   await page.evaluate(() => localStorage.setItem("dyna.feed-depth:room-a", "invalid"));
-  await page.reload(); await select.waitFor(); assert.equal(await select.inputValue(), "all");
+  await page.reload(); await select.waitFor(); assert.equal(await label(), "All");
   await page.evaluate(() => localStorage.setItem("dyna.theme", "carbon"));
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(`${base}/r/room-c`);
@@ -139,7 +141,7 @@ try {
   await include.waitFor(); assert.equal(await include.getAttribute("aria-pressed"), "false"); await shows(2);
   await page.screenshot({ path: `${output}/commentary-off-dark-1280.png` });
   await include.click(); await shows(7);
-  await select.selectOption("root"); await shows(6);
+  await pick(/^Council/); await shows(6);
   assert.equal(await page.getByText("Reading the cache settings.").count(), 0, "a helper's comment stays out of Council");
   await page.reload(); await include.waitFor(); assert.equal(await include.getAttribute("aria-pressed"), "true"); await shows(6);
   comments.push({ ...comments[2], id: "comment-live", seq: 6, at: "2026-11-06T10:07:00Z", text: "Now I'm watching the next upload." });
@@ -169,7 +171,8 @@ try {
   await target.tap(); assert.equal(await target.getAttribute("aria-pressed"), "true");
   await touch.screenshot({ path: `${output}/commentary-on-tablet-1024.png` });
   await tablet.close();
-  await include.click(); await shows(2);
+  await select.click(); await page.screenshot({ path: `${output}/show-menu-light-320.png` });
+  await page.getByRole("menuitemcheckbox", { name: /^Include commentary/ }).click(); await shows(2);
   assert.deepEqual(errors, []);
   console.log("PASS: real App default All, exact Root/Leads/unknown predicates, activity, room switch, reload persistence, keyboard and four theme/viewport screenshots.");
   await context.close();

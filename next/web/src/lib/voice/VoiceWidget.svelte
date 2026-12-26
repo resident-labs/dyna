@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { call } from '../client.ts';
+  import Icon from '../ui/Icon.svelte';
   import { voice, voiceCall, startCall } from './store.svelte.ts';
   let { room, name = room, composer }: { room: string; name?: string; composer?: HTMLElement } = $props();
   let available = $state(false), now = $state(Date.now()), bottom = $state(0), right = $state(20), dockWidth = $state(420);
@@ -74,7 +75,7 @@
   });
 </script>
 <svelte:window onkeydown={event => { if (event.key === 'Escape') { expanded = false; offer = false; } }} />
-{#if available}<button type="button" class="call" aria-label={other ? `Call active in ${voice.name}` : 'Call'} onclick={() => { if (other) offer = !offer; else if (view.active) { voice.visible = true; void tick().then(() => widget?.focus()); } else begin(); }}>{view.active && !other ? 'In call' : 'Call'}</button>{/if}
+{#if available}<button type="button" class="call" class:live={view.active} title={other ? `Call active in ${voice.name}` : view.active ? 'In call' : 'Call'} aria-label={other ? `Call active in ${voice.name}` : view.active ? 'In call' : 'Call'} onclick={() => { if (other) offer = !offer; else if (view.active) { voice.visible = true; void tick().then(() => widget?.focus()); } else begin(); }}><Icon name="call" /></button>{/if}
 {#if offer && other}<div class="offer"><span>Call active in {voice.name}.</span> <button type="button" onclick={() => { voiceCall.stop(); offer = false; begin(); }}>End it and call here</button><button type="button" aria-label="Dismiss call offer" onclick={() => offer = false}>×</button></div>{/if}
 {#if voice.visible}
   <aside class="voice" aria-label="Voice call" tabindex="-1" bind:this={widget} style={`--position-left:${position ? position.x + 'px' : 'auto'};--position-top:${position ? position.y + 'px' : 'auto'};--position-bottom:${position ? 'auto' : bottom + 'px'};--dock-bottom:${bottom}px;--dock-right:${right}px;--dock-width:${dockWidth}px`}>
@@ -87,7 +88,11 @@
   </aside>
 {/if}
 <style>
-  .call, .voice button, .offer button { font: inherit; font-size: 13px; color: var(--text); background: none; border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; cursor: pointer; white-space: nowrap; }
+  .call { display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+  .call:hover { color: var(--text); }
+  .call.live { color: var(--focus); }
+  @media (max-width: 640px), (hover: none) { .call { width: 40px; height: 40px; } }
+  .voice button, .offer button { font: inherit; font-size: 13px; color: var(--text); background: none; border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; cursor: pointer; white-space: nowrap; }
   button:hover { background: var(--hover); } button:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
   .voice, .offer { position: fixed; z-index: 100; right: 20px; box-sizing: border-box; padding: 12px 14px; background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px var(--shadow-md); font-size: 13px; line-height: 1.4; }
   .voice { left: var(--position-left); top: var(--position-top); bottom: var(--position-bottom); right: var(--dock-right); width: min(var(--dock-width), calc(100vw - 32px)); } .offer { top: 56px; max-width: calc(100vw - 24px); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
