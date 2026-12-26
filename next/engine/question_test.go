@@ -75,6 +75,22 @@ func TestAskNeedsTheGrant(t *testing.T) {
 	}
 }
 
+func TestCouncilSharesAskOwnerGrant(t *testing.T) {
+	r := setupCouncil(t)
+	ask(t, r.s, r.ctx, r.b, "New member?")
+	if _, e := r.s.CouncilAdd(r.ctx, ari, contract.CouncilAddRequest{Room: r.room, Session: r.worker}); e != nil {
+		t.Fatal(e)
+	}
+	ask(t, r.s, r.ctx, r.worker, "Promoted member?")
+	if _, e := r.s.CouncilRemove(r.ctx, ari, contract.CouncilRemoveRequest{Session: r.a}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := r.s.QuestionAsk(r.ctx, as(r.a), contract.QuestionAskRequest{Text: "Former member?", Meanwhile: "the next item"}); e == nil || e.Code != contract.ErrNoGrant {
+		t.Fatalf("former member: %v", e)
+	}
+	ask(t, r.s, r.ctx, r.c, "After the original root left?")
+}
+
 func TestQuestionSurvivesAnEngineRestart(t *testing.T) {
 	dir := t.TempDir()
 	now := func() time.Time { return time.Unix(1000, 0) }

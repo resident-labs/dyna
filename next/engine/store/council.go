@@ -240,7 +240,7 @@ func checkCouncilCaller(ctx context.Context, tx *sql.Tx, event contract.Event) e
 	return nil
 }
 
-// Demote moves a member into the crew under another one, which takes over its jobs and host grants. It returns that member.
+// Demote moves a member into the crew under another one, which takes over its jobs and grants. It returns that member.
 func (s *Store) Demote(ctx context.Context, event contract.Event) (contract.SessionID, error) {
 	body := event.Body.(contract.CouncilChanged)
 	err := s.Write(ctx, func(tx *sql.Tx) error {
@@ -272,7 +272,7 @@ func (s *Store) Demote(ctx context.Context, event contract.Event) (contract.Sess
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET parent=? WHERE id=?", body.Parent, body.Session); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE grants SET to_id=? WHERE to_kind='session' AND to_id=? AND kind='hostexec' AND revoked_at IS NULL AND expired_at IS NULL", body.Parent, body.Session); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE grants SET to_id=? WHERE to_kind='session' AND to_id=? AND kind IN ('hostexec','ask-owner') AND revoked_at IS NULL AND expired_at IS NULL", body.Parent, body.Session); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE subscriptions SET wake_id=? WHERE wake_kind='session' AND wake_id=? AND scope=?", body.Parent, body.Session, contract.ScopeRoom); err != nil {

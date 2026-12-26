@@ -29,8 +29,7 @@ func (s *Store) InsertGrant(tx *sql.Tx, g contract.Grant) error {
 	return err
 }
 
-// sharedGrant says that a grant is a session's own or, for a member, any member's of the grant's room: members have the same
-// hosts.
+// sharedGrant says that a grant is a session's own or, for a member, any member's in the same room.
 func sharedGrant(session string) string {
 	return `(to_id=` + session + ` OR EXISTS (SELECT 1 FROM sessions a JOIN sessions b ON b.room=a.room WHERE a.id=grants.to_id AND b.id=` + session + ` AND a.parent IS NULL AND b.parent IS NULL AND a.closed_at IS NULL AND b.closed_at IS NULL))`
 }
