@@ -2,16 +2,21 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/sandboxmcp"
+	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -145,7 +150,7 @@ func TestExecRefusesWhatItCannotRun(t *testing.T) {
 func TestExecTakesABlankFieldAsNone(t *testing.T) {
 	for _, agent := range []bool{false, true} {
 		b := newScriptBox(t).forAgent(agent)
-		for _, box := range []compute.Dispatcher{b.exec.Bind(b.scope), olderBox{b.exec.Bind(b.scope)}} {
+		for _, box := range []compute.Dispatcher{b.exec.Bind(b.scope), newOlderBox(newScriptBox(t).forAgent(agent))} {
 			for want, args := range map[string]map[string]any{
 				"script ran":  {"command": " \n", "code": `text("script ran")`, "host": "", "cwd": "", "timeout": 0},
 				"command ran": {"command": "echo command ran", "code": " \n", "host": "", "cwd": "", "timeout": 0},
@@ -189,21 +194,53 @@ func TestScriptTakesOtherNames(t *testing.T) {
 	b.want(`text(ALL_TOOLS.filter(t => /^(tools\.|dyna\.post$)/.test(t.name) && /\b(cmd|mention|message|id)\??:/.test(t.arguments)).length)`, "0\n")
 }
 
-// olderBox runs scripts but no commands, as a box does that started before exec took one.
-type olderBox struct{ compute.Dispatcher }
+// olderBox is a box that started before exec took a command, behind the server every real box runs. It reaches the server as
+// the engine does: each request has an ID of its own, and one that stops waiting cancels its call.
+type olderBox struct {
+	server  *compute.Server
+	scope   contract.ToolScope
+	answers sync.Map // request ID -> chan contract.ComputeAnswerRequest
+}
 
-func (o olderBox) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
-	var args struct{ Code string }
-	if json.Unmarshal(req.Args, &args) != nil || args.Code == "" {
-		return contract.ToolResult{Error: "code is required (fields: code, title)"}
+func newOlderBox(b *scriptBox) *olderBox {
+	script := b.exec.Script
+	b.exec.Script = func(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest) contract.ToolResult {
+		var args struct{ Code string }
+		if json.Unmarshal(req.Args, &args) != nil || strings.TrimSpace(args.Code) == "" {
+			return contract.ToolResult{Error: "code is required (fields: code, title)"}
+		}
+		return script(ctx, scope, req)
 	}
-	return o.Dispatcher.Call(ctx, req)
+	o := &olderBox{scope: b.scope}
+	o.server = &compute.Server{Executor: b.exec, Workspace: "ws", Dir: b.scope.Dir, Answer: func(_ context.Context, answer contract.ComputeAnswerRequest) error {
+		if waiting, ok := o.answers.Load(answer.ID); ok {
+			waiting.(chan contract.ComputeAnswerRequest) <- answer
+		}
+		return nil
+	}}
+	return o
+}
+
+func (o *olderBox) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+	id, answered := rand.Text(), make(chan contract.ComputeAnswerRequest, 1)
+	o.answers.Store(id, answered)
+	o.server.Handle(context.Background(), contract.ComputeCall{ID: id, Workspace: "ws", Scope: o.scope, Turn: req.Turn, Tool: &req})
+	select {
+	case answer := <-answered:
+		if answer.Error != nil {
+			return contract.ToolResult{Error: answer.Error.Message}
+		}
+		return *answer.Tool
+	case <-ctx.Done():
+		o.server.Handle(context.Background(), contract.ComputeCall{ID: rand.Text(), Workspace: "ws", Scope: o.scope, Turn: req.Turn, Cancel: req.Call})
+		return contract.ToolResult{Error: ctx.Err().Error()}
+	}
 }
 
 func TestExecCommandInAnOlderBox(t *testing.T) {
 	for _, agent := range []bool{false, true} {
 		b := newScriptBox(t).forAgent(agent)
-		older := olderBox{b.exec.Bind(b.scope)}
+		older := newOlderBox(b)
 		text, failed := sendTo(t, older, agent, map[string]any{"command": awkward + "\nexit 3", "title": "Odd text"})
 		if failed || !strings.Contains(text, "${HOME} `x` \\n \\\\ \"'") || !strings.Contains(text, "exit 3]") {
 			t.Fatalf("agent %v: %v %s", agent, failed, text)
@@ -236,6 +273,59 @@ func TestExecCommandInAnOlderBox(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(b.scope.Dir, "ran")); err == nil {
 			t.Errorf("agent %v: a refused call ran", agent)
+		}
+	}
+}
+
+// The command keeps the model's call as its root, is a job under its own words, and stops with its turn as it does in a
+// current box: a session's goes on as a job, and a workflow agent's is killed.
+func TestStoppingACommandInAnOlderBox(t *testing.T) {
+	for _, agent := range []bool{false, true} {
+		b := newScriptBox(t).forAgent(agent)
+		tool := execTool(newOlderBox(b), agent)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		answered := make(chan contract.ToolResult, 1)
+		go func() {
+			answered <- tool.Run(ctx, contract.ToolRequest{Turn: "turn_1", Call: "call_1", Root: "root_1", Tool: "exec",
+				Args: json.RawMessage(`{"command":"echo $` + contract.ToolCallIDEnv + ` $$ > began.new; mv began.new began; exec sleep 60\n# more"}`)})
+		}()
+		var root string
+		var pid int
+		for deadline := time.Now().Add(10 * time.Second); pid == 0; time.Sleep(10 * time.Millisecond) {
+			if data, err := os.ReadFile(filepath.Join(b.scope.Dir, "began")); err == nil {
+				_, _ = fmt.Sscan(string(data), &root, &pid)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("agent %v: the command did not begin", agent)
+			}
+		}
+		if root != "root_1" {
+			t.Errorf("agent %v: the command ran under %q", agent, root)
+		}
+		cancel()
+		select {
+		case <-answered:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("agent %v: the call did not stop", agent)
+		}
+		if !agent {
+			list, err := b.jobs.Job(t.Context(), shell.JobCall{Action: "list"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			jobs := list.(shell.Jobs).Jobs
+			if len(jobs) != 1 || jobs[0].Status != "running" || !strings.HasPrefix(jobs[0].Description, "echo $") || strings.Contains(jobs[0].Description, "more") {
+				t.Fatalf("jobs %+v", jobs)
+			}
+			if _, err := b.jobs.Job(t.Context(), shell.JobCall{Action: "stop", Job: jobs[0].Job}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for deadline := time.Now().Add(10 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("agent %v: the command still runs", agent)
+			}
 		}
 	}
 }
