@@ -155,6 +155,9 @@ func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID,
 			} else {
 				frame += " This sender is not on the team: this turn can only read and answer in this channel."
 			}
+		} else {
+			// Service.reached drops the names in such a turn's text.
+			frame += " In this turn an @name in your text reaches nobody, @user included: use dyna post for that."
 		}
 		files, described := s.attachedFiles(event, b.Files)
 		if len(files) > 0 {
