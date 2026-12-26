@@ -152,6 +152,24 @@ func TestAMemberThatCannotReceiveIsSkipped(t *testing.T) {
 	}
 }
 
+// A helper reaches every member, not only its parent, and still no helper of another member.
+func TestAHelperReachesEveryMember(t *testing.T) {
+	r := setupCouncil(t)
+	for _, member := range []contract.SessionID{r.a, r.b, r.c} {
+		if to := r.post(as(r.worker), contract.PostRequest{Text: "Please look", Mentions: []string{r.session(member).Name}}); to != member {
+			t.Fatalf("the post went to %s, not %s", to, member)
+		}
+	}
+	other, e := r.s.SessionStart(r.ctx, as(r.b), contract.SessionStartRequest{Room: r.room, Profile: "test"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, e = r.s.Post(r.ctx, as(r.worker), contract.PostRequest{Room: r.room, Text: "Please look", Mentions: []string{r.session(other.Session).Name}})
+	if e == nil || e.Code != contract.ErrForbidden || !strings.Contains(e.Message, "any member of the council") {
+		t.Fatalf("another member's helper: %+v", e)
+	}
+}
+
 func TestAMemberReadsWhatWasSaidWithoutIt(t *testing.T) {
 	r := setupCouncil(t)
 	first := r.post(ari, contract.PostRequest{Text: "Look at the build"})
