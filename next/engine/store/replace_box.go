@@ -34,7 +34,7 @@ type RetainedAllocation struct {
 
 var (
 	ErrReplacementStop    = errors.New("the disconnected box has an unfinished turn; request session stop first to abandon that attempt without replaying it")
-	ErrReplacementRuntime = errors.New("the unfinished turn is not a confirmed local turn; the runtime must settle it before replacing the box")
+	ErrReplacementRuntime = errors.New("the runtime must settle the unfinished turn or retire its unbound worker before replacing the box")
 	errReplacementChanged = errors.New("replacement snapshot changed")
 	ErrReplacementBusy    = errors.New("a turn, job, workflow or operation is still active")
 	ErrReplacementLegacy  = errors.New("switch to a non-agy profile and finish any pending handoff before replacing the box")
@@ -61,7 +61,9 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
 	if s.volumeRemovals[old.ID] != nil || old.State != contract.BoxFailed && old.State != contract.BoxStopped && old.State != contract.BoxLost {
 		return p, false, nil
 	}
-	var busy, pending, stoppedAgy, worker, eligible bool
+	// A parked session worker belongs to its conversation, not the compute box.
+	// Only its current generation may stay, and never across an open turn.
+	var busy, pending, stoppedAgy, unsafeWorker, eligible bool
 	err := tx.QueryRowContext(ctx, `SELECT s.profile,b.want,
  s.shell_jobs>0
  OR EXISTS(SELECT 1 FROM agents WHERE session=s.id AND state='running')
@@ -72,13 +74,15 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
  EXISTS(SELECT 1 FROM session_handoffs WHERE session=s.id),
  b.state='stopped' AND b.harness='agy' AND b.launch_gen<s.handoff
  AND NOT EXISTS(SELECT 1 FROM box_workspaces WHERE box=b.id AND conversations),
- EXISTS(SELECT 1 FROM runtime_workers WHERE session=s.id),
+ EXISTS(SELECT 1 FROM runtime_workers w WHERE w.session=s.id AND (
+ w.agent<>'' OR EXISTS(SELECT 1 FROM turns t WHERE t.session=s.id AND t.ended_at IS NULL)
+ OR NOT EXISTS(SELECT 1 FROM session_conversations c WHERE c.session=s.id AND c.generation=w.generation))),
  EXISTS(SELECT 1 FROM hosts h JOIN host_registrations reg ON reg.host=h.name AND reg.ssh=h.ssh AND reg.closed_at=0 WHERE h.name=? AND h.name<>b.host AND h.state='ready' AND h.create_problem='' AND h.box='' AND h.agents AND NOT h.exec_only
  AND (h.pool<>'' OR NOT EXISTS(SELECT 1 FROM host_rooms WHERE host=h.name) OR EXISTS(SELECT 1 FROM host_rooms WHERE host=h.name AND room=s.room))
  AND (json_array_length(r.only_hosts)=0 OR EXISTS(SELECT 1 FROM json_each(r.only_hosts) WHERE value=coalesce(nullif(h.pool,''),h.name))))
  FROM boxes b JOIN sessions s ON s.id=b.session JOIN rooms r ON r.id=s.room
  WHERE b.id=? AND b.session=? AND s.room=? AND coalesce(b.host,'')=? AND b.image=? AND b.updated_at=? AND b.reason=? AND b.slice=? AND b.created_at=? AND b.state=? AND b.size=? AND b.gpu_gib=? AND b.want IN ('run','stop')
- AND s.state='open' AND s.closed_at IS NULL AND r.state='open' AND r.paused_at IS NULL`, target, old.ID, old.Session, old.Room, old.Host, old.Image, old.Updated.UnixMilli(), old.Reason, old.Slice, old.PlacedAt.UnixMilli(), old.State, old.Size.Name, old.GPU).Scan(&p.Profile, &p.Want, &busy, &p.Handoff, &p.Launch, &pending, &stoppedAgy, &worker, &eligible)
+ AND s.state='open' AND s.closed_at IS NULL AND r.state='open' AND r.paused_at IS NULL`, target, old.ID, old.Session, old.Room, old.Host, old.Image, old.Updated.UnixMilli(), old.Reason, old.Slice, old.PlacedAt.UnixMilli(), old.State, old.Size.Name, old.GPU).Scan(&p.Profile, &p.Want, &busy, &p.Handoff, &p.Launch, &pending, &stoppedAgy, &unsafeWorker, &eligible)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return p, false, nil
@@ -90,7 +94,7 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
 		return p, false, ErrReplacementLegacy
 	case old.Host == "":
 		return p, false, ErrReplacementSource
-	case worker:
+	case unsafeWorker:
 		return p, false, ErrReplacementRuntime
 	case !eligible:
 		return p, false, ErrReplacementHost
