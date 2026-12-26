@@ -145,7 +145,7 @@ func postWithHeaders(ctx context.Context, client *http.Client, path string, turn
 		}
 		switch err.(type) {
 		case *json.SyntaxError, *json.UnmarshalTypeError:
-			return nil, err
+			return nil, fmt.Errorf("the answer to this call was malformed, so its outcome is unknown: %w", err)
 		}
 		return nil, lostAnswer{fmt.Errorf("the answer to this call was cut off, so its outcome is unknown: %w", err)}
 	}

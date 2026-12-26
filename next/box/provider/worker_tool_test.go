@@ -134,6 +134,9 @@ func TestWorkerBoxCallStopsWaiting(t *testing.T) {
 				if got.Error == "" || attempts.Load() != want || time.Since(start) != wait {
 					t.Fatalf("%+v, attempts %d, waited %v", got, attempts.Load(), time.Since(start))
 				}
+				if mode != "refused" && !strings.Contains(got.Error, "outcome is unknown") {
+					t.Error(got.Error)
+				}
 				if mode == "cancel" && !strings.Contains(got.Error, "canceled") {
 					t.Error(got.Error)
 				}
