@@ -466,6 +466,16 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 			if _, err := reroute(ctx, tx, event.From, &d); err != nil {
 				return err
 			}
+			// A last message that calls a child by its own name asks it something, as a post does, so its answer comes back.
+			if slices.ContainsFunc(output.Named, func(n contract.FinalReply) bool { return n.Asks && n.Reply.Target == reply.Reply.Target }) {
+				up, err := NoticeReply(ctx, tx, d.To.Session)
+				if err != nil {
+					return err
+				}
+				if up.Target == event.From {
+					d.Reply = up
+				}
+			}
 			if err := s.InsertDelivery(ctx, tx, seq, event.Body, d); err != nil {
 				return err
 			}
