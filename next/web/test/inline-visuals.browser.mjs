@@ -56,12 +56,15 @@ try {
   await page.waitForFunction(() => document.querySelector('iframe[title="Report"]').offsetHeight === 128);
   const visual = page.locator(".visual").last();
   assert.equal(await visual.locator(".actions").evaluate(node => getComputedStyle(node).opacity), "1");
+  const toolbarClear = () => visual.evaluate(node => node.querySelector(".actions").getBoundingClientRect().bottom <= node.querySelector("iframe").getBoundingClientRect().top);
+  assert.ok(await toolbarClear());
   await visual.getByTitle("Source").click();
   await page.waitForFunction(html => document.querySelector(".source")?.textContent === html, html);
   await visual.getByTitle("Source").click();
   await visual.getByTitle("Expand").click();
   await page.locator("dialog:modal").waitFor();
-  assert.equal(await apply.evaluate(() => innerHeight), 844);
+  assert.ok(await toolbarClear());
+  assert.equal(await apply.evaluate(() => innerHeight), 844 - 44);
   await apply.evaluate(node => node.style.height = "180px");
   await apply.evaluate(async () => {
     await new Promise(requestAnimationFrame);

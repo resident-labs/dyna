@@ -94,4 +94,36 @@ for (const finished of [false, true]) {
   await page.locator("details.entry summary").filter({ hasText: "ls" }).waitFor();
   await page.close();
 }
+// A phone needs the file name even before opening an edit. Closing it near the end must not move the row.
+{
+  const page = await browser.newPage({ viewport: { width: 320, height: 844 }, hasTouch: true });
+  page.setDefaultTimeout(5000);
+  const path = "src/components/landing/hero/NewsletterSignupForm.svelte";
+  const items = [
+    { turn: "dm", id: "intro", kind: "text", at, text: "Checking the signup form.\n\n".repeat(12) },
+    { turn: "dm", id: "edit", index: 1, kind: "tool", tool: "edit", at, ended, arguments: JSON.stringify({ path }), diff: "+  width: 100%;\n".repeat(60) },
+  ];
+  await page.route("**/v1/**", route => route.fulfill({ json: { turns: [{ id: "dm", started: at, items }] } }));
+  await page.goto("http://localhost:5173/test/workflow-data.html?transcript");
+  const summary = page.locator("details.entry summary"), thread = page.locator(".thread-frame > .thread");
+  await summary.waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  assert.ok((await summary.boundingBox()).height >= 44);
+  assert.equal((await summary.innerText()).trim(), "NewsletterSignupForm.svelte");
+  await summary.tap();
+  assert.equal(await summary.locator(".target").innerText(), path);
+  await page.getByRole("button", { name: "Show all", exact: true }).tap();
+  await summary.evaluate(node => node.scrollIntoView({ block: "center" }));
+  const latest = page.getByRole("button", { name: "Jump to latest" });
+  await latest.waitFor();
+  const viewport = await thread.boundingBox();
+  assert.ok((await latest.boundingBox()).y >= viewport.y + viewport.height);
+  const before = (await summary.boundingBox()).y;
+  await summary.tap();
+  await latest.waitFor({ state: "hidden" });
+  assert.equal((await summary.boundingBox()).y, before);
+  await thread.evaluate(node => node.scrollTop = 0);
+  await page.waitForFunction(() => document.querySelector(".thread").scrollHeight === document.querySelector(".thread").clientHeight);
+  await page.close();
+}
 await browser.close();
