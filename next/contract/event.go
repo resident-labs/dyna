@@ -381,6 +381,7 @@ type TranscriptChanged struct {
 type FinalReply struct {
 	Reply  ReplyChannel `json:"reply"`
 	Posted EventID      `json:"posted,omitempty"`
+	Asks   bool         `json:"-"` // a last message calls Target by its own name, so a child of the sender answers it
 }
 
 type Usage struct {

@@ -210,6 +210,7 @@ type mention struct {
 	name     string
 	sessions []contract.SessionID
 	room     contract.RoomID
+	own      bool // the name is one session's own, not a group's
 }
 
 // named finds whom text names, and whether it names the user. A name nobody has is plain text.
@@ -253,13 +254,13 @@ func (s *Service) named(ctx context.Context, session store.Session, text string)
 					return nil, false, err
 				}
 			}
-			sessions, _ := tree.Resolve(session.ID, address, ids)
+			sessions, group := tree.Resolve(session.ID, address, ids)
 			sessions = slices.DeleteFunc(sessions, func(id contract.SessionID) bool { return id == session.ID })
 			if len(sessions) == 0 && other == "" {
 				continue
 			}
 			if !slices.ContainsFunc(mentions, func(m mention) bool { return m.name == name || other != "" && m.room == other }) {
-				mentions = append(mentions, mention{name, sessions, other})
+				mentions = append(mentions, mention{name, sessions, other, !group})
 			}
 			break
 		}
@@ -357,7 +358,7 @@ func (s *Service) namedReplies(ctx context.Context, session store.Session, turn 
 			rooms = append(rooms, to.name)
 		}
 		for _, id := range to.sessions {
-			replies = append(replies, contract.FinalReply{Reply: contract.ReplyChannel{Kind: contract.ReplyFinal, Target: contract.Principal{Kind: contract.PrincipalSession, Session: id}, Home: contract.Conversation{Kind: contract.ConversationFeed}}})
+			replies = append(replies, contract.FinalReply{Reply: contract.ReplyChannel{Kind: contract.ReplyFinal, Target: contract.Principal{Kind: contract.PrincipalSession, Session: id}, Home: contract.Conversation{Kind: contract.ConversationFeed}}, Asks: to.own})
 		}
 	}
 	if len(rooms) > 0 {
