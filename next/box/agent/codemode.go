@@ -233,7 +233,11 @@ func (r *scriptRun) runToEnd(ctx context.Context, code, title string) contract.T
 func (r *scriptRun) result(text string, answer shell.Result) contract.ToolResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	details, err := json.Marshal(map[string]any{"calls": r.calls})
+	fields := map[string]any{"calls": r.calls}
+	if answer.WakeSkipped {
+		fields["wake_skipped"] = true // the engine wakes the session if it drops this answer
+	}
+	details, err := json.Marshal(fields)
 	if err != nil {
 		return contract.ToolResult{Error: err.Error()}
 	}
@@ -616,7 +620,7 @@ func workspaceFunctions(files compute.Dispatcher, scope contract.ToolScope) []sc
 				if err := json.Unmarshal(args, &call); err != nil {
 					return nil, err
 				}
-				return r.tool.jobs.Job(ctx, call)
+				return r.tool.jobs.ScriptJob(ctx, r.out, call)
 			}
 			result := files.Call(ctx, r.request(tool.Name, args))
 			var text []string

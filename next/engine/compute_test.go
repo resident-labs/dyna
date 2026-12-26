@@ -571,6 +571,26 @@ func TestADroppedJobEndWakesTheSession(t *testing.T) {
 	}
 }
 
+// A script that read a job's end says so in its details, so its lost answer wakes the session too. Any other script's does not.
+func TestADroppedScriptAnswerWithAJobEndWakesTheSession(t *testing.T) {
+	s, _, session, ctx := setup(t)
+	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session}
+	for id, details := range map[string]string{"compute_end": `{"calls":[],"wake_skipped":true}`, "compute_plain": `{"calls":[]}`} {
+		result := contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: id + " built"}}, Details: json.RawMessage(details)}
+		if _, problem := s.ComputeAnswer(ctx, caller, contract.ComputeAnswerRequest{ID: id, Tool: &result}); problem != nil {
+			t.Fatal(problem)
+		}
+	}
+	var wakes int
+	var text string
+	if err := s.store.Read().QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(MAX(CAST(e.body AS TEXT)),'') FROM deliveries d JOIN events e ON e.seq=d.seq WHERE e.type='session.notice' AND d.wake=1 AND d.to_id=?`, session).Scan(&wakes, &text); err != nil {
+		t.Fatal(err)
+	}
+	if wakes != 1 || !strings.Contains(text, "compute_end built") {
+		t.Fatalf("%d wakes, %s", wakes, text)
+	}
+}
+
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

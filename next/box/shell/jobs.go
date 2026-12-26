@@ -184,6 +184,10 @@ type job struct {
 	background    bool
 	waiting       int                 // job output calls waiting for the end
 	answered      bool                // one of them got the end
+	followers     []*job              // the scripts that asked for its output while it ran
+	follows       *job                // the job a script asked for last
+	asking        int                 // a script's job output calls running
+	ends          []*job              // the followed jobs whose end a script has read
 	aside         *contract.Interrupt // the sender whose message ended the foreground wait
 	stopped       bool
 	timedOut      int            // the timeout in seconds, when it stopped the job
@@ -481,18 +485,46 @@ func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 	s.mu.Unlock()
 	s.follow(j, r)
 	stepped := false
-	select {
-	case <-j.done:
-		if host, ok := j.proc.(*hostProcess); ok && host.refused != nil {
-			s.forget(j)
-			return nil, refusal{*host.refused}
+	limit := s.cfg.After(foregroundLimit)
+	var longest <-chan time.Time
+	var ended <-chan struct{} // the job a script waits for
+wait:
+	for {
+		select {
+		case <-j.done:
+			if host, ok := j.proc.(*hostProcess); ok && host.refused != nil {
+				s.forget(j)
+				return nil, refusal{*host.refused}
+			}
+			return j, nil
+		case <-limit:
+			other := j.waitsFor()
+			if other == nil {
+				select {
+				case <-ended: // at this very moment
+					limit, ended = s.cfg.After(foregroundLimit), nil
+					continue
+				default:
+					break wait
+				}
+			}
+			if longest == nil {
+				longest = s.cfg.After(followLimit - foregroundLimit)
+			}
+			limit, ended = s.cfg.After(foregroundLimit), other.done
+		case <-ended:
+			// The script gets as long again for what it does with the result.
+			limit, ended = s.cfg.After(foregroundLimit), nil
+		case <-longest:
+			break wait
+		case <-aside.done:
+			stepped = true
+			break wait
+		case <-j.noted:
+			break wait
+		case <-cancel:
+			break wait
 		}
-		return j, nil
-	case <-s.cfg.After(foregroundLimit):
-	case <-aside.done:
-		stepped = true
-	case <-j.noted:
-	case <-cancel:
 	}
 	j.mu.Lock()
 	j.background = !j.finished
@@ -546,7 +578,10 @@ func (s *Server) begin(r Run) (*job, error) {
 	j := s.newJob(r, s.cfg.now())
 	switch {
 	case r.Script != nil:
-		j.proc = startScript(r.Script, j)
+		j.proc = startScript(func(ctx context.Context, out io.Writer) int {
+			defer j.tellEnds()
+			return r.Script(ctx, out)
+		}, j)
 	case r.Host != "":
 		j.proc = s.startHost(r, j)
 	default:
@@ -716,6 +751,7 @@ func (s *Server) report(j *job) {
 		default:
 		}
 	}
+	told := s.told(j)
 	j.mu.Lock()
 	text := Mask(string(j.output)) // mask first: cutting first could split a token
 	tail := strings.ToValidUTF8(text[max(0, len(text)-tailLimit):], "")
@@ -725,8 +761,8 @@ func (s *Server) report(j *job) {
 		}
 		tail += "[" + timeoutNote(j.timedOut) + "]"
 	}
-	// Clear the job without a second wake if the agent stopped it, job output returned its end or the engine already sent the result.
-	silent := j.stopped && j.timedOut == 0 || j.answered || host != nil && host.notified
+	// Clear the job without a second wake if the agent stopped it, job output or a script returned its end, or the engine already sent the result.
+	silent := j.stopped && j.timedOut == 0 || j.answered || told || host != nil && host.notified
 	req := contract.ShellJobEndedRequest{Job: j.id, Description: j.description, End: j.end, ExitCode: j.exit, Tail: tail, Silent: silent}
 	j.mu.Unlock()
 	for delay := retryStart; s.cfg.Report(req) != nil; delay = min(delay*2, retryMax) {
