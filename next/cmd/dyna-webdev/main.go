@@ -970,6 +970,14 @@ func seedRoom(ctx context.Context, s *engine.Service, st *store.Store, posts, ag
 	if _, e := s.QuestionAsk(ctx, asker, contract.QuestionAskRequest{Text: "Should the retry hint show when the next attempt runs, or only say that one is coming?", Meanwhile: "Writing the tests for the backoff, which hold either way."}); e != nil {
 		log.Fatal(e.Message)
 	}
+	if _, e := s.TodoSet(ctx, asker, contract.TodoSetRequest{Steps: []contract.TodoStep{
+		{Text: "Find out when a sync tries again", State: contract.TodoDone},
+		{Text: "Test the wait between two tries", State: contract.TodoDoing},
+		{Text: "Write the hint people see while they wait", State: contract.TodoWaiting, For: "@user"},
+		{Text: "Show the hint in the sync status", State: contract.TodoOpen},
+	}}); e != nil {
+		log.Fatal(e.Message)
+	}
 	post := func(p contract.Principal, r contract.PostRequest) {
 		r.Room = room.Room
 		if _, e := s.Post(ctx, p, r); e != nil {

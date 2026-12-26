@@ -906,9 +906,9 @@
         {#if closed && !missing}<span class="count">closed</span>{:else if word && !missing}<span class="count word" class:asks={shown === "waiting"} title={word === "Asleep" ? "Wakes on your next message" : word}>{word}</span>{/if}
         {#if store?.ready && !session}<span class="count narrow">{count(store.members.length, "session")}</span>{/if}</span>
       {#if store && !unavailable}
+        {#if !session}<FeedDepthControl phone={phone.current} value={feedDepth} onchange={chooseDepth} {commentary} oncommentary={chooseCommentary} tight={mainWidth <= 700} />{/if}
+        <span class="session-spacer"></span>
         {#if room}<VoiceWidget {room} name={roomName} {composer} />{/if}
-        {#if !session}<FeedDepthControl value={feedDepth} onchange={chooseDepth} {commentary} oncommentary={chooseCommentary} tight={mainWidth <= 700} />{/if}
-        {#if session}<span class="session-spacer"></span>{/if}
         {#if session && !closed && attention.can("computers") && store.boxes.get(session) === "ready"}<button type="button" class="tool" aria-label="Computer" title={watching === session ? "Show this session's computer" : "Open this session's computer"} aria-pressed={watching === session} onclick={event => watch(session, event.currentTarget)}><Icon name="monitor" /></button>{/if}
         {#key session}<HeaderActions {store} {session} {attention} {closed} phone={phone.current} {paused} panelShown={panelShown} requestsOpen={section === "requests"}
           bind:roomMenu bind:requestsButton bind:toggle
@@ -1132,6 +1132,8 @@
     .heading .count { font-size: 12.5px; }
     /* Sessions already has its count; leave room for the feed filter on a phone. */
     .heading .narrow { display: none; }
+    /* The controls' own touch areas space them, so the name gets the rest. */
+    main > header:not(.session-bar) { gap: 0; padding: 0 8px 0 16px; }
     /* The header keeps its width for the room's name: the faces and the count already say who works. */
     .scrim { position: fixed; inset: 0; z-index: 2; padding: 0; border: 0; background: var(--scrim); }
   }

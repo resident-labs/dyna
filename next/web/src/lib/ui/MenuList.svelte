@@ -6,9 +6,10 @@
   // Down move between entries, Home and End jump, Escape closes and refocuses the opener, and Tab leaves. The list is
   // fixed to the viewport beside its anchor, an element or a point's rect, so a panel's scroll area cannot clip it, and
   // it stays inside the viewport's edges. side picks the anchor edge it lines up with. note is a line above the entries.
-  let { label, items, keyOf, checked, row, anchor, side = "end", note, onchoose, onclose }: {
+  // toggles are entries that switch on and off by themselves, below a line, each with its state.
+  let { label, items, keyOf, checked, row, anchor, side = "end", note, toggles = {}, onchoose, onclose }: {
     label: string; items: T[]; keyOf: (item: T) => string; checked?: string; row: Snippet<[T]>; anchor: HTMLElement | DOMRect;
-    side?: "start" | "end"; note?: string; onchoose: (key: string) => void; onclose: (refocus: boolean) => void;
+    side?: "start" | "end"; note?: string; toggles?: Record<string, boolean>; onchoose: (key: string) => void; onclose: (refocus: boolean) => void;
   } = $props();
   let list: HTMLDivElement | undefined = $state();
   const entries = () => Array.from(list?.querySelectorAll<HTMLButtonElement>("[role^=menuitem]") ?? []);
@@ -38,8 +39,8 @@
 
 <div class="list" role="menu" aria-label={label} tabindex="-1" bind:this={list} onkeydown={move}>
   {#if note}<p role="status">{note}</p>{/if}
-  {#each items as item (keyOf(item))}{@const key = keyOf(item)}<button type="button" role={checked === undefined ? "menuitem" : "menuitemradio"} aria-checked={checked === undefined ? undefined : key === checked} tabindex="-1" onclick={() => onchoose(key)}>
-    {@render row(item)}{#if key === checked}<Icon name="check" />{/if}</button>{/each}
+  {#each items as item (keyOf(item))}{@const key = keyOf(item)}{@const on = toggles[key]}<button type="button" class:toggle={on !== undefined} role={on !== undefined ? "menuitemcheckbox" : checked === undefined ? "menuitem" : "menuitemradio"} aria-checked={on ?? (checked === undefined ? undefined : key === checked)} tabindex="-1" onclick={() => onchoose(key)}>
+    {@render row(item)}{#if on ?? key === checked}<Icon name="check" />{/if}</button>{/each}
 </div>
 
 <style>
@@ -47,6 +48,8 @@
     background: var(--raised); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px var(--shadow-md); }
   p { margin: 0; padding: 6px 8px; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
   button { display: flex; align-items: start; justify-content: space-between; gap: 12px; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 13px; line-height: 18px; text-align: left; cursor: pointer; }
+  .toggle { position: relative; margin-top: 9px; }
+  .toggle::before { content: ""; position: absolute; inset: -5px -4px auto; border-top: 1px solid var(--line); }
   button :global(svg) { flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--muted); }
   /* Items have no border or ring of their own; a fill marks the hovered or focused one. */
   button:hover, button:focus { background: var(--selected); outline: none; }

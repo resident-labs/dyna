@@ -1,7 +1,7 @@
 // Ported from T3 Code (apps/web/src/components/chat/MessagesTimeline.logic.test.ts), MIT License, Copyright (c) 2026 T3 Tools Inc. See next/third_party/t3code/LICENSE.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { workingLine, compactionNote, summarizeWork, deriveTimelineGroups, finalTimelineItem, postDestination, timelineTailPosts, steerInput, timelineInput, timelineInputText, timelineSegments, formatTimelineDuration, mergeTimelineInputs, mergeTimelineItems, timelineItemRunning, withFinished, workFoldLabel, workLayout, foldInputRuns, engineEventsNote, attemptFailedNote } from "./timeline.ts";
+import { workingLine, compactionNote, summarizeWork, deriveTimelineGroups, finalTimelineItem, postDestination, timelineTailPosts, steerInput, timelineInput, timelineInputText, timelineSegments, formatTimelineDuration, mergeTimelineInputs, mergeTimelineItems, timelineItemRunning, withFinished, failedSteps, workFoldLabel, workLayout, foldInputRuns, engineEventsNote, attemptFailedNote } from "./timeline.ts";
 import type { TranscriptInput, TranscriptItem, TranscriptTurn } from "./contract.gen.ts";
 
 const steer = (id: string, at = ""): TranscriptItem => ({ id: `steer:${id}`, event: id, seq: 6, turn: "t", at, kind: "steer", from: { kind: "owner" } });
@@ -78,6 +78,15 @@ test("interleaved narration and work stay in their real order, with each run of 
     ["d", "later", "e"],
     ["last"],
   ]);
+});
+
+test("failed steps count each failed call, not its script again", () => {
+  const tool = toolAt("a", "2026-11-01T00:00:00Z");
+  const error = { tool: "bash", status: "error" as const };
+  assert.equal(failedSteps([tool]), 0);
+  assert.equal(failedSteps([{ ...tool, failed: true }]), 1);
+  assert.equal(failedSteps([{ ...tool, calls: [error] }]), 1);
+  assert.equal(failedSteps([{ ...tool, failed: true, calls: [error, error] }, { ...tool, failed: true }]), 3);
 });
 
 test("workFoldLabel counts tools and uses wall-clock span, or counts thoughts when there are no tools", () => {
