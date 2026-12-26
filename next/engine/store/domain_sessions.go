@@ -441,7 +441,7 @@ func (s *Store) RoomByName(ctx context.Context, name contract.RoomName) (contrac
 
 // HadName reports whether a session of the room has this name or had it before a rename, and is open or closed after since.
 func (s *Store) HadName(ctx context.Context, room contract.RoomID, name string, since time.Time) (had bool, err error) {
-	err = s.Read().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE room=?1 AND (name=?2 COLLATE NOCASE OR old_name=?2 COLLATE NOCASE) AND (closed_at IS NULL OR closed_at>?3))", room, name, since.UnixMilli()).Scan(&had)
+	err = s.Read().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE room=?1 AND ?2 COLLATE NOCASE IN (replace(name,' ','-'),replace(old_name,' ','-')) AND (closed_at IS NULL OR closed_at>?3))", room, contract.MentionName(name), since.UnixMilli()).Scan(&had)
 	return had, err
 }
 
