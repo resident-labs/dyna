@@ -34,6 +34,17 @@ test("commentary adds both sides of a DM to every audience, once, and never move
   assert.equal(next.kind === "post" && next.text, "final-4");
 });
 
+test("an agent's post that names @user is addressed to the owner, so every audience shows it", () => {
+  const said = (seq: number, text: string, mentions?: Principal[], more = {}): Event => ({ ...post(seq, session("deep"), []), body: { home: { kind: "feed" }, text, mentions, ...more } } as Event);
+  const events = [
+    said(1, "@user it's fixed"), said(2, "@user @worker it's fixed", [session("worker")]), said(3, "write `@user` for her", [session("worker")]),
+    said(4, "@user from elsewhere", [session("worker")], { source: { room: "room-b", roomName: "b" } }), { ...said(5, "@user me"), from: owner },
+  ];
+  const to = (mode: FeedDepth) => feedRows(events, { kind: "feed" }, [], 0, new Set(), { mode, depths }).flatMap(row => row.kind === "post" ? [[row.text.slice(0, 12), row.to]] : []);
+  assert.deepEqual(to("all").map(([, to]) => to), [[owner], [owner, session("worker")], [session("worker")], [session("worker")], []]);
+  assert.deepEqual(to("root").map(([text]) => text), ["@user it's f", "@user @worke", "@user me"]);
+});
+
 test("a final answer to a DM and to a lead shows in the DM's words wherever the lead's copy does not", () => {
   const ended = (posted?: string): Event => ({ id: "end", seq: 5, at: "2026-11-06T10:00:00Z", room: "room-a", from: { kind: "engine" }, type: "turn.ended", body: {
     session: "worker", turn: "t", outcome: "completed", final: "answer", usage: { model: "m", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },

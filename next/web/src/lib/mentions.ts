@@ -70,6 +70,9 @@ export function draftMentions(text: string, names: ReadonlySet<string>) {
   return { text: out, hits };
 }
 
+// Whether an agent's text names the owner. The post itself only lists the sessions it went to.
+export const namesUser = (text: string): boolean => text.includes("@user") && draftMentions(text, new Set(["user"])).hits.length > 0;
+
 export function parseMentions(draft: string, sessions: Iterable<{ name: string; parent?: string }>, oldNames: Iterable<string> = [], rooms: Iterable<string> = []): { text: string; mentions: string[] } {
   const open = [...sessions];
   const names = new Set([...oldNames, ...open.filter(mentionable).map(({ name }) => name)].map(mentionOf));

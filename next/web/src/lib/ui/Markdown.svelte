@@ -60,7 +60,7 @@
   let blocks = $derived((references ? messageBlocks(text) : [{ markdown: text }]).map(block => {
     if (!("markdown" in block)) return block;
     const parts = render(block.markdown);
-    const mentioned = parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : undefined, links().rooms);
+    const mentioned = parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : undefined, links().rooms, source?.from.kind === "owner");
     return { prose: showTextLinks(mentioned, { room: source ? links().room : undefined, references }) };
   }));
   let container: HTMLDivElement;
@@ -130,6 +130,7 @@
   /* A name in the text, as in Discord: its session's color on a soft tint. It stays inline, so it wraps with the text and never changes a line's height. */
   .markdown :global([data-mention]) { padding: 0 2px; border-radius: 6px; background: oklch(var(--id-face) var(--hue) / var(--id-alpha)); color: oklch(var(--id-name) var(--hue)); font-weight: 600; text-decoration: none; box-decoration-break: clone; }
   .markdown :global(:is([data-mention="everyone"], [data-mention^="council"]:not(a))) { color: var(--focus); background: color-mix(in srgb, var(--focus) 14%, transparent); }
+  .markdown :global(span[data-mention="user"]) { color: var(--attention); background: color-mix(in srgb, var(--attention) 14%, transparent); }
   .markdown :global(a[data-mention]:focus-visible) { outline: 2px solid var(--focus); outline-offset: 0; }
   @media (hover: hover) { .markdown :global(a[data-mention]:hover) { background: oklch(var(--id-face) var(--hue) / calc(var(--id-alpha) * 2)); } }
 </style>
