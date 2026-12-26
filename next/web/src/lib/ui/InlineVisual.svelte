@@ -129,7 +129,7 @@
 
 <svelte:window onmessage={receive} />
 <div class="visual">
-  <div class="frame" style:height="{height}px">
+  <div class="frame" style:--height="{height}px">
     <dialog bind:this={dialog} aria-label={label} onclose={closed}>
       <iframe bind:this={frame} title={label} src={url} class:concealed={!ready || source}
         sandbox="allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals"
@@ -156,6 +156,7 @@
 
 <style>
   .visual { width: 100%; min-width: 0; margin-block: 8px; }
+  .frame { height: var(--height); }
   dialog { display: block; position: relative; width: 100%; height: 100%; max-width: none; max-height: none; padding: 0; margin: 0; border: 0; background: transparent; color: var(--text); }
   dialog:modal { position: fixed; inset: 0; height: 100dvh; background: var(--bg); }
   iframe { display: block; width: 100%; height: 100%; border: none; color-scheme: inherit; }
@@ -175,7 +176,14 @@
     dialog:not(:hover) .actions:not(.shown):not(:has(:focus-visible)) { opacity: 0; pointer-events: none; }
   }
   @media (pointer:coarse) {
-    .frame { min-height: 56px; }
-    button { min-width: 40px; height: 40px; }
+    /* Touch has no hover. Give the controls their own row rather than covering the visual's controls. */
+    .frame { height: calc(max(56px, var(--height)) + 44px); }
+    dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+    dialog:modal { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    .actions { grid-row: 1; position: static; justify-self: end; padding: 0; border: 0; background: none; box-shadow: none; backdrop-filter: none; }
+    iframe, .source { grid-area: 2 / 1; min-width: 0; }
+    .source { position: static; padding: 12px; }
+    dialog:modal .confirm { position: static; grid-row: 3; }
+    button { min-width: 44px; height: 44px; }
   }
 </style>

@@ -52,9 +52,12 @@
 </script>
 
 {#snippet action(row: Row)}
+  {@const target = row.calls.map(call => call.target).filter(Boolean).join(", ")}
+  {@const base = target.lastIndexOf("/") + 1}
   <div class="call">
     <div class="call-line"><span class="slot"><TranscriptIcon kind={["run", "search", "read", "edit", "write"].includes(row.title.kind) ? row.title.kind : "read"} /></span>
-      <span>{row.title.kind === "tool" ? `Called ${row.title.verb.toLowerCase()}` : row.title.verb}</span><span class="target">{row.calls.map(call => call.target).filter(Boolean).join(", ")}</span>
+      <span>{row.title.kind === "tool" ? `Called ${row.title.verb.toLowerCase()}` : row.title.verb}</span>
+      <span class="target">{target.slice(0, base)}<wbr />{target.slice(base)}</span>
       {#if row.calls[0].status === "error"}<StatusPill tone="failed" label="Failed" word />{:else if row.calls[0].status === "cancelled"}<span>Stopped</span>{/if}
       {#if row.calls.some(call => call.durationMs !== undefined)}<span class="time">{formatTimelineDuration(row.calls.reduce((sum, call) => sum + (call.durationMs ?? 0), 0))}</span>{/if}
     </div>
@@ -112,4 +115,19 @@
   button:hover { color: var(--text); }
   button:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); }
   .more { margin-left: 30px; }
+  @media (pointer: coarse) {
+    summary, button { min-height: 44px; }
+    .copy { width: 44px; height: 44px; }
+    summary { display: grid; grid-template-columns: 24px auto auto 1fr 14px; row-gap: 0; padding-block: 4px; }
+    .title { grid-column: 2 / -2; }
+    details[open] .title { white-space: normal; overflow-wrap: anywhere; }
+    .chevron { grid-area: 1 / -2; }
+    .count { grid-area: 2 / 2; }
+    summary :global(.status) { grid-area: 2 / 3; }
+    summary .time { grid-area: 2 / 4; }
+    .call-line { align-items: baseline; }
+    .target { font-size: 12.5px; }
+    .body { margin-left: 0; }
+    .heading { margin-block: 4px; }
+  }
 </style>

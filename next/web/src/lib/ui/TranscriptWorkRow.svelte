@@ -117,10 +117,17 @@
       {/snippet}
     </CodemodeScript>
   {:else}
+  {@const file = title.kind === "read" || title.kind === "edit" || title.kind === "write"}
   <details class="entry" data-media-key={item.image?.item} ontoggle={event => toggle(item, event.currentTarget.open)}>
     <summary>
       <span class="slot">{#if running}<span class="spinner" aria-label="Working" role="img"></span>{:else}{#if ["run", "search", "read", "edit", "write"].includes(title.kind)}<TranscriptIcon kind={title.kind} />{:else}<Icon name={icons[title.kind]} size={16} />{/if}{/if}</span>
-      {#if running}<span class="target" title={title.full}>{activeVerb(title.kind, title.verb)} {title.target}</span>{:else if title.kind === "run" || title.kind === "edit" || title.kind === "write"}<span class="target" title={title.full}>{title.target || title.verb}</span>{:else}<span class="target" title={title.full}>{title.verb} {title.target}</span>{/if}
+      <span class="target" class:file title={title.full}>
+        {#if running}{activeVerb(title.kind, title.verb)}{:else if !title.target || !["run", "edit", "write"].includes(title.kind)}{title.verb}{/if}
+        {#if file && title.full}
+          {@const base = title.full.endsWith("/") ? 0 : title.full.lastIndexOf("/") + 1}
+          <span class="short">{title.target}</span><span class="path"><span class="directory">{title.full.slice(0, base)}<wbr /></span>{title.full.slice(base)}</span>
+        {:else}{title.target}{/if}
+      </span>
       {#if item.image}{@const media = readMedia(session, item.turn, item.at, title.full, item.image)}<ReadThumb src={media.src} name={media.attachments[0].name} onopen={() => onmedia(media.key)} />{/if}
       <span class="time">{running ? elapsed(item.at, now) : stepTime({ started: item.at, ended: item.ended })}</span>
       {#if item.failed}<StatusPill tone="failed" label="Failed" word />{/if}
@@ -194,7 +201,6 @@
   /* Folded, the whole row is the button's target; open, the text stays selectable and its links work. */
   .thought.folds:not(.open) .thought-fold::after { content: ""; position: absolute; inset: 0; }
   .thought.folds:not(.open):hover { color: var(--text); background: var(--hover); }
-  @media (hover: none) { .thought-fold { width: 40px; height: 40px; margin: -8px; } }
   summary { display: flex; align-items: center; min-height: 24px; gap: 6px; cursor: pointer; list-style: none; border-radius: 6px; }
   summary::-webkit-details-marker { display: none; }
   summary:hover { color: var(--text); background: var(--hover); }
@@ -204,6 +210,7 @@
   details[open] > summary .entry-chevron { transform: rotate(90deg); margin-left: 0; }
   details:not([open]) > summary .time { display: none; }
   .target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .path { display: none; }
   .content { margin-left: 30px; padding: 4px 0; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.625 var(--mono); }
   .fields { padding: 2px 0; }
@@ -219,5 +226,17 @@
   button:hover { color: var(--text); }
   .spinner { width: 12px; height: 12px; border: 1.5px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: spin 1s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  @media (pointer: coarse) {
+    summary, button, .group-heading.thoughts { min-height: 44px; }
+    .thought.folds { min-height: 44px; }
+    .thought-fold { width: 44px; height: 44px; }
+    .thought.folds:not(.open) { align-items: center; }
+    .target.file { white-space: normal; overflow-wrap: anywhere; }
+    .short, details:not([open]) .directory { display: none; }
+    .path { display: inline; }
+    .content { margin-left: 0; }
+    pre { font-size: 12.5px; }
+    .diff span { padding-left: 2ch; text-indent: -2ch; }
+  }
   @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 </style>
