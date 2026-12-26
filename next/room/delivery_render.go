@@ -121,17 +121,7 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 		}
 		return withContinue("Your box was recreated after it failed. This conversation is restored, but the old volume is gone: files under /box that you did not push are lost.", b.Unfinished), nil
 	case contract.SessionStarted:
-		var parts []string
-		if b.Goal != "" {
-			parts = append(parts, "Goal: "+b.Goal)
-		}
-		if b.DoneWhen != "" {
-			parts = append(parts, "Done when: "+b.DoneWhen)
-		}
-		if b.Brief != "" {
-			parts = append(parts, b.Brief)
-		}
-		return strings.Join(parts, "\n\n"), nil
+		return b.Text(), nil
 	case contract.GoalSet:
 		text := fmt.Sprintf("Goal %s is yours: %s", b.Goal, b.Text)
 		if b.DoneWhen != "" {

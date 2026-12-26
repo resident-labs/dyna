@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +88,36 @@ func TestARoomNameReachesItsCouncil(t *testing.T) {
 	}
 	if body := event.Body.(contract.PostCreated); len(body.Rooms) != 1 || body.Rooms[0] != tools || len(body.Mentions) != 1 || body.Mentions[0].Session != member {
 		t.Fatalf("%+v", body)
+	}
+}
+
+// The list of rooms an agent sees used to give them as ROOM:root, and older conversations still hold that form. Anything else
+// after a colon only looks like an address.
+func TestARoomNameWithRootReachesItsCouncil(t *testing.T) {
+	r := setupCouncil(t)
+	tools, member := r.other("tools")
+	session, err := r.s.store.Session(r.ctx, r.a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, problem := r.s.Post(r.ctx, as(r.a), contract.PostRequest{Room: r.room, Text: "@tools:root Hi, please look"}); problem != nil {
+		t.Fatal(problem)
+	}
+	r.s.say(r.ctx, session, "turn_x", said{id: "m1", text: "@Tools:root: this too"})
+	r.other("12")
+	for i, text := range []string{"@nowhere:root", "@room:root", "Meet @12:30 tomorrow", "See @tools:443", "Path @tools:folder\\file", "Path @tools:root\\file", "Path @tools\\file", "@tools:root+oops", "@tools:root~1/src", "@tools=1", "@tools:Brecken"} {
+		r.s.say(r.ctx, session, "turn_x", said{id: fmt.Sprintf("plain%d", i), text: text})
+	}
+	for _, name := range []string{"tools:src/main.go", "tools:../doc", "tools:root+oops", "tools:Brecken"} {
+		if _, problem := r.s.Post(r.ctx, as(r.a), contract.PostRequest{Room: r.room, Text: "look", Mentions: []string{name}}); problem == nil {
+			t.Fatalf("%s was accepted", name)
+		}
+	}
+	if n := countRows(t, r.s, r.ctx, "SELECT COUNT(*) FROM events WHERE room=? AND type='post.sent'", r.room); n != 2 {
+		t.Fatalf("%d messages left the room", n)
+	}
+	if to, texts := r.got(tools); strings.Join(texts, "|") != "@tools:root Hi, please look|@Tools:root: this too" || len(to) != 2 || to[0] != member || to[1] != member {
+		t.Fatalf("%v %q", to, texts)
 	}
 }
 

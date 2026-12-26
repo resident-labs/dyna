@@ -308,7 +308,7 @@ func (s *Service) preparePost(ctx context.Context, caller contract.Principal, re
 				}
 			}
 			if errors.Is(err, store.ErrNotFound) && address.Room == "" && caller.Kind == contract.PrincipalOwner {
-				other, problem := s.otherRoom(ctx, req.Room, address.Name)
+				other, problem := s.otherRoom(ctx, req.Room, address)
 				if problem != nil {
 					return nil, sent, failure(problem)
 				}

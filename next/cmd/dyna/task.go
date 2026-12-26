@@ -11,18 +11,20 @@ func taskCommand(get func() *socketClient) *cobra.Command {
 	task.PersistentFlags().StringVar(&room, "room", "", "Room ID; a session may omit it for its own")
 
 	var f sessionStartFlags
-	var clientID, duration, every string
+	var clientID, goal, doneWhen, duration, every string
 	var ongoing bool
 	start := &cobra.Command{Use: "start", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return printCall[contract.TaskStartResponse](cmd, get(), contract.MethodTaskStart, contract.TaskStartRequest{
 			Room: contract.RoomID(room), ClientID: clientID, Duration: contract.Duration(duration),
 			Ongoing: ongoing, Every: contract.Duration(every),
 			Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
-			Goal: f.goal, DoneWhen: f.doneWhen, Brief: f.brief, Size: contract.BoxSizeName(f.size),
+			Goal: goal, DoneWhen: doneWhen, Brief: f.brief, Size: contract.BoxSizeName(f.size),
 			SameHost: f.sameHost, Host: contract.HostName(f.host), GPU: contract.GPUGiB(f.gpu), Compose: f.compose,
 		})
 	}}
 	f.bind(start)
+	start.Flags().StringVar(&goal, "goal", "", "What the task should reach")
+	start.Flags().StringVar(&doneWhen, "done-when", "", "When the task is done")
 	start.Flags().StringVar(&clientID, "client-id", "", "Unique task key; reuse it on retries")
 	start.Flags().StringVar(&duration, "duration", "", "Time per cycle including waits, e.g. 45m (default and maximum 24h)")
 	start.Flags().BoolVar(&ongoing, "ongoing", false, "Create a standing task that waits for its first tick")
