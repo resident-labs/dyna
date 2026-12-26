@@ -88,13 +88,15 @@ test("tree keeps focus visible and reports urgent folded descendants", () => {
   assert.ok(starting.some(row => row.kind === "session" && row.session.session === "d"));
 });
 
-test("a council's room lists its members, then a flat crew with the resting ones folded", () => {
+test("a council's room lists its members, then its crew as families, with resting families folded", () => {
   const item = (session: string, parent?: string): SessionStarted => ({ session, parent, name: session, profile: "p" });
-  const sessions = [item("ada"), item("otis"), item("lead", "ada"), item("helper", "lead"), item("idle", "otis")];
-  const own = new Map<string, Status>([["helper", "working"], ["lead", "waiting"]]);
+  const sessions = [item("ada"), item("otis"), item("solo", "otis"), item("lead", "ada"), item("first", "lead"), item("deep", "first"), item("last", "lead"), item("idle", "otis"), item("under", "idle")];
+  const own = new Map<string, Status>([["solo", "working"], ["deep", "waiting"], ["last", "working"]]);
   const shape = (open: string[]) => sessionTree(sessions, own, () => false, undefined, new Set(), new Set(open))
-    .map(row => row.kind === "session" ? [row.session.session, row.depth, row.helpers] : row.kind === "idle" ? ["resting", row.count] : [row.label, row.note]);
-  const closed = [["Council", undefined], ["ada", 0, 0], ["otis", 0, 0], ["Crew", "1 working"], ["lead", 0, 1], ["helper", 0, 0], ["resting", 1]];
+    .map(row => row.kind === "session" ? [row.session.session, row.guides, row.stem] : row.kind === "idle" ? ["resting", row.count] : [row.label, row.note]);
+  // The most urgent one in a family places it, and a resting parent stays above a child that works.
+  const closed = [["Council", undefined], ["ada", [], false], ["otis", [], false], ["Crew", "2 working"],
+    ["lead", [], true], ["first", [true], true], ["deep", [true, false], false], ["last", [false], false], ["solo", [], false], ["resting", 2]];
   assert.deepEqual(shape([]), closed);
-  assert.deepEqual(shape(["crew"]), [...closed, ["idle", 0, 0]]);
+  assert.deepEqual(shape(["crew"]), [...closed, ["idle", [], true], ["under", [false], false]]);
 });

@@ -2,9 +2,9 @@ import type { BoxState, Responsibility, ResponsibilityKind, SessionStarted } fro
 import { count } from "./feed.ts";
 import { urgency, type Status } from "./status.ts";
 
-export type TreeRow = { kind: "session"; session: SessionStarted; depth: number; parent: boolean; hidden: number; state: Status; dot: Status; mark?: string; helpers?: number }
+export type TreeRow = { kind: "session"; session: SessionStarted; depth: number; parent: boolean; hidden: number; state: Status; dot: Status; mark?: string; guides: boolean[]; stem: boolean }
   | { kind: "heading"; label: string; note?: string }
-  | { kind: "idle"; key: string; depth: number; count: number; open: boolean };
+  | { kind: "idle"; key: string; depth: number; count: number; open: boolean; guides: boolean[] };
 
 // The sessions under id, nearest first. A close takes them along, and a move cannot go under them.
 export function descendants(sessions: SessionStarted[], id: string): string[] {
@@ -86,11 +86,12 @@ const folds: Record<Status, string> = { waiting: "A folded session waits for you
 export function sessionTree(sessions: SessionStarted[], own: Map<string, Status>, starting: (id: string) => boolean,
   focus: string | undefined, folded: ReadonlySet<string>, openIdle: ReadonlySet<string>): TreeRow[] {
   const council = sessions.filter(item => !item.parent);
-  if (council.length > 1) return councilRows(sessions, council, own, starting, focus, openIdle);
+  // A room that several members run lists them first and then their crew, whose top level is whoever a member started.
+  const members = new Set(council.length > 1 ? council.map(item => item.session) : []);
   const byId = new Map(sessions.map(item => [item.session, item]));
   const children = new Map<string | undefined, SessionStarted[]>();
   for (const item of sessions) {
-    const parent = item.parent && byId.has(item.parent) ? item.parent : undefined;
+    const parent = item.parent && byId.has(item.parent) ? members.has(item.parent) ? "crew" : item.parent : undefined;
     const siblings = children.get(parent) ?? [];
     siblings.push(item);
     children.set(parent, siblings);
@@ -98,7 +99,7 @@ export function sessionTree(sessions: SessionStarted[], own: Map<string, Status>
   const summary = new Map<string, Summary>();
   function aggregate(item: SessionStarted): Summary {
     let size = 1, inside: Status = "idle";
-    let quiet = own.get(item.session) === "idle" && !starting(item.session);
+    let quiet = (own.get(item.session) ?? "idle") === "idle" && !starting(item.session);
     for (const child of children.get(item.session) ?? []) {
       const sub = aggregate(child);
       size += sub.size;
@@ -111,11 +112,11 @@ export function sessionTree(sessions: SessionStarted[], own: Map<string, Status>
     summary.set(item.session, result);
     return result;
   }
-  for (const root of children.get(undefined) ?? []) aggregate(root);
+  for (const top of [...children.get(undefined) ?? [], ...children.get("crew") ?? []]) aggregate(top);
   const subtree = (id: string): Summary => summary.get(id) ?? { size: 1, top: "idle", quiet: true, inside: "idle" };
   const keep = new Set<string>();
   for (let id = focus; id && byId.has(id) && !keep.has(id); id = byId.get(id)?.parent) keep.add(id);
-  const rows: TreeRow[] = [];
+  const rows: Unguided[] = [];
   function walk(parent: string | undefined, depth: number): void {
     const kids = (children.get(parent) ?? []).sort((a, b) => {
       const x = subtree(a.session), y = subtree(b.session);
@@ -123,9 +124,9 @@ export function sessionTree(sessions: SessionStarted[], own: Map<string, Status>
     });
     const idle = kids.filter(item => subtree(item.session).quiet && !keep.has(item.session));
     const idleIds = new Set(idle.map(item => item.session));
-    const key = parent ?? "", open = idle.length < 2 || openIdle.has(key);
+    const key = parent ?? "", least = key === "crew" ? 1 : 2, open = idle.length < least || openIdle.has(key);
     for (const item of kids) {
-      if (item === idle[0] && idle.length >= 2) rows.push({ kind: "idle", key, depth, count: idle.length, open });
+      if (item === idle[0] && idle.length >= least) rows.push({ kind: "idle", key, depth, count: key === "crew" ? idle.reduce((sum, { session }) => sum + subtree(session).size, 0) : idle.length, open });
       if (!open && idleIds.has(item.session)) continue;
       const sub = subtree(item.session);
       const hidden = folded.has(item.session) ? sub.size - 1 : 0;
@@ -136,24 +137,30 @@ export function sessionTree(sessions: SessionStarted[], own: Map<string, Status>
       if (!hidden) walk(item.session, depth + 1);
     }
   }
-  walk(undefined, 0);
-  return rows;
+  if (!members.size) { walk(undefined, 0); return guided(rows); }
+  rows.push({ kind: "heading", label: "Council" });
+  for (const session of council) {
+    const state = own.get(session.session) ?? "idle";
+    rows.push({ kind: "session", session, depth: 0, parent: false, hidden: 0, state, dot: state });
+  }
+  const crew = sessions.filter(item => item.parent), working = crew.filter(item => own.get(item.session) === "working").length;
+  if (crew.length) rows.push({ kind: "heading", label: "Crew", ...(working && { note: `${working} working` }) });
+  walk("crew", 0);
+  return guided(rows);
 }
 
-// A room that several members run lists them first and then its crew in one flat list, the working ones on top and the
-// resting ones folded. Each crew row counts the sessions under it.
-function councilRows(sessions: SessionStarted[], council: SessionStarted[], own: Map<string, Status>, starting: (id: string) => boolean,
-  focus: string | undefined, openIdle: ReadonlySet<string>): TreeRow[] {
-  const row = (session: SessionStarted): TreeRow => {
-    const state = own.get(session.session) ?? "idle";
-    return { kind: "session", session, depth: 0, parent: false, hidden: 0, state, dot: state, helpers: session.parent ? descendants(sessions, session.session).length : 0 };
-  };
-  const rests = ({ session }: SessionStarted) => (own.get(session) ?? "idle") === "idle" && !starting(session) && session !== focus;
-  const crew = sessions.filter(item => item.parent);
-  const active = crew.filter(item => !rests(item)).sort((a, b) => urgency(own.get(a.session) ?? "idle") - urgency(own.get(b.session) ?? "idle"));
-  const resting = crew.filter(rests), open = openIdle.has("crew");
-  const working = crew.filter(item => own.get(item.session) === "working").length;
-  return [{ kind: "heading", label: "Council" }, ...council.map(row),
-    ...(crew.length ? [{ kind: "heading" as const, label: "Crew", ...(working && { note: `${working} working` }) }] : []), ...active.map(row),
-    ...(resting.length ? [{ kind: "idle" as const, key: "crew", depth: 0, count: resting.length, open }] : []), ...(open ? resting.map(row) : [])];
+type Unguided = TreeRow extends infer Row ? Row extends TreeRow ? Omit<Row, "guides" | "stem"> : never : never;
+
+// The lines that tie each row to its parent, read from the bottom up. guides has one entry per level above the row: whether
+// that level goes on below it. The last entry is the row's own, so there the line turns into the row, and stops if it is
+// false. stem says that a child follows, so a line leaves the row's avatar.
+function guided(rows: Unguided[]): TreeRow[] {
+  let below: boolean[] = [];
+  return rows.reverse().map((row): TreeRow => {
+    if (row.kind === "heading") { below = []; return row; }
+    const guides = Array.from({ length: row.depth }, (_, level) => !!below[level + 1]);
+    const stem = below.length > row.depth + 1;
+    below = [...Array.from({ length: row.depth }, (_, level) => !!below[level]), true];
+    return row.kind === "session" ? { ...row, guides, stem } : { ...row, guides };
+  }).reverse();
 }

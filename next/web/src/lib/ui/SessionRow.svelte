@@ -19,7 +19,7 @@
 
 <SessionFace {name} {root} {dot} {mark} />
 <span class="who"><span class="head"><span class="name" class:quiet style:--hue={hue(name)}>{name}</span>{#if progress}<span class="progress" title={`${progress.done} of ${progress.total} steps done`}>{progress.done}/{progress.total}</span>{/if}</span>
-  {#if line || state === "failed"}<span class="line" title={line} class:split={state === "failed"}>{#if state === "failed"}<StatusPill tone="failed" word label="Failed" />{#if line}<span class="reason">{` · ${line}`}</span>{/if}{:else}{line}{/if}</span>{/if}</span>
+  {#if line || state === "failed"}<span class="line" title={line} class:split={state === "failed"}>{#if state === "failed"}<StatusPill tone="failed" word label="Failed" />{#if line}<span class="reason">{`\u00a0· ${line}`}</span>{/if}{:else}{line}{/if}</span>{/if}</span>
 
 <style>
   .who { flex: 1; min-width: 0; display: grid; line-height: 1.3; }
