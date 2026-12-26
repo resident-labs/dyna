@@ -4,7 +4,8 @@
  import { receiptSummary } from '../receipts.ts';
  // Words only while a post waits or could not go; once a turn takes it, one check, and two once it is read, as a
  // messenger shows them. The tooltip names each recipient's state. A check that arrives while on screen draws in.
- let { receipts }: { receipts: PostReceipt[] } = $props();
+ // Within a run of posts only the last says it was read.
+ let { receipts, last }: { receipts: PostReceipt[]; last: boolean } = $props();
  let now = $state(Date.now());
  let fresh = $state(false);
  let previous: string | undefined;
@@ -21,7 +22,7 @@
   return () => clearInterval(timer);
  });
 </script>
-{#if receipts.length}
+{#if receipts.length && (last || checks !== 2)}
  <button type="button" class="receipt" aria-label={summary.details}>
   {#if checks}<svg class:draw={fresh} class:read={checks === 2} width="18" height="14" viewBox="0 0 20 16" fill="none" aria-hidden="true"><path d="m2 8 3 3 7-7" />{#if checks === 2}<path class="second" d="m9 11 7-7" />{/if}</svg>
   {:else}<span>{summary.label}</span>{#if summary.seconds}<span class="countdown">· in {summary.seconds} s</span>{/if}{/if}
