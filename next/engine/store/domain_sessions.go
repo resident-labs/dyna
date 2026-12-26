@@ -138,7 +138,7 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 			if err := checkCouncilCaller(ctx, tx, event); err != nil {
 				return err
 			}
-			if err := s.nameRoot(ctx, tx, event); err != nil {
+			if err := s.nameLegacyMember(ctx, tx, event); err != nil {
 				return err
 			}
 		}

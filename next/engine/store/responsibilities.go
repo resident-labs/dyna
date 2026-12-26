@@ -49,8 +49,8 @@ var responsibilityRules = []responsibilityRule{
 // needs its parent awake. An actual report wakes the parent independently.
 //
 // A council keeps its crew, so a resting child holds no member's box up.
-var childNeedsParent = `c.closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM standing_tasks WHERE lead=c.id AND state!='running')
-	AND (EXISTS (SELECT 1 FROM turns WHERE session=c.id AND ended_at IS NULL) OR NOT ` + inCouncil("c.parent") + `)`
+const childNeedsParent = `c.closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM standing_tasks WHERE lead=c.id AND state!='running')
+	AND (EXISTS (SELECT 1 FROM turns WHERE session=c.id AND ended_at IS NULL) OR NOT EXISTS (SELECT 1 FROM sessions m WHERE m.id=c.parent AND m.parent IS NULL AND m.closed_at IS NULL))`
 
 // A host run holds its session independently of the last turn or the workspace that started it.
 const activeHostJob = `o.by_kind='session' AND o.kind='hostexec.run' AND o.state='running' AND h.ended_at IS NULL AND h.stopped=''`

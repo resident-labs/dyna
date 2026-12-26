@@ -67,7 +67,11 @@ func TestBoxHelloRendersTheFourPrompts(t *testing.T) {
 			if problem != nil {
 				t.Fatal(problem)
 			}
-			want := renderedHead(t, "lead") + fmt.Sprintf("You are worker, session %s, in room room (ID %s). Your parent is root.", sid, room) + repo + sessionBox
+			_, parent, _, err := s.store.SessionPromptFacts(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := renderedHead(t, "lead") + fmt.Sprintf("You are worker, session %s, in room room (ID %s). Your parent is %s.", sid, room, parent) + repo + sessionBox
 			if hello.Instructions != want {
 				t.Fatalf("instructions:\n%s\nwant:\n%s", hello.Instructions, want)
 			}
@@ -81,7 +85,11 @@ func TestBoxHelloRendersTheFourPrompts(t *testing.T) {
 			if problem != nil {
 				t.Fatal(problem)
 			}
-			want := renderedHead(t, "leaf") + fmt.Sprintf("You are worker, session %s, in room room (ID %s). Your parent is root.", sid, room) + repo + sessionBox
+			_, parent, _, err := s.store.SessionPromptFacts(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := renderedHead(t, "leaf") + fmt.Sprintf("You are worker, session %s, in room room (ID %s). Your parent is %s.", sid, room, parent) + repo + sessionBox
 			if hello.Instructions != want {
 				t.Fatalf("instructions:\n%s\nwant:\n%s", hello.Instructions, want)
 			}

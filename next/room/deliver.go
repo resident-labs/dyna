@@ -12,22 +12,17 @@ type Recipient struct {
 }
 
 type DeliveryInput struct {
-	Event       contract.Event
-	Surface     contract.Surface
-	Recipients  []Recipient
-	HasMentions bool
-	Home        contract.Conversation
-	ReplyTo     contract.EventID
+	Event      contract.Event
+	Surface    contract.Surface
+	Recipients []Recipient
+	Home       contract.Conversation
+	ReplyTo    contract.EventID
 }
 
 func (t Tree) Deliveries(in DeliveryInput) []contract.Delivery {
-	recipients := in.Recipients
-	if !in.HasMentions && len(recipients) == 0 && in.Surface == contract.SurfaceFeed && in.Event.From.Kind == contract.PrincipalOwner && t.Root() != "" {
-		recipients = []Recipient{{Session: t.Root(), Explicit: true}}
-	}
 	var out []contract.Delivery
 	seen := make(map[contract.SessionID]int)
-	for _, r := range recipients {
+	for _, r := range in.Recipients {
 		if in.Event.From.Kind == contract.PrincipalSession && r.Session == in.Event.From.Session {
 			continue
 		}
