@@ -80,7 +80,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 				return contract.PostResponse{}, failure(err)
 			}
 			if !tree.IsMember(caller.Session) {
-				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "only your room's root can post to another room; report it up with dyna post --mention parent"}
+				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "only a member of your room's council can post to another room; report it up with dyna post --mention parent"}
 			}
 			if len(req.Attachments) != 0 || len(req.Data) != 0 {
 				return contract.PostResponse{}, &contract.Error{Code: contract.ErrCrossRoomAttachment, Message: "cross-room posts cannot carry attachments"}
@@ -89,7 +89,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 				req.Mentions = []string{"root"}
 			}
 			if strings.TrimSpace(req.Text) == "" || len(req.Mentions) != 1 || (req.Mentions[0] != "root" && req.Mentions[0] != "@root") || req.Home.Session != "" || (req.Home.Kind != "" && req.Home.Kind != contract.ConversationFeed) || req.ReplyTo != "" || req.Forward != "" {
-				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "a post to another room takes text and mentions [\"root\"] only: no home, reply or forward"}
+				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "a post to another room takes only text, and one free member there gets it: no other mention, home, reply or forward"}
 			}
 			source = &contract.PostSource{Room: session.Room}
 		}
@@ -109,12 +109,36 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			if err != nil {
 				return contract.PostResponse{}, failure(err)
 			}
-			mentions, _, err := s.named(ctx, session, req.Text)
+			mentions, user, err := s.named(ctx, session, req.Text)
 			if err != nil {
 				return contract.PostResponse{}, failure(err)
 			}
 			for _, to := range mentions {
 				req.Mentions = append(req.Mentions, to.name)
+			}
+			// The name of another room sends the whole post to its council.
+			var rooms []contract.RoomID
+			var here []string
+			for _, name := range req.Mentions {
+				named, _, err := s.named(ctx, session, "@"+strings.TrimPrefix(name, "@"))
+				if err != nil {
+					return contract.PostResponse{}, failure(err)
+				}
+				if len(named) != 1 || named[0].room == "" {
+					here = append(here, name)
+				} else if !slices.Contains(rooms, named[0].room) {
+					rooms = append(rooms, named[0].room)
+				}
+			}
+			var sent contract.PostResponse
+			for _, to := range rooms {
+				var problem *contract.Error
+				if sent, problem = s.Post(ctx, caller, contract.PostRequest{Room: to, Text: req.Text, Data: req.Data, Attachments: req.Attachments, ClientID: req.ClientID, ToolCallID: req.ToolCallID}); problem != nil {
+					return contract.PostResponse{}, problem
+				}
+			}
+			if req.Mentions = here; len(rooms) > 0 && len(here) == 0 && !user {
+				return sent, nil
 			}
 		}
 		// A post that names no session goes to the user.
@@ -207,6 +231,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 		return contract.PostResponse{}, failure(err)
 	}
 	var mentions []contract.Principal
+	var rooms []contract.RoomID
 	var recipients []room.Recipient
 	groupOnly := make(map[contract.SessionID]bool)
 	for _, name := range req.Mentions {
@@ -245,6 +270,16 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 					err = store.ErrNotFound
 				}
 			}
+			if errors.Is(err, store.ErrNotFound) && address.Room == "" && caller.Kind == contract.PrincipalOwner {
+				other, problem := s.otherRoom(ctx, req.Room, address.Name)
+				if problem != nil {
+					return contract.PostResponse{}, failure(problem)
+				}
+				if other != "" {
+					rooms = append(rooms, other)
+					session, err = s.store.SessionByName(ctx, other, "council")
+				}
+			}
 			if errors.Is(err, store.ErrNotFound) {
 				return contract.PostResponse{}, invalid("no open session named " + address.Name + " in this room; it may have closed, and session list shows the room's sessions")
 			}
@@ -281,7 +316,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	if surface == contract.SurfaceDM {
 		recipients = append(recipients, room.Recipient{Session: req.Home.Session, Explicit: true})
 	}
-	event, err := s.event(req.Room, caller, contract.PostCreated{Spoken: req.Spoken, Source: source, Text: req.Text, Data: req.Data, DataAttachment: req.DataAttachment, Mentions: mentions, Home: req.Home, ReplyTo: req.ReplyTo, Attachments: req.Attachments, ClientID: req.ClientID, ToolCallID: req.ToolCallID, Context: req.Context, Council: council})
+	event, err := s.event(req.Room, caller, contract.PostCreated{Spoken: req.Spoken, Source: source, Text: req.Text, Data: req.Data, DataAttachment: req.DataAttachment, Mentions: mentions, Rooms: rooms, Home: req.Home, ReplyTo: req.ReplyTo, Attachments: req.Attachments, ClientID: req.ClientID, ToolCallID: req.ToolCallID, Context: req.Context, Council: council})
 	if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}

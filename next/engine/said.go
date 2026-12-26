@@ -173,7 +173,14 @@ func (s *Service) say(ctx context.Context, session store.Session, turn contract.
 	}
 	var names []string
 	for _, to := range mentions {
+		if to.room != "" {
+			s.sayTo(ctx, session, to.room, m.text, string(turn)+":"+m.id)
+			continue
+		}
 		names = append(names, to.name)
+	}
+	if len(names) == 0 && !user {
+		return
 	}
 	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}
 	if _, problem := s.Post(ctx, caller, contract.PostRequest{Room: session.Room, Text: m.text, Mentions: names, ClientID: store.SaidPrefix + string(turn) + ":" + m.id, Said: true}); problem != nil {
@@ -181,10 +188,19 @@ func (s *Service) say(ctx context.Context, session store.Session, turn contract.
 	}
 }
 
-// mention is a name in a text and the other sessions it stands for.
+// sayTo posts a message to the council of another room it names, once for each place in the transcript.
+func (s *Service) sayTo(ctx context.Context, session store.Session, to contract.RoomID, text, place string) {
+	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}
+	if _, problem := s.Post(ctx, caller, contract.PostRequest{Room: to, Text: text, ClientID: store.SaidPrefix + place}); problem != nil {
+		log.Printf("message of %s to room %s: %s", session.ID, to, problem.Message)
+	}
+}
+
+// mention is a name in a text and the other sessions it stands for, or the other room whose council gets the text.
 type mention struct {
 	name     string
 	sessions []contract.SessionID
+	room     contract.RoomID
 }
 
 // named finds whom text names, and whether it names the user. A name nobody has is plain text.
@@ -209,6 +225,7 @@ func (s *Service) named(ctx context.Context, session store.Session, text string)
 				continue
 			}
 			ids := map[string]contract.SessionID{}
+			var other contract.RoomID
 			if address.Kind == room.AddressName {
 				found, err := s.store.SessionByName(ctx, session.Room, name)
 				if errors.Is(err, store.ErrNotFound) {
@@ -219,20 +236,31 @@ func (s *Service) named(ctx context.Context, session store.Session, text string)
 				}
 				if tree.Has(found.ID) {
 					ids[name] = found.ID
+				} else if other, err = s.otherRoom(ctx, session.Room, name); err != nil {
+					return nil, false, err
 				}
 			}
 			sessions, _ := tree.Resolve(session.ID, address, ids)
 			sessions = slices.DeleteFunc(sessions, func(id contract.SessionID) bool { return id == session.ID })
-			if len(sessions) == 0 {
+			if len(sessions) == 0 && other == "" {
 				continue
 			}
-			if !slices.ContainsFunc(mentions, func(m mention) bool { return m.name == name }) {
-				mentions = append(mentions, mention{name, sessions})
+			if !slices.ContainsFunc(mentions, func(m mention) bool { return m.name == name || other != "" && m.room == other }) {
+				mentions = append(mentions, mention{name, sessions, other})
 			}
 			break
 		}
 	}
 	return mentions, user, nil
+}
+
+// otherRoom is the other open room that name means, or nothing. A session in the post's own room with that name comes first.
+func (s *Service) otherRoom(ctx context.Context, own contract.RoomID, name string) (contract.RoomID, error) {
+	id, err := s.store.RoomByName(ctx, contract.RoomName(name))
+	if errors.Is(err, store.ErrNotFound) || id == own {
+		return "", nil
+	}
+	return id, err
 }
 
 // reached is whom a message of a turn goes to. A turn that reads Discord names nobody: its text answers people outside, whose
@@ -248,7 +276,8 @@ func (s *Service) reached(ctx context.Context, session store.Session, turn contr
 	var reached []mention
 	var refused []string
 	for _, to := range mentions {
-		ok := true
+		// Only a member writes to another room.
+		ok := to.room == "" || session.Root
 		for _, id := range to.sessions {
 			reach, err := s.store.Reaches(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}, id)
 			if err != nil {
@@ -281,6 +310,9 @@ func (s *Service) namedReplies(ctx context.Context, session store.Session, turn 
 	}
 	var replies []contract.FinalReply
 	for _, to := range mentions {
+		if to.room != "" {
+			s.sayTo(ctx, session, to.room, last, string(turn)+":last")
+		}
 		for _, id := range to.sessions {
 			replies = append(replies, contract.FinalReply{Reply: contract.ReplyChannel{Kind: contract.ReplyFinal, Target: contract.Principal{Kind: contract.PrincipalSession, Session: id}, Home: contract.Conversation{Kind: contract.ConversationFeed}}})
 		}

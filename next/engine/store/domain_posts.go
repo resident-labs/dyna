@@ -174,7 +174,7 @@ func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries [
 			if err != nil {
 				return err
 			}
-			refused := &ChainError{Message: "only a room's root posts to another room: one plain-text post in that room's feed that mentions only its root, with no reply or attachment"}
+			refused := &ChainError{Message: "only a member of the council posts to another room, and only plain text, with no reply or attachment"}
 			if len(deliveries) != 1 {
 				return refused
 			}

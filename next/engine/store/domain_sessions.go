@@ -423,7 +423,7 @@ func (s *Store) PendingClearedAt(ctx context.Context, session contract.SessionID
 
 func (s *Store) RoomByName(ctx context.Context, name contract.RoomName) (contract.RoomID, error) {
 	var id contract.RoomID
-	err := s.Read().QueryRowContext(ctx, "SELECT id FROM rooms WHERE name=? AND state='open'", name).Scan(&id)
+	err := s.Read().QueryRowContext(ctx, "SELECT id FROM rooms WHERE name=?1 COLLATE NOCASE AND state='open' ORDER BY name=?1 DESC LIMIT 1", name).Scan(&id)
 	return id, err
 }
 
