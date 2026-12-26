@@ -28,6 +28,7 @@ type keptJob struct {
 	Ended       time.Time             `json:"ended"`
 	Exit        int                   `json:"exit"`
 	End         *contract.ShellJobEnd `json:"end"`
+	Dropped     int                   `json:"dropped,omitempty"` // bytes of earlier output
 	Output      string                `json:"output"`
 }
 
@@ -47,9 +48,10 @@ func (s *Server) keptPath(id contract.ShellJobID) string {
 func (s *Server) keep(j *job) error {
 	j.mu.Lock()
 	output := Mask(string(j.output)) // mask first: cutting first could split a token
+	dropped := j.base + max(0, len(output)-outputLimit)
 	output = strings.ToValidUTF8(output[max(0, len(output)-outputLimit):], "")
 	kept := keptJob{ID: j.id, Command: Mask(j.command), Description: j.description, Host: j.host, Timeout: j.timeout, TimedOut: j.timedOut,
-		Started: j.started, Ended: j.ended, Exit: j.exit, End: j.end, Output: output}
+		Started: j.started, Ended: j.ended, Exit: j.exit, End: j.end, Dropped: dropped, Output: output}
 	j.mu.Unlock()
 	data, err := json.Marshal(kept)
 	if err != nil {
@@ -63,41 +65,55 @@ func (s *Server) keep(j *job) error {
 	// A box that stops during the write leaves no half job.
 	part := s.keptPath(j.id) + ".part"
 	if err := os.WriteFile(part, data, 0o600); err != nil {
-		return err
+		return errors.Join(err, os.Remove(part))
 	}
 	if err := os.Rename(part, s.keptPath(j.id)); err != nil {
 		return err
 	}
-	jobs, err := s.readKept()
+	entries, err := os.ReadDir(s.cfg.Keep)
 	if err != nil {
 		return err
 	}
-	for _, old := range jobs[:max(0, len(jobs)-keepFinished)] {
-		if err := os.Remove(s.keptPath(old.ID)); err != nil {
+	var files []fs.FileInfo
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		files = append(files, info)
+	}
+	slices.SortFunc(files, func(a, b fs.FileInfo) int { return a.ModTime().Compare(b.ModTime()) })
+	for _, old := range files[:max(0, len(files)-keepFinished)] {
+		if err := os.Remove(filepath.Join(s.cfg.Keep, old.Name())); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// readKept reads the kept jobs, the first to end first.
+// readKept reads the kept jobs, the first to end first. It removes a file that holds no whole job, as a power cut can leave one.
 func (s *Server) readKept() ([]keptJob, error) {
-	paths, err := filepath.Glob(filepath.Join(s.cfg.Keep, "job_*.json"))
+	entries, err := os.ReadDir(s.cfg.Keep)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	var jobs []keptJob
-	for _, path := range paths {
+	for _, entry := range entries {
+		path := filepath.Join(s.cfg.Keep, entry.Name())
 		data, err := os.ReadFile(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
 		if err != nil {
 			return nil, err
 		}
 		var kept keptJob
-		if err := json.Unmarshal(data, &kept); err != nil {
-			return nil, err
+		if err := json.Unmarshal(data, &kept); err != nil || kept.End == nil || path != s.keptPath(kept.ID) {
+			log.Printf("kept job %s is not whole, so it goes: %v", entry.Name(), err)
+			if err := os.Remove(path); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		jobs = append(jobs, kept)
 	}
@@ -108,7 +124,9 @@ func (s *Server) readKept() ([]keptJob, error) {
 // RestoreFinished lists the jobs that ended before the box restarted, with their output unread. A host run that the engine
 // still counts as running comes first, through RestoreHostJobs.
 func (s *Server) RestoreFinished() error {
+	s.keeping.Lock()
 	kept, err := s.readKept()
+	s.keeping.Unlock()
 	if err != nil {
 		return err
 	}
@@ -122,7 +140,7 @@ func (s *Server) RestoreFinished() error {
 		done := make(chan struct{})
 		close(done)
 		restored = append(restored, &job{id: k.ID, command: k.Command, description: k.Description, host: k.Host, timeout: k.Timeout, timedOut: k.TimedOut,
-			started: k.Started, ended: k.Ended, exit: k.Exit, end: k.End, output: []byte(k.Output), now: s.cfg.now, owner: -1,
+			started: k.Started, ended: k.Ended, exit: k.Exit, end: k.End, output: []byte(k.Output), base: k.Dropped, now: s.cfg.now, owner: -1,
 			proc: endedProcess{k.Exit}, done: done, noted: make(chan struct{}, 1), background: true, finished: true, stopped: k.End.Kind == contract.ShellJobStopped})
 	}
 	s.jobs = append(restored, s.jobs...)

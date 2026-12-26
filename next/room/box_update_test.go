@@ -24,7 +24,7 @@ func TestBoxUpdateNoticeNamesWhatOutlastsTheTurn(t *testing.T) {
 	terminal := contract.Responsibility{Kind: contract.ResponsibilityTerminal}
 	crew := contract.Responsibility{Kind: contract.ResponsibilityWorkflow, ID: "wf_a"}
 	steps := contract.Responsibility{Kind: contract.ResponsibilityTodo, ID: "2"}
-	const before, after = "An update is ready for your box. It applies when ", ". Your files and conversation are kept; finished jobs are not, so a job's output after that is only what its end notice shows."
+	const before, after = "An update is ready for your box. It applies when ", ". Your files, your conversation and the output of finished jobs are kept."
 	for _, tc := range []struct {
 		held []contract.Responsibility
 		want string

@@ -85,6 +85,56 @@ func TestOnlyTheNewestFinishedJobsAreKeptOnDisk(t *testing.T) {
 	})
 }
 
+// A power cut can leave a file that holds no whole job. It goes, and the other jobs stay.
+func TestABrokenFileLosesNoOtherJob(t *testing.T) {
+	for name, broken := range map[string]string{"empty": "", "half": `{"id":"job_bad","out`, "no end": `{"id":"job_bad"}`} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dir, reports := t.TempDir(), make(chan contract.ShellJobEndedRequest, 1)
+				s := keptBox(dir, reports)
+				moved, err := s.Run(t.Context(), Run{Command: "make"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-reports
+				s.Close()
+				if err := os.WriteFile(s.keptPath("job_bad"), []byte(broken), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				next := keptBox(dir, reports)
+				defer next.Close()
+				if err := next.RestoreFinished(); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := next.find(moved.Job); !ok || len(next.jobs) != 1 {
+					t.Fatalf("%d jobs", len(next.jobs))
+				}
+				if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+					t.Fatalf("%v, %v", files, err)
+				}
+			})
+		})
+	}
+}
+
+// A restored job says when its output is not all there.
+func TestAKeptJobSaysWhatItDropped(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{After: time.After, Keep: dir})
+	j := &job{id: "job_1", output: []byte(strings.Repeat("line\n", outputLimit/5+100)), base: 10, end: &contract.ShellJobEnd{Kind: contract.ShellJobExited}}
+	want := fmt.Sprintf("[%d bytes of earlier output were dropped]", 10+len(j.output)-outputLimit)
+	if err := s.keep(j); err != nil {
+		t.Fatal(err)
+	}
+	next := New(Config{After: time.After, Keep: dir})
+	if err := next.RestoreFinished(); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := next.jobs[0].unread(); !strings.HasPrefix(text, want) {
+		t.Fatalf("%.80q, want %q", text, want)
+	}
+}
+
 // A host run goes on without the box, and the engine gives it back under the same ID, so its end here is not its end.
 func TestAJobCutOffByTheBoxIsNotKept(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
