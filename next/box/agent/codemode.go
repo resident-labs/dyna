@@ -93,21 +93,30 @@ func execTool(workspace compute.Dispatcher, agent bool) compute.Tool {
 		Description:   description,
 		Parameters:    json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"One shell command, as plain text. Give this or code"},"code":{"type":"string","description":"A script. Top-level await works"},"title":{"type":"string","description":"What it is for, in a few words"},` + host + `"cwd":{"type":"string","description":"With command: the folder it starts in"},"timeout":{"type":"integer","description":"With command: seconds before it is stopped, at most 7200"}}}`),
 	}, Run: func(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+		// Checked before it leaves, because an older box ignores what it doesn't know and would run the rest.
+		args, err := parseExec(req.Args, agent)
+		if err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
 		result := workspace.Call(ctx, req)
 		if strings.HasPrefix(result.Error, compute.UnknownTool) {
 			result.Error = oldBox
 		}
 		// A box that started before exec took a command asks for code, so it gets the command as a script.
 		if command, ok := contract.ExecCommand(req.Args); ok && strings.HasPrefix(result.Error, "code is required") {
-			title := command["description"]
 			if agent {
-				delete(command, "description") // an agent's tools.bash takes none
+				// An agent's tools.bash takes no description and no folder.
+				delete(command, "description")
+				delete(command, "cwd")
+				if args.Cwd != "" {
+					command["command"] = "cd -- '" + strings.ReplaceAll(args.Cwd, "'", `'\''`) + "' || exit\n" + args.Command
+				}
 			}
 			call, err := json.Marshal(command)
 			if err != nil {
 				return contract.ToolResult{Error: err.Error()}
 			}
-			req.Args, err = json.Marshal(map[string]any{"title": title, "code": "const r = await tools.bash(" + string(call) + "); text(r.output.trimEnd()); text(`[${r.status}]`)"})
+			req.Args, err = json.Marshal(map[string]any{"title": args.Title, "code": "const r = await tools.bash(" + string(call) + "); text(r.output.trimEnd()); text(`[${r.status}]`)"})
 			if err != nil {
 				return contract.ToolResult{Error: err.Error()}
 			}
@@ -172,7 +181,7 @@ type scriptRun struct {
 }
 
 func (t *codemodeTool) Call(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest) contract.ToolResult {
-	args, err := parseExec(req.Args)
+	args, err := parseExec(req.Args, scope.Tools != nil)
 	if err != nil {
 		return contract.ToolResult{Error: err.Error()}
 	}
@@ -218,7 +227,7 @@ type execArgs struct {
 	ToolSummary json.RawMessage // Antigravity adds it to every call
 }
 
-func parseExec(raw json.RawMessage) (execArgs, error) {
+func parseExec(raw json.RawMessage, agent bool) (execArgs, error) {
 	var args execArgs
 	if err := strictOpts(raw, &args); err != nil {
 		return args, fmt.Errorf("%s. exec takes command or code, and title; with command also host, cwd and timeout", argumentProblem(err))
@@ -235,6 +244,8 @@ func parseExec(raw json.RawMessage) (execArgs, error) {
 		return args, errors.New("give command, which runs shell text, or code, which runs JavaScript")
 	case code && (args.Host != "" || args.Cwd != "" || args.Timeout != 0):
 		return args, errors.New("host, cwd and timeout belong to command. In code, pass them to tools.bash")
+	case agent && args.Host != "":
+		return args, errors.New("a workflow agent's command runs in its own box, so it takes no host")
 	}
 	return args, nil
 }
@@ -249,9 +260,6 @@ func (r *scriptRun) command(ctx context.Context, args execArgs) contract.ToolRes
 		}
 		r.req.Tool, r.req.Args = "bash", bash
 		return r.files.Call(ctx, r.req)
-	}
-	if run.Host != "" {
-		return contract.ToolResult{Error: "a workflow agent's command runs in its own box, so it takes no host"}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

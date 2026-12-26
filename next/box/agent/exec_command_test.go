@@ -186,9 +186,30 @@ func (o olderBox) Call(ctx context.Context, req contract.ToolRequest) contract.T
 func TestExecCommandInAnOlderBox(t *testing.T) {
 	for _, agent := range []bool{false, true} {
 		b := newScriptBox(t).forAgent(agent)
-		text, failed := sendTo(t, olderBox{b.exec.Bind(b.scope)}, agent, map[string]any{"command": awkward + "\nexit 3", "title": "Odd text"})
+		older := olderBox{b.exec.Bind(b.scope)}
+		text, failed := sendTo(t, older, agent, map[string]any{"command": awkward + "\nexit 3", "title": "Odd text"})
 		if failed || !strings.Contains(text, "${HOME} `x` \\n \\\\ \"'") || !strings.Contains(text, "exit 3]") {
 			t.Fatalf("agent %v: %v %s", agent, failed, text)
+		}
+		if err := os.Mkdir(filepath.Join(b.scope.Dir, "it's"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if text, failed := sendTo(t, older, agent, map[string]any{"cmd": "basename \"$PWD\"", "cwd": "it's"}); failed || !strings.HasPrefix(text, "it's\n") {
+			t.Errorf("agent %v, in a folder: %v %s", agent, failed, text)
+		}
+		// It would ignore these fields and run the rest.
+		for _, args := range []map[string]any{
+			{"command": "touch ran", "workdir": "/elsewhere"},
+			{"command": "touch ran", "cmd": "true"},
+			{"command": "true", "code": `await tools.bash({ command: "touch ran" })`},
+			{"code": `await tools.bash({ command: "touch ran" })`, "host": "desktop"},
+		} {
+			if text, failed := sendTo(t, older, agent, args); !failed {
+				t.Errorf("agent %v: %v was accepted: %s", agent, args, text)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(b.scope.Dir, "ran")); err == nil {
+			t.Errorf("agent %v: a refused call ran", agent)
 		}
 	}
 }
