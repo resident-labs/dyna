@@ -42,13 +42,14 @@ func (s *Service) startChild(ctx context.Context, caller contract.Principal, req
 }
 
 func checkSessionName(name string) *contract.Error {
-	if !mentionName.MatchString(name) {
-		return invalid("session name must be 1–64 letters, digits, dots, underscores or hyphens and start with a letter or digit")
+	// The rule for a room, and single spaces between words.
+	if !mentionName.MatchString(contract.MentionName(name)) || strings.Contains(name, "  ") || strings.HasSuffix(name, " ") {
+		return invalid("session name must be 1–64 letters, digits, dots, underscores, hyphens or single spaces and start with a letter or digit")
 	}
 	if sessionID.MatchString(name) {
 		return invalid("session name cannot be a session ID")
 	}
-	switch name {
+	switch contract.MentionName(name) {
 	case "root", "council", "council-all", "parent", "children", "siblings", "everyone":
 		// room.ParseAddress reads these names as roles, so no one could mention the session by its name.
 		return invalid("session name " + name + " is reserved for a mention role")

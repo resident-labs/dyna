@@ -438,7 +438,7 @@ func (s *Store) SessionByName(ctx context.Context, room contract.RoomID, name st
 		}
 		return s.Session(ctx, member)
 	}
-	err := s.Read().QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.room=?1 AND s.closed_at IS NULL AND ?2!='' AND ?2 COLLATE NOCASE IN (s.name,s.old_name) ORDER BY s.name=?2 DESC,s.name=?2 COLLATE NOCASE DESC,s.created_at DESC LIMIT 1", room, name).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box)
+	err := s.Read().QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.room=?1 AND s.closed_at IS NULL AND ?2!='' AND ?2 COLLATE NOCASE IN (replace(s.name,' ','-'),replace(s.old_name,' ','-')) ORDER BY replace(s.name,' ','-')=?2 DESC,replace(s.name,' ','-')=?2 COLLATE NOCASE DESC,s.created_at DESC LIMIT 1", room, contract.MentionName(name)).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box)
 	return session, err
 }
 

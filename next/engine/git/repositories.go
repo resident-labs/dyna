@@ -122,7 +122,7 @@ func (r *Repositories) branch(ctx context.Context, session contract.SessionID, s
 	if err != nil {
 		return "", err
 	}
-	wanted := dotRun.ReplaceAllString(selected.Name, "-")
+	wanted := dotRun.ReplaceAllString(contract.MentionName(selected.Name), "-")
 	if strings.HasSuffix(wanted, ".lock") {
 		wanted = strings.TrimSuffix(wanted, ".lock") + "-lock"
 	}
