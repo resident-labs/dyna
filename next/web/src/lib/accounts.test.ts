@@ -329,7 +329,7 @@ test("a late paste to an Antigravity sign-in that ended gives the fixed message 
 test("a status poll that fails for an Antigravity sign-in gives the fixed message, not a retry hint", () => {
   assert.equal(pollFailure("code"), loginUnfinished);
   assert.equal(pollFailure("device"), "Could not reach the service. Try again.");
-  assert.match(loginUnfinished, /stop and tell root/);
+  assert.match(loginUnfinished, /stop and tell the council/);
 });
 
 test("Antigravity distinguishes stored, active and missing sign-ins", () => {

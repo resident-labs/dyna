@@ -194,7 +194,7 @@
         <button type="button" id="{id}-{i}" class="option" class:active={i === pick} role="option" aria-selected={i === pick} tabindex="-1"
           onmousedown={event => event.preventDefault()} onmousemove={() => { pick = i; }} onclick={() => void complete(session.name)}>
           {#if everyone}<span class="group"><Icon name="people" size={18} /></span>
-          {:else if !commandMatches.length}<Avatar kind={session.room ? "room" : "session"} name={session.name} root={session.root} size={24} />{/if}
+          {:else if !commandMatches.length}<Avatar kind={session.room ? "room" : "session"} name={session.name} size={24} />{/if}
           <span class="name" class:everyone style:--hue={hue(session.name)}>{#each session.name as char, index}{#if session.hits.includes(index)}<mark>{char}</mark>{:else}{char}{/if}{/each}</span>
           {#if session.status}<span class="status">{session.status}</span>{/if}
         </button>

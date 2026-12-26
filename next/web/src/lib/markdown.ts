@@ -154,7 +154,8 @@ export function showMentions(parts: string[], room: string, sessions?: ReadonlyM
     if (!sessions) return `@${part}`;
     const name = mentionName(part, sessions), punctuation = part.slice(name.length);
     const id = sessions.get(name), group = name.toLowerCase();
-    if (!id && ["everyone", "council", "council-all"].includes(group)) return `<span data-mention="${group}">@${name}</span>${punctuation}`;
+    // @root is an older word for @council.
+    if (!id && ["everyone", "council", "council-all", "root"].includes(group)) return `<span data-mention="${group === "root" ? "council" : group}">@${name}</span>${punctuation}`;
     const other = mentionName(part, rooms), otherID = rooms.get(other);
     if (!id && otherID) return `<a href="/r/${encodeURIComponent(otherID)}" data-mention="${other}">@${other}</a>${part.slice(other.length)}`;
     return id ? `<a href="/r/${encodeURIComponent(room)}/s/${encodeURIComponent(id)}" data-mention="${name}">@${name}</a>${punctuation}` : `@${part}`;

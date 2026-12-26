@@ -763,7 +763,8 @@
     // Bare @ + Enter should always pick an individual, never broadcast.
     const members = options.filter(option => option.root).length;
     options.splice(members, 0, { name: "everyone", root: false, status: size === 1 ? "1 open session" : `All ${size} open sessions` });
-    if (members > 1) options.unshift({ name: "council", root: false, status: "Whichever member is free" }, { name: "council-all", root: false, status: `All ${members} members` });
+    options.unshift({ name: "council", root: false, status: "Whichever member is free" });
+    if (members > 1) options.splice(1, 0, { name: "council-all", root: false, status: `All ${members} members` });
     // A paused room still gets a message that names it, but nobody there would read it now.
     options.push(...[...reachable].filter(([, id]) => !attention.rooms.get(id)?.paused).map(([name]) => name).sort((a, b) => a.localeCompare(b)).map(name => ({ name, root: false, room: true, status: "Room" })));
     return options;
@@ -810,7 +811,7 @@
 
 {#snippet intro(history: boolean)}
   <!-- A DM with history needs only the one muted line. -->
-  {#if session}<RoomIntro kind="session" compact={history} name={title} root={!!store?.sessions.get(session) && !store.sessions.get(session)?.parent} line={`This is the start of your direct messages with ${title}.`} />
+  {#if session}<RoomIntro kind="session" compact={history} name={title} line={`This is the start of your direct messages with ${title}.`} />
   {:else}{@const created = attention.rooms.get(room ?? "")?.created}
     <RoomIntro kind="room" name={roomName} label={initials.get(roomName)} line={`This is the beginning of #${roomName}.${created ? ` It started ${new Date(created).toLocaleDateString([], { month: "long", day: "numeric", year: "numeric" })}.` : ""}`} />{/if}
 {/snippet}
@@ -819,7 +820,7 @@
   {@const to = `${room}/${id}`}
   <!-- Another session's view is a new view, so the old one runs its cleanup and drops its stream. Full screen, the
        chat bar is the session's DM composer, with the same draft as its page. -->
-  {#key id}<ComputerView session={id} name={store?.names.get(id) ?? "Session"} root={!store?.sessions.get(id)?.parent} activity={store?.activity.get(id)}
+  {#key id}<ComputerView session={id} name={store?.names.get(id) ?? "Session"} activity={store?.activity.get(id)}
     bind:full={computerFull} bind:rect bind:element={computer} start={() => call("computer.start", { session: id }).then(() => undefined)}
     onfit={(ratio, chrome) => { if (!places.has(id)) places.set(id, rect = fitted(rect, ratio, chrome, (feed?.getBoundingClientRect().bottom ?? window.innerHeight) - 16)); }}
     onclose={tapped => void stopWatching(tapped)}>
@@ -884,7 +885,7 @@
         onclick={event => void showDrawer(true, true, event.detail > 0)}><Icon name="menu" /></button>{/if}
       {#if room && session}<a class="crumb" href={"/r/" + encodeURIComponent(room)} onclick={navigate}>{roomName}</a><span class="count">/</span>
       {:else if room}<span class="hash"><Icon name="room" /></span>{/if}
-      {#if session && !closed}<Avatar kind="session" name={title} root={!store?.sessions.get(session)?.parent} size={24} />{/if}
+      {#if session && !closed}<Avatar kind="session" name={title} size={24} />{/if}
       <span class="heading"><strong title={title}>{title}</strong>
         {#if closed && !missing}<span class="count">closed</span>{:else if word && !missing}<span class="count word" class:asks={shown === "waiting"} title={word === "Asleep" ? "Wakes on your next message" : word}>{word}</span>{/if}
         {#if store?.ready && !session}<span class="count narrow">{count(store.members.length, "session")}</span>{/if}</span>
@@ -942,9 +943,9 @@
           <RunStrip {store} {session} onopen={openRun} />
           <JobsTool bind:this={jobsTool} {store} {session} phone={phone.current} onopen={(item, job) => terminals?.openJob(item, job)} />
           {#if attention.can("terminal")}
-            <TerminalTool sessions={[...store.sessions.values()].filter(item => store?.boxes.get(item.session) === "ready").map(item => ({ id: item.session, name: item.name, root: !item.parent }))}
-              current={closed ? undefined : session} active={!!session && !!terminals?.hasShell(session)} onshell={item => terminals?.shell(item.id, item.name, item.root)}
-              onnew={(target, label, root) => terminals?.newShell(target, label, root)} />
+            <TerminalTool sessions={[...store.sessions.values()].filter(item => store?.boxes.get(item.session) === "ready").map(item => ({ id: item.session, name: item.name }))}
+              current={closed ? undefined : session} active={!!session && !!terminals?.hasShell(session)} onshell={item => terminals?.shell(item.id, item.name)}
+              onnew={(target, label) => terminals?.newShell(target, label)} />
           {/if}
         </section>
       {/key}{/if}
@@ -981,13 +982,13 @@
           title={hidden ? `${count(hidden, "session")} folded` : "Fold"} onclick={() => { if (!folded.delete(item.session)) folded.add(item.session); }}
           onkeydown={event => fold(event, item.session)}><Icon name="chevron" size={12} />{#if hidden}<span>{hidden}</span>{/if}</button>{/if}
         <!-- Reserve about 7 px per hidden-count digit beside the chevron. -->
-        {#if renaming === item.session}<div class="renaming" style:padding-left="{34 + depth * 24}px"><RenameSession rows={sessionRows} session={item.session} name={item.name} root={!item.parent}
+        {#if renaming === item.session}<div class="renaming" style:padding-left="{34 + depth * 24}px"><RenameSession rows={sessionRows} session={item.session} name={item.name}
           others={[...store.sessions.values()].filter(other => other.session !== item.session).map(other => other.name)} onclose={refocus => void stopRenaming(refocus)} /></div>
         {:else}<a class="member" data-key={item.session} href={`/r/${encodeURIComponent(room)}/s/${encodeURIComponent(item.session)}`}
           onclick={openSession} oncontextmenu={event => act(event, item.session, new DOMRect(event.clientX, event.clientY), "start")}
           onkeydown={event => { void walkTree(event); if (parent) fold(event, item.session); }}
           aria-current={session === item.session ? "page" : undefined} title={item.profile} style:padding-left="{34 + depth * 24 + (hidden ? String(hidden).length * 7 : 0)}px">
-          <SessionRow name={item.name} root={!item.parent} {state} {dot} line={rowLine(item.session)} {mark} progress={progress(store?.todos.get(item.session))} /></a>
+          <SessionRow name={item.name} {state} {dot} line={rowLine(item.session)} {mark} progress={progress(store?.todos.get(item.session))} /></a>
           {#if jobs(item.session)}<button type="button" class="watch" aria-label={`${item.name}'s background jobs, ${jobs(item.session)} running`}
             title={`${item.name}'s background jobs, ${jobs(item.session)} running`} onclick={async event => { if (!wide.current) await showPanel(false, event.detail > 0); void jobsTool?.show(item.session); }}><Icon name="terminal" /></button>{/if}
           {#if attention.can("computers") && store?.computers.has(item.session)}<button type="button" class="watch" class:open={watching === item.session} data-watch={item.session} aria-label={`Watch ${item.name}'s computer`}

@@ -9,14 +9,14 @@
   import { ShellWatches, type ShellJob } from "../shell.ts";
   import type { RoomStore } from "../room.svelte.ts";
   // Show only this conversation's jobs, but let a sidebar shortcut reach any ready box.
-  type JobSession = { id: string; name: string; root: boolean; running: number };
+  type JobSession = { id: string; name: string; running: number };
   let { store, session, phone, onopen }: {
     store: RoomStore; session?: string; phone: boolean;
     onopen: (session: JobSession, job: ShellJob) => void;
   } = $props();
 
   let allSessions = $derived([...store.sessions.values()].filter(item => store.hadJobs.has(item.session) && store.boxes.get(item.session) === "ready")
-    .map(item => ({ id: item.session, name: item.name, root: !item.parent, running: store.shellJobs.get(item.session) ?? 0 })));
+    .map(item => ({ id: item.session, name: item.name, running: store.shellJobs.get(item.session) ?? 0 })));
   let sessions = $derived(session ? allSessions.filter(item => item.id === session) : allSessions);
   let open = $state(false);
   let only: string | undefined = $state();
@@ -109,7 +109,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (the list takes the arrow keys) -->
         <div class="list" role="group" aria-label="Background jobs" tabindex="-1" bind:this={list}>
           {#each groups as group (group.session)}{@const session = names.get(group.session)}{#if session}
-            {#if listSessions.length > 1}<p class="session"><Avatar kind="session" name={session.name} root={session.root} size={16} />{session.name}</p>{/if}
+            {#if listSessions.length > 1}<p class="session"><Avatar kind="session" name={session.name} size={16} />{session.name}</p>{/if}
             {#each group.jobs as job (job.job)}{@render row(session, job)}{/each}
             {#if older.has(group.session)}{#each group.older as job (job.job)}{@render row(session, job)}{/each}
             {:else if group.older.length}<button type="button" class="older" onclick={() => older.add(group.session)}>Show older</button>{/if}

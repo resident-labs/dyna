@@ -2,7 +2,7 @@
   import { untrack, type Snippet } from "svelte";
   import StatusPill from "./StatusPill.svelte";
   import { formatTime, type Row } from "../feed.ts";
-  let { row, author, root, onseen, children, compact = false }: { row: Extract<Row, { kind: "failed" }>; author: string; root: boolean; onseen?: () => void; children?: Snippet; compact?: boolean } = $props();
+  let { row, author, onseen, children, compact = false }: { row: Extract<Row, { kind: "failed" }>; author: string; onseen?: () => void; children?: Snippet; compact?: boolean } = $props();
   // The owner has seen a failed turn once its row stays on screen for a second while the page is visible, which
   // clears the session's mark. The wait skips rows that only pass by, such as while the feed jumps to its end on open.
   // Feed passes a new callback with every event, so the attachment reads it once; reading it as a dependency

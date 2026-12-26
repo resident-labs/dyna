@@ -7,10 +7,10 @@
   import Icon from "./Icon.svelte";
   import StatusPill from "./StatusPill.svelte";
 
-  type Session = { id: string; name: string; root: boolean };
+  type Session = { id: string; name: string };
   let { sessions, current, active, onshell, onnew, home = false }: {
     sessions: Session[]; current?: string; active?: boolean; onshell?: (item: Session) => void; home?: boolean;
-    onnew: (target: TerminalTarget, label: string, root?: boolean) => void;
+    onnew: (target: TerminalTarget, label: string) => void;
   } = $props();
   let direct = $derived(sessions.find(item => item.id === current));
   let root: HTMLElement;
@@ -48,7 +48,7 @@
     <div class="list" role="menu" aria-label="New terminal" tabindex="-1" bind:this={menu} onkeydown={walk}>
       {#if sessions.length}<p class="label">Sessions</p>{/if}
       {#each sessions as item (item.id)}
-        <button type="button" role="menuitem" tabindex="-1" onclick={() => { hosts = undefined; onnew({ box: item.id }, item.name, item.root); }}>{item.name}</button>
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => { hosts = undefined; onnew({ box: item.id }, item.name); }}>{item.name}</button>
       {/each}
       {#await hosts}<p class="label" role="status">Loading hosts…</p>
       {:then machines}

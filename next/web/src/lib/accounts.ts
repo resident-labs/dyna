@@ -170,7 +170,7 @@ export const removalPrompt = (method: ConnectMethod) => `Dyna deletes its ${meth
 export const invalidInput = (error: unknown) => error instanceof APIError && error.detail.code === "invalid";
 
 // Every Antigravity sign-in that ends without success says this and nothing of what agy printed: Dyna reads none of it, and an owner who sees a Google refusal must not retry.
-export const loginUnfinished = "The login did not finish. If Google showed a verification or restriction message, stop and tell root; otherwise use Add again.";
+export const loginUnfinished = "The login did not finish. If Google showed a verification or restriction message, stop and tell the council; otherwise use Add again.";
 
 // What a failed paste means. A paste the engine calls invalid stays correctable. Any other failure of the Antigravity flow (the process ended
 // before the paste arrived, so the engine no longer has the sign-in) ends it with the fixed message and no Finish; other flows keep their retry.

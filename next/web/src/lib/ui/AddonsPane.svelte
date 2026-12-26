@@ -127,7 +127,7 @@
 
 {#snippet row(item: Addon, _compact: boolean)}{@const kind = addonKind(item.kind)}
   <span class="icon"><Icon name={kind.icon} size={20} /></span>
-  <span class="lines"><span class="title"><span class="name" title={item.name}>{item.name}</span><span class="badge">{kind.label}</span>{#if item.rootOnly}<span class="badge">Root only</span>{/if}{#if item.disabled}<span class="badge">Off</span>{/if}</span>
+  <span class="lines"><span class="title"><span class="name" title={item.name}>{item.name}</span><span class="badge">{kind.label}</span>{#if item.rootOnly}<span class="badge">Council only</span>{/if}{#if item.disabled}<span class="badge">Off</span>{/if}</span>
     <span class="line">{addonDetail(item)}</span></span>
 {/snippet}
 
@@ -171,7 +171,7 @@
       {#if admin}{@const open = item}
         <div class="stack" bind:this={switches}>
           <label class="set"><span class="name">On</span>{@render toggle(`${item.name} on`, !item.disabled, on => call("addon.set_enabled", { kind: open.kind, name: open.name, room: open.room, enabled: on }))}<span class="help">Off keeps it saved but out of new boxes.</span></label>
-          <label class="set"><span class="name">Root only</span>{@render toggle(`${item.name} root only`, !!item.rootOnly, on => call("addon.set_root_only", { kind: open.kind, name: open.name, room: open.room, rootOnly: on }))}<span class="help">Only the room's root session gets it.</span></label>
+          <label class="set"><span class="name">Council only</span>{@render toggle(`${item.name} council only`, !!item.rootOnly, on => call("addon.set_root_only", { kind: open.kind, name: open.name, room: open.room, rootOnly: on }))}<span class="help">Only the room's root session gets it.</span></label>
         </div>
         {#if choices.length}{@const current = item.hosts ?? []}
           <div class="section"><strong class="head">Runs on</strong><p class="small muted">Its commands run on these hosts. The tool it drives must already be installed there. With none on, they run in the box.</p>

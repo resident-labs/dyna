@@ -11,7 +11,7 @@
   import ItemList from "./settings/ItemList.svelte";
   import ListDetail from "./settings/ListDetail.svelte";
   // Settings > Approvals (spec 5.13): every room with its three root-approves switches as values, and the open room's
-  // detail, the one place that says what they do. A switch on lets the room's root decide that kind of request; the
+  // detail, the one place that says what they do. A switch on lets the room's council decide that kind of request; the
   // owner still can. Autopilot turns all three on, or off when all are on. Keys 1 to 3 flip the switches of the row the
   // list is on. room.list is whole, so the list searches and filters here.
   let { bar, signedout, selected, onselect, onclose }: {
@@ -86,7 +86,7 @@
 
 {#snippet detail()}
   {#if room}
-    <p class="small muted">A new room starts with every switch on. With one on, this room's root decides that kind of request, and you still can.</p>
+    <p class="small muted">A new room starts with every switch on. With one on, this room's council decides that kind of request, and you still can.</p>
     <div class="stack">{#each rootApprovals as { kind, label, note }, index (kind)}
       <label class="set"><span class="name">{label} <kbd title={`Press ${index + 1} on the room's row in the list`}>{index + 1}</kbd></span>{@render toggle(room, kind, label, false)}<span class="help">{note}</span></label>{/each}</div>
     <div class="section"><div class="actions"><button type="button" class="btn" aria-pressed={autopilotOn(room)} disabled={busy} onclick={() => void autopilot(room!)}>Autopilot</button></div>

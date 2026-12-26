@@ -16,8 +16,8 @@
   // The rect belongs to the app, so the window keeps its place and size for the page view. onfit gives the desktop's ratio
   // and the height around the screen once it shows, so a new window can show no black bars. start starts the desktop; the
   // view runs it before each connection, so Try again also starts a desktop that stopped.
-  let { session, name, root, activity, full = $bindable(false), rect = $bindable(), element = $bindable(), start, chat, onclose, onfit }: {
-    session: string; name: string; root: boolean; activity?: string; full?: boolean; rect: Rect; element?: HTMLElement;
+  let { session, name, activity, full = $bindable(false), rect = $bindable(), element = $bindable(), start, chat, onclose, onfit }: {
+    session: string; name: string; activity?: string; full?: boolean; rect: Rect; element?: HTMLElement;
     start: () => Promise<void>; chat?: Snippet; onclose: (tapped: boolean) => void; onfit: (ratio: number, chrome: number) => void;
   } = $props();
   let screen: HTMLElement | undefined = $state();
@@ -96,7 +96,7 @@
 
 <svelte:document onvisibilitychange={() => { visible = document.visibilityState === "visible"; }} />
 <FloatWindow label={`${name}'s computer`} kind="computer" docked={false} {full} bind:rect bind:element onkeydown={key}>
-  {#snippet header()}<Avatar kind="session" {name} {root} size={20} /><span class="title">{name}'s computer</span>
+  {#snippet header()}<Avatar kind="session" {name} size={20} /><span class="title">{name}'s computer</span>
     {#if phase === "live"}<span class="live">Live</span>{:else if phase === "connecting"}<span class="connecting">Connecting</span>{/if}
     <button type="button" class="first" aria-label={full ? "Leave full screen" : "Full screen and control"} title={full ? "Leave full screen" : "Full screen and control"}
       onclick={() => void fullScreen(!full)}><Icon name={full ? "restore" : "maximize"} /></button>

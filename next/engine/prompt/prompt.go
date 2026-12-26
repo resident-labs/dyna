@@ -11,7 +11,7 @@ import (
 
 // The text of a session's system prompt, in the order a session reads it. A change to a word is a change to the renderings in testdata/prompt.
 
-// Role is the session's place in the tree, decided from typed facts when the box says hello: root has no parent, a lead has ever started
+// Role is the session's place in the tree, decided from typed facts when the box says hello: a council member has no parent, a lead has ever started
 // a child, and every other session is a worker.
 type Role string
 
@@ -25,8 +25,8 @@ const (
 var (
 	//go:embed shared.md
 	shared string
-	//go:embed root.md
-	roleRoot string
+	//go:embed member.md
+	roleMember string
 	//go:embed lead.md
 	roleLead string
 	//go:embed worker.md
@@ -71,7 +71,7 @@ func ModelInstructions(model contract.ModelChoice) string {
 	return ""
 }
 
-// Vars holds what a session's prompt takes from the engine: its role and names, its branch when it has a repository, and, for root, where
+// Vars holds what a session's prompt takes from the engine: its role and names, its branch when it has a repository, and, for a member, where
 // the files are on the engine host.
 type Vars struct {
 	Role   Role
@@ -80,11 +80,11 @@ type Vars struct {
 	Room   string
 	RoomID contract.RoomID
 	Parent string
-	// Council is the names of the room's other members.
+	// Council is the names of the room's other members, none in a council of one.
 	Council []string
 	Soul    string            // the session's SOUL.md; empty is the default
 	Repo    *contract.BoxRepo // the session's repository and branch, when it has one
-	// Root's paths and the engine host's name.
+	// A member's paths and the engine host's name.
 	Host        string
 	Shared      string
 	GlobalRules string
@@ -105,9 +105,9 @@ func Session(v Vars) string {
 	var role []string
 	var session []string
 	if v.Role == Root {
-		role = []string{roleRoot}
+		role = []string{roleMember}
 		session = []string{
-			fmt.Sprintf("You are root of room %s (ID %s), session %s.", v.Room, v.RoomID, v.ID),
+			fmt.Sprintf("You are %s, a member of the council of room %s (ID %s), session %s.", v.Name, v.Room, v.RoomID, v.ID),
 			fmt.Sprintf("Files: /box/shared is %s/ on %s.", v.Shared, v.Host),
 			fmt.Sprintf("Standing rules: the global AGENTS.md is %s on %s and this room's is %s; bash with host %s edits them. The engine copies each room's file to every host for boxes and rewrites that copy at each sync.", v.GlobalRules, v.Host, v.RoomRules, v.Host),
 		}
@@ -123,7 +123,6 @@ func Session(v Vars) string {
 	}
 	if len(v.Council) > 0 {
 		role = append(role, council)
-		session[0] = fmt.Sprintf("You are %s, a member of the council of room %s (ID %s), session %s.", v.Name, v.Room, v.RoomID, v.ID)
 		session = append(session, "The other members: "+strings.Join(v.Council, ", ")+".")
 	}
 	if v.CPUs > 0 {

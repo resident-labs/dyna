@@ -4,8 +4,8 @@
   import SessionFace from "./SessionFace.svelte";
   // A session's row while the owner renames it. Enter, Tab or a press elsewhere saves, Escape keeps the old name. A name that
   // can't be used stays in the field with the reason under it, and the row itself follows the engine's event.
-  let { session, name, root, others, rows, onclose }: {
-    session: string; name: string; root: boolean; others: string[]; rows: unknown; onclose: (refocus: boolean) => void;
+  let { session, name, others, rows, onclose }: {
+    session: string; name: string; others: string[]; rows: unknown; onclose: (refocus: boolean) => void;
   } = $props();
   // svelte-ignore state_referenced_locally
   const previous = name;
@@ -52,7 +52,7 @@
 
 <svelte:window onpointerdown={event => { if (event.target instanceof Node && !form.contains(event.target)) void save(false); }} />
 <div class="rename" bind:this={form}>
-  <SessionFace name={previous} {root} dot="idle" />
+  <SessionFace name={previous} dot="idle" />
   <div class="field">
     <input {@attach start} bind:value={value} oninput={() => { refused = ""; }} onkeydown={keys} onblur={blurred} readonly={busy} aria-label="New name for {previous}"
       aria-invalid={!!shown} aria-describedby={shown ? "rename-problem" : undefined} autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done" maxlength="64" />
