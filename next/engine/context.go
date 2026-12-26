@@ -68,7 +68,15 @@ func (s *Service) ContextPrompt(ctx context.Context, caller contract.Principal, 
 			return result, failure(err)
 		}
 		result.Sections = []contract.ContextSection{{Key: req.Section, Text: prompt.Session(vars)}}
-		if s.codemode(session.Profile) {
+		// The program that is running can be older than its box or its profile's last change.
+		codemode := s.codemode(session)
+		if handle, ok := s.lookupSession(session.ID); ok {
+			if link := handle.Runtime(); link != nil {
+				codemode = link.Codemode
+			}
+			handle.Unlock()
+		}
+		if codemode {
 			result.Sections[0].Text = contract.ExecPrompt(result.Sections[0].Text)
 		}
 	case contract.ContextSkills:

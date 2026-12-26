@@ -51,6 +51,8 @@ type Conversations interface {
 	RuntimeTool(context.Context, Conversation, contract.ToolRequest, func() ([]byte, *contract.Error)) ([]byte, *contract.Error)
 	// WorkspaceReady rechecks the current channel before dispatch to a warm worker.
 	WorkspaceReady(contract.SessionID) bool
+	// RuntimeCodemode records whether the program on the session's link has exec.
+	RuntimeCodemode(contract.SessionID, bool)
 	// Compute sends a turn's workspace request with the engine's grant.
 	Compute(context.Context, Conversation, contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error)
 }
@@ -164,6 +166,13 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		if problem != nil {
 			writeError(w, problem)
 			return
+		}
+		if c.Agent == "" {
+			a.conversations.RuntimeCodemode(c.Session, r.Header.Get(contract.CodemodeHeader) == "on")
+		}
+		// A turn the worker still has to settle keeps its program.
+		if c.Agent == "" && inherited == "" && stop == "" {
+			w.Header().Set(contract.CodemodeHeader, map[bool]string{true: "on", false: "off"}[c.Codemode])
 		}
 		stopped = ""
 		gate.Lock()

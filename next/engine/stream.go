@@ -254,6 +254,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 	}
 	channel := live.NewChannel(stop)
 	channel.SetComputeCoreReady(contract.ComputeCoreReady(ctx))
+	channel.SetCodemode(contract.Codemode(ctx))
 	handle.SetChannel(channel)
 	channel.WakeCompute()
 	stale := binary != "" && s.binary != "" && binary != s.binary

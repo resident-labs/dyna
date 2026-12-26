@@ -14,6 +14,7 @@ import (
 // channel dispatches onto it. Done publishes Err to every waiter, including a
 // replacement channel that attached while the old one was winding down.
 type RuntimeLink struct {
+	Codemode              bool // its program has exec; under the session lock
 	Generation, Workspace string
 	OpeningTurn           contract.TurnID // immutable; only this turn is admitted by serve
 	Messages              chan<- contract.BoxMessage

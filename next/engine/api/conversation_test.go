@@ -78,6 +78,7 @@ func (s *conversationService) GitHubTools() http.Handler {
 
 // conversationEngine answers the binding checks: stale refuses every one, and turn is the only live turn.
 type conversationEngine struct {
+	codemode  bool // what the runtime said about itself
 	mu        sync.Mutex
 	stale     bool
 	endedTask bool
@@ -112,7 +113,8 @@ func (e *conversationEngine) CheckConversation(_ context.Context, c Conversation
 	return nil
 }
 
-func (e *conversationEngine) WorkspaceReady(contract.SessionID) bool { return true }
+func (e *conversationEngine) WorkspaceReady(contract.SessionID) bool        { return true }
+func (e *conversationEngine) RuntimeCodemode(_ contract.SessionID, on bool) { e.codemode = on }
 
 func (e *conversationEngine) CheckRuntimeStart(ctx context.Context, c Conversation, turn contract.TurnID) *contract.Error {
 	return e.CheckConversation(ctx, c, Pin{Turn: turn})
@@ -287,6 +289,44 @@ func TestConversationHello(t *testing.T) {
 	if w := send(h, "GET", contract.RuntimeHelloPath, nil, ""); w.Code != http.StatusConflict {
 		t.Fatalf("stale hello: %d %s", w.Code, w.Body)
 	}
+}
+
+// A box says on its channel that it can run exec, and one from before codemode says nothing. A runtime says what it has and
+// learns what a new one would have.
+func TestChannelsSayWhetherExecRuns(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		service := &codemodeChannel{}
+		r := httptest.NewRequest("GET", "/v1/box/channel", nil)
+		if on {
+			r.Header.Set(contract.CodemodeHeader, "on")
+		}
+		New(service, nil).handler(boxCaller()).ServeHTTP(httptest.NewRecorder(), r)
+		if service.can != on {
+			t.Fatalf("box: got %v, want %v", service.can, on)
+		}
+		a, _, engine := conversationAPI(t)
+		messages := make(chan contract.BoxMessage)
+		close(messages)
+		binding := testConversation
+		binding.Codemode = !on
+		w := httptest.NewRecorder()
+		a.Conversation(binding, messages, keep(t)).ServeHTTP(w, r)
+		if engine.codemode != on || w.Header().Get(contract.CodemodeHeader) != map[bool]string{true: "on", false: "off"}[!on] {
+			t.Fatalf("runtime: said %v, answered %q", engine.codemode, w.Header().Get(contract.CodemodeHeader))
+		}
+	}
+}
+
+type codemodeChannel struct {
+	Service
+	can bool
+}
+
+func (s *codemodeChannel) BoxChannel(ctx context.Context, _ contract.Principal, _ string) (<-chan contract.BoxMessage, *contract.Error) {
+	s.can = contract.Codemode(ctx)
+	ch := make(chan contract.BoxMessage)
+	close(ch)
+	return ch, nil
 }
 
 func TestConversationCallsArePinnedToTheBinding(t *testing.T) {

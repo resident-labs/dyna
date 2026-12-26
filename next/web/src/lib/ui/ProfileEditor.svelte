@@ -107,8 +107,8 @@
   <label class="field switch"><span class="label">Images</span><input type="checkbox" role="switch" checked={draft.images ?? true} onchange={event => { draft.images = event.currentTarget.checked; }} />
     <span class="help">Whether the model takes images. Off sends it text only.</span></label>
   {/if}
-  <label class="field switch"><span class="label">Scripts</span><input type="checkbox" role="switch" checked={draft.codemode ?? false} onchange={event => { draft.codemode = event.currentTarget.checked; }} />
-    <span class="help">Agents do several steps in one script instead of running commands one at a time. Applies when a session’s program next starts.</span></label>
+  <label class="field switch"><span class="label">Scripts</span><input type="checkbox" role="switch" checked={draft.codemode ?? true} onchange={event => { draft.codemode = event.currentTarget.checked; }} />
+    <span class="help">Sessions do several steps in one script instead of running commands one at a time. Workflow agents don’t use scripts yet. A change applies when a session’s program next starts.</span></label>
   {#if proxy}
     {@render tokenInput("contextWindow", "Context size", "Model default", "Window size in tokens. Leave blank for the model default.")}
     {@render tokenInput("compactTokens", "Compact at", "PiG default", "Set a token count to compact earlier. This can’t extend the window. Leave blank to use the window minus PiG’s reserve.")}

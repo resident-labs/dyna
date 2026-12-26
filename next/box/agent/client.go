@@ -60,11 +60,14 @@ type Client struct {
 	mcpRead      func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPReadRequest) (contract.MCPReadResponse, *contract.Error)
 	mcpCatalog   func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error)
 	computeReady func() error
-	http         *http.Client
-	mu           sync.Mutex
-	size         int
-	space        chan struct{}
-	queue        chan outgoing
+	codemode     bool // the runtime this client serves has exec
+	// channelOpened sees the engine's headers on each channel before any message is read. Its error ends the channel.
+	channelOpened func(http.Header) error
+	http          *http.Client
+	mu            sync.Mutex
+	size          int
+	space         chan struct{}
+	queue         chan outgoing
 }
 
 func NewClient(socket string) *Client {

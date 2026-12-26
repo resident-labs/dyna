@@ -13,6 +13,9 @@ const (
 	ComputeFailureHeader   = "X-Dyna-Compute-Failure"
 	ComputeWorkspaceHeader = "X-Dyna-Compute-Workspace"
 	ComputeRecoveryHeader  = "X-Dyna-Compute-Recovery"
+	// CodemodeHeader is "on" on a box's channel request when the box can run exec, and on a runtime's when it has exec.
+	// The engine answers a runtime with "on" or "off": whether a program started now would have exec.
+	CodemodeHeader = "X-Dyna-Codemode"
 )
 
 // CoreTools are the five workspace tools exposed by core-tools-only sessions.
@@ -44,6 +47,19 @@ func WithComputeCoreReady(ctx context.Context, ready bool) context.Context {
 func ComputeCoreReady(ctx context.Context) bool {
 	v, _ := ctx.Value(computeCoreReadyKey{}).(bool)
 	return v
+}
+
+type codemodeKey struct{}
+
+// WithCodemode records whether the connecting box can run exec.
+func WithCodemode(ctx context.Context, can bool) context.Context {
+	return context.WithValue(ctx, codemodeKey{}, can)
+}
+
+// Codemode reports whether the connecting box said that it can run exec. A box from before codemode does not.
+func Codemode(ctx context.Context) bool {
+	can, _ := ctx.Value(codemodeKey{}).(bool)
+	return can
 }
 
 // ToolRequest is one call of a box's workspace tools (read, write, edit, bash, job) as a model harness makes it, wherever

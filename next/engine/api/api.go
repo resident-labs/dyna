@@ -466,6 +466,7 @@ func (a *API) handler(c Caller) http.Handler {
 			return
 		}
 		ctx := contract.WithComputeCoreReady(r.Context(), r.Header.Get(contract.ComputeReadyHeader) == contract.ComputeReadyValue)
+		ctx = contract.WithCodemode(ctx, r.Header.Get(contract.CodemodeHeader) == "on")
 		if reason := r.Header.Get(contract.ComputeFailureHeader); reason != "" {
 			reason, err := url.QueryUnescape(reason)
 			if err != nil || len(reason) > 4096 || r.Header.Get(contract.ComputeWorkspaceHeader) == "" {
@@ -1047,6 +1048,9 @@ func call[Req, Resp any](t map[contract.Method]method, m contract.Method, fn fun
 func callAs[Req, Resp any](t map[contract.Method]method, m contract.Method, fn func(context.Context, Caller, Req) (Resp, *contract.Error)) {
 	if _, ok := tools.MethodRule(m); !ok {
 		panic("no method table entry for " + string(m))
+	}
+	if contract.ResponseTypes[m] != reflect.TypeFor[Resp]() {
+		panic("another answer than the contract's for " + string(m))
 	}
 	t[m] = func(ctx context.Context, c Caller, body io.Reader) (any, *contract.Error) {
 		req, problem := decodeBody[Req](body)

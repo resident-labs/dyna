@@ -1,11 +1,15 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -235,6 +239,43 @@ func TestScriptFunctionNames(t *testing.T) {
 	}
 	b := newScriptBox(t)
 	b.want(`text(ALL_TOOLS.find(t => t.name === "dyna.session.set_profile"))`, "profile")
+	b.want(`text(ALL_TOOLS.filter(t => !t.returns).map(t => t.name))`, "[]\n")
+	b.want(`text(ALL_TOOLS.find(t => t.name === "dyna.session.list").returns)`, "{ sessions: { ", "steps?: object[]")
+}
+
+// Every action says what it returns, taken from the Go type of its method's answer, and none is long.
+func TestScriptFunctionsSayWhatTheyReturn(t *testing.T) {
+	for _, row := range tools.Methods() {
+		if row.AgentVisible() && contract.ResponseTypes[row.Method] == nil {
+			t.Errorf("%s has no answer type", row.Method)
+		}
+	}
+	for _, f := range slices.Concat(dynaFunctions(), workspaceFunctions(stuckFiles{})) {
+		if f.Returns == "" || len(f.Returns) > 1000 {
+			t.Errorf("%s returns %q", f.Name, f.Returns)
+		}
+	}
+	for schema, want := range map[string]string{
+		``: "unknown",
+		`{"type":"object","properties":{"a":{"type":"array","items":{"type":"object","properties":{"b":{"type":"object","properties":{"c":{"type":"string"}}}}}}}}`: "b?:",
+	} {
+		if got := schemaAnswer(json.RawMessage(schema)); !strings.Contains(got, want) || strings.Contains(got, "c?") {
+			t.Errorf("%s: %s", schema, got)
+		}
+	}
+}
+
+// An image that read returns is the block that ALL_TOOLS describes, and image() shows it.
+func TestScriptReadsAnImage(t *testing.T) {
+	b := newScriptBox(t)
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b.dir, "a.png"), picture.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b.want(`const a = await tools.read({ path: "a.png" }); text(typeof a, a.type, typeof a.data, a.mimeType)`, "object image string image/")
 }
 
 // With codemode on, exec stands where bash and job were, and a box too old to have it says what to do.

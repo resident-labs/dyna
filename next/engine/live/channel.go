@@ -18,6 +18,7 @@ type Channel struct {
 	computeWake      chan struct{}
 	mcpRefresh       chan uint64
 	computeCoreReady atomic.Bool
+	codemode         atomic.Bool
 	asked            uint64
 	answers          map[uint64]chan contract.BoxReading
 	shellWatching    uint64
@@ -214,6 +215,12 @@ func (c *Channel) MCPRefresh() <-chan uint64 { return c.mcpRefresh }
 // SetComputeCoreReady records whether the connected compute box positively reported core-tools prerequisites
 // (usable dyna CLI, gh, and callsocket termination semantics) on this channel.
 func (c *Channel) SetComputeCoreReady(ready bool) { c.computeCoreReady.Store(ready) }
+
+// SetCodemode records that the connected box can run exec. A new channel starts without it.
+func (c *Channel) SetCodemode(can bool) { c.codemode.Store(can) }
+
+// Codemode reports whether the connected box said that it can run exec.
+func (c *Channel) Codemode() bool { return c != nil && c.codemode.Load() }
 
 // ComputeCoreReady reports whether the connected compute box positively verified core-tools readiness.
 func (c *Channel) ComputeCoreReady() bool { return c != nil && c.computeCoreReady.Load() }

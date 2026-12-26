@@ -312,6 +312,15 @@ func (c *runningConversation) serve(ctx context.Context) (err error) {
 	ticks := time.NewTicker(transcriptInterval)
 	defer ticks.Stop()
 	go c.transcript.Run(ctx, ticks.C, c.files)
+	// A box that restarted can have gained exec while this program stayed up, or the profile changed. Its tools and prompt
+	// are fixed, so when nothing is in progress it parks, and the turn starts on one that has the new ones.
+	c.client.codemode = c.hello.Codemode
+	c.client.channelOpened = func(header http.Header) error {
+		if now := header.Get(contract.CodemodeHeader); now != "" && (now == "on") != c.hello.Codemode && c.park() {
+			return provider.ErrParked
+		}
+		return nil
+	}
 	channel := make(chan error, 1)
 	go func() {
 		channel <- c.client.Channel(ctx, "", func(message contract.BoxMessage) error {

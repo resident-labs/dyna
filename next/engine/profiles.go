@@ -37,7 +37,7 @@ type profile struct {
 	Harness       contract.Harness       `json:"harness,omitempty"`
 	// AccountProvider settles which provider serves the profile's models when more than one serves them.
 	AccountProvider contract.AccountProvider `json:"accountProvider,omitempty"`
-	Codemode        bool                     `json:"codemode,omitempty"`
+	Codemode        bool                     `json:"codemode"`
 }
 
 func (p profile) modelChoice() contract.ModelChoice {
@@ -67,7 +67,7 @@ func LoadProfiles(path string) (*ProfileConfig, error) {
 	}
 	profiles := make(map[contract.ProfileName]profile, len(raw))
 	for name, data := range raw {
-		p := profile{Images: true, Harness: contract.HarnessPig}
+		p := profile{Images: true, Codemode: true, Harness: contract.HarnessPig}
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&p); err != nil {
@@ -187,7 +187,7 @@ func (p *ProfileConfig) List() []contract.Profile {
 	defer p.mu.RUnlock()
 	result := make([]contract.Profile, 0, len(p.entries))
 	for name, profile := range p.entries {
-		result = append(result, contract.Profile{Name: name, Provider: profile.Provider, Model: profile.Model, Images: &profile.Images, Thinking: profile.Thinking, Description: profile.Description, Taste: profile.Taste, Diagnostics: profile.Diagnostics, Intelligence: profile.Intelligence, Cost: profile.Cost, AllowedModels: slices.Clone(profile.AllowedModels), ContextWindow: profile.ContextWindow, CompactTokens: profile.CompactTokens, MaxConcurrent: profile.MaxConcurrent, Harness: profile.Harness, AccountProvider: profile.AccountProvider, Codemode: profile.Codemode})
+		result = append(result, contract.Profile{Name: name, Provider: profile.Provider, Model: profile.Model, Images: &profile.Images, Thinking: profile.Thinking, Description: profile.Description, Taste: profile.Taste, Diagnostics: profile.Diagnostics, Intelligence: profile.Intelligence, Cost: profile.Cost, AllowedModels: slices.Clone(profile.AllowedModels), ContextWindow: profile.ContextWindow, CompactTokens: profile.CompactTokens, MaxConcurrent: profile.MaxConcurrent, Harness: profile.Harness, AccountProvider: profile.AccountProvider, Codemode: &profile.Codemode})
 	}
 	slices.SortFunc(result, func(a, b contract.Profile) int { return strings.Compare(string(a.Name), string(b.Name)) })
 	return result
@@ -399,7 +399,7 @@ func (s *Service) ProfileSet(ctx context.Context, who contract.Principal, req co
 		return contract.ProfileSetResponse{}, invalid("antigravity/ models no longer run through the proxy; make a profile with --harness agy and --provider google instead")
 	}
 	images := v.Images == nil || *v.Images
-	value := profile{Description: v.Description, Taste: v.Taste, Diagnostics: v.Diagnostics, Intelligence: v.Intelligence, Cost: v.Cost, Provider: v.Provider, Model: v.Model, Images: images, AllowedModels: slices.Clone(v.AllowedModels), Thinking: v.Thinking, ContextWindow: v.ContextWindow, CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, Harness: v.Harness, AccountProvider: v.AccountProvider, Codemode: v.Codemode}
+	value := profile{Description: v.Description, Taste: v.Taste, Diagnostics: v.Diagnostics, Intelligence: v.Intelligence, Cost: v.Cost, Provider: v.Provider, Model: v.Model, Images: images, AllowedModels: slices.Clone(v.AllowedModels), Thinking: v.Thinking, ContextWindow: v.ContextWindow, CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, Harness: v.Harness, AccountProvider: v.AccountProvider, Codemode: v.Codemode == nil || *v.Codemode}
 	return contract.ProfileSetResponse{}, s.updateProfile(ctx, who, v.Name, &value, req.Create, "")
 }
 
@@ -601,7 +601,18 @@ func (s *Service) checkHarnessSwitch(ctx context.Context, target store.Session, 
 	return nil
 }
 
-// codemode says whether the profile's sessions run scripts with exec in place of bash and job.
-func (s *Service) codemode(name contract.ProfileName) bool {
-	return slices.ContainsFunc(s.profiles.List(), func(p contract.Profile) bool { return p.Name == name && p.Codemode })
+// codemode says whether a program started now for the session has exec in place of bash and job. Its profile has codemode
+// on, and the box on its channel said that it can run exec, which a box from before codemode does not until it restarts.
+func (s *Service) codemode(session store.Session) bool {
+	handle, ok := s.lookupSession(session.ID)
+	if !ok {
+		return false
+	}
+	can := handle.Channel().Codemode()
+	handle.Unlock()
+	return can && s.profileCodemode(session.Profile)
+}
+
+func (s *Service) profileCodemode(name contract.ProfileName) bool {
+	return slices.ContainsFunc(s.profiles.List(), func(p contract.Profile) bool { return p.Name == name && *p.Codemode })
 }

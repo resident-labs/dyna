@@ -39,8 +39,11 @@ const (
 	codemodeMemory = 256 << 20
 	storeLimit     = 256 << 10 // characters of keys and JSON that store keeps
 	longestSleep   = 12 * time.Hour
-	keptCalls      = 256 // calls a script's transcript row lists, as many as the reader shows
-	keptArgument   = 200 // bytes of each text argument it keeps
+	keptCalls      = 256  // calls a script's transcript row lists, as many as the reader shows
+	answerDepth    = 2    // levels of objects that ALL_TOOLS shows of an answer
+	wholeType      = -1   // a request's type, with every level
+	longestAnswer  = 1500 // characters of an MCP tool's output type
+	keptArgument   = 200  // bytes of each text argument it keeps
 
 	oldBox = "This box started before codemode, so it can't run exec. It needs a restart: ask the user or your parent to run `dyna session refresh` for you."
 )
@@ -56,7 +59,7 @@ func execTool(workspace compute.Dispatcher) compute.Tool {
 		PromptSnippet: "Run JavaScript that calls any Dyna tool",
 		Description: "Runs JavaScript in your box. Everything Dyna can do is an async function here, and only what you pass to `text()` or `image()` comes back to you.\n\n" +
 			"```\ntools    bash  job  read  write  edit\ndyna     every dyna command, such as dyna.pr.open({...})\nmcp      your room's MCP tools, as mcp.SERVER.TOOL({...})\nclock    now  sleep\n```\n\n" +
-			"- `ALL_TOOLS` lists every function with its description and arguments. Filter it, because it's long.\n" +
+			"- `ALL_TOOLS` lists every function with its description, arguments and what it returns. Filter it, because it's long.\n" +
 			"- Each function takes one object and returns one. A failed call throws, but a command's exit code doesn't.\n" +
 			"- Run calls that don't depend on each other together with `Promise.all`.\n" +
 			"- After 30 seconds, or when the user writes to you, the script keeps running and you get the result when it ends.\n" +
@@ -78,6 +81,7 @@ type scriptFunction struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Arguments   string `json:"arguments"`
+	Returns     string `json:"returns"`
 
 	run func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error)
 }
@@ -436,15 +440,41 @@ func (t *codemodeTool) writeStore(key string, value json.RawMessage, remove bool
 	return os.Rename(temp, t.storePath)
 }
 
+// What the functions that the box answers itself return.
+type (
+	bashAnswer struct {
+		Output   string `json:"output"`
+		ExitCode *int   `json:"exit_code"`
+		Status   string `json:"status"`
+	}
+	desktopAnswer struct {
+		Text  string                `json:"text"`
+		Image *contract.ToolContent `json:"image,omitempty"`
+	}
+	previewAnswer struct {
+		ContentHeight int                  `json:"contentHeight"`
+		Console       []string             `json:"console"`
+		Image         contract.ToolContent `json:"image"`
+	}
+)
+
+var workspaceReturns = map[string]string{
+	"read":  "string // the file's text, or for an image " + typeName(reflect.TypeFor[contract.ToolContent](), answerDepth),
+	"write": "string",
+	"edit":  "string",
+	"bash":  typeName(reflect.TypeFor[bashAnswer](), answerDepth),
+	"job":   typeName(reflect.TypeFor[shell.Result](), answerDepth) + " | " + typeName(reflect.TypeFor[shell.Jobs](), answerDepth) + " for list",
+}
+
 // workspaceFunctions are the workspace tools. Bash waits for its command to end.
 func workspaceFunctions(files compute.Dispatcher) []scriptFunction {
 	var functions []scriptFunction
 	for _, tool := range compute.Tools(files, false, nil) {
 		description := tool.Description
 		if tool.Name == "bash" {
-			description = "Runs a command with bash in your box, or on another machine with host, and waits until it ends. Returns {output, exit_code, status}. A failed command doesn't throw, so check exit_code."
+			description = "Runs a command with bash in your box, or on another machine with host, and waits until it ends. A failed command doesn't throw, so check exit_code."
 		}
-		functions = append(functions, scriptFunction{Name: "tools." + tool.Name, Description: description, Arguments: schemaArguments(tool.Parameters), run: func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error) {
+		functions = append(functions, scriptFunction{Name: "tools." + tool.Name, Description: description, Arguments: schemaArguments(tool.Parameters), Returns: workspaceReturns[tool.Name], run: func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error) {
 			args, err := sandboxmcp.Arguments(tool, args)
 			if err != nil {
 				return nil, err
@@ -462,7 +492,7 @@ func workspaceFunctions(files compute.Dispatcher) []scriptFunction {
 				if err != nil {
 					return nil, err
 				}
-				return map[string]any{"output": result.Output, "exit_code": result.ExitCode, "status": result.Status}, nil
+				return bashAnswer{result.Output, result.ExitCode, result.Status}, nil
 			case "job":
 				var call shell.JobCall
 				if err := json.Unmarshal(args, &call); err != nil {
@@ -525,9 +555,9 @@ func functionName(tool, name string, cli []string) string {
 // dynaFunctions are the actions of the method table an agent sees, and the ones the box runs itself.
 var dynaFunctions = sync.OnceValue(func() []scriptFunction {
 	var functions []scriptFunction
-	add := func(tool, name string, cli []string, help string, request reflect.Type, run func(ctx context.Context, r *scriptRun, input any) (any, error)) {
+	add := func(tool, name string, cli []string, help string, request reflect.Type, returns string, run func(ctx context.Context, r *scriptRun, input any) (any, error)) {
 		arguments := typeArguments(request)
-		functions = append(functions, scriptFunction{Name: functionName(tool, name, cli), Description: help, Arguments: arguments, run: func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error) {
+		functions = append(functions, scriptFunction{Name: functionName(tool, name, cli), Description: help, Arguments: arguments, Returns: returns, run: func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error) {
 			input := reflect.New(request)
 			if err := strictOpts(args, input.Interface()); err != nil {
 				return nil, fmt.Errorf("%s. It takes %s", argumentProblem(err), arguments)
@@ -540,7 +570,7 @@ var dynaFunctions = sync.OnceValue(func() []scriptFunction {
 			continue
 		}
 		for _, a := range row.Actions {
-			add(a.Tool, a.Name, a.CLI, a.Help, a.Request, func(ctx context.Context, r *scriptRun, input any) (any, error) {
+			add(a.Tool, a.Name, a.CLI, a.Help, a.Request, typeName(contract.ResponseTypes[row.Method], answerDepth), func(ctx context.Context, r *scriptRun, input any) (any, error) {
 				var body any = input
 				var err error
 				if a.Op != "" {
@@ -576,7 +606,11 @@ var dynaFunctions = sync.OnceValue(func() []scriptFunction {
 		}
 	}
 	for _, a := range tools.BoxActions() {
-		add(a.Tool, a.Name, a.CLI, a.Help, a.Request, func(ctx context.Context, r *scriptRun, input any) (any, error) {
+		returns := reflect.TypeFor[desktopAnswer]()
+		if a.Tool == "visual" {
+			returns = reflect.TypeFor[previewAnswer]()
+		}
+		add(a.Tool, a.Name, a.CLI, a.Help, a.Request, typeName(returns, answerDepth), func(ctx context.Context, r *scriptRun, input any) (any, error) {
 			if preview, ok := input.(*tools.PreviewRequest); ok {
 				doc, err := visual.ReadHTML(r.tool.path(preview.File))
 				if err != nil {
@@ -592,7 +626,7 @@ var dynaFunctions = sync.OnceValue(func() []scriptFunction {
 				if err != nil {
 					return nil, err
 				}
-				return map[string]any{"contentHeight": result.ContentHeight, "console": result.Console, "image": pngBlock(result.PNG)}, nil
+				return previewAnswer{result.ContentHeight, result.Console, pngBlock(result.PNG)}, nil
 			}
 			data, err := json.Marshal(input)
 			if err != nil {
@@ -607,9 +641,9 @@ var dynaFunctions = sync.OnceValue(func() []scriptFunction {
 			if err != nil {
 				return nil, err
 			}
-			answer := map[string]any{"text": result.Text}
+			answer := desktopAnswer{Text: result.Text}
 			if result.PNG != nil {
-				answer["image"] = pngBlock(result.PNG)
+				answer.Image = new(pngBlock(result.PNG))
 			}
 			return answer, nil
 		})
@@ -625,7 +659,7 @@ func pngBlock(png []byte) contract.ToolContent {
 func argumentProblem(err error) string {
 	var wrong *json.UnmarshalTypeError
 	if errors.As(err, &wrong) {
-		return fmt.Sprintf("%s must be %s, not %s", wrong.Field, typeName(wrong.Type), wrong.Value)
+		return fmt.Sprintf("%s must be %s, not %s", wrong.Field, typeName(wrong.Type, wholeType), wrong.Value)
 	}
 	return strings.TrimPrefix(err.Error(), "json: ")
 }
@@ -646,7 +680,7 @@ func (r *scriptRun) mcpFunctions(ctx context.Context) []scriptFunction {
 		for _, tool := range server.Tools {
 			functions = append(functions, scriptFunction{
 				Name:        "mcp." + codemode.ToCodemodeIdentifier(server.Name) + "." + codemode.ToCodemodeIdentifier(tool.Name),
-				Description: tool.Description, Arguments: schemaArguments(tool.InputSchema),
+				Description: tool.Description, Arguments: schemaArguments(tool.InputSchema), Returns: schemaAnswer(tool.OutputSchema),
 				run: func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error) {
 					raw, err := r.engineMethod(ctx, mcpMethod(contract.MCPInvokePath), contract.MCPInvokeRequest{Server: server.Name, Tool: tool.Name, Binding: server.Binding, Arguments: args})
 					if err != nil {
@@ -705,30 +739,62 @@ func schemaArguments(schema json.RawMessage) string {
 	return strings.TrimSuffix(strings.TrimPrefix(signature, "f(args: "), "): Promise<unknown>;")
 }
 
-// typeArguments writes a request's fields the same way, each with its description.
-func typeArguments(t reflect.Type) string {
-	var fields, notes []string
-	for _, field := range reflect.VisibleFields(t) {
-		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "" || name == "-" {
-			continue
-		}
-		// A session's own room is the default wherever it names one.
-		if options != "" || field.Type.Kind() == reflect.Pointer || field.Type == reflect.TypeFor[contract.RoomID]() {
-			name += "?"
-		}
-		fields = append(fields, name+": "+typeName(field.Type))
-		if note := field.Tag.Get("desc"); note != "" {
-			notes = append(notes, "\n- "+strings.TrimSuffix(name, "?")+": "+note)
-		}
+// schemaAnswer writes an MCP server's output schema as a type, or as unknown when the server gives none.
+func schemaAnswer(raw json.RawMessage) string {
+	var schema any
+	if json.Unmarshal(raw, &schema) != nil {
+		return "unknown"
 	}
-	if len(fields) == 0 {
-		return "{}"
+	cut, err := json.Marshal(cutSchema(schema, answerDepth))
+	if err != nil {
+		return "unknown"
 	}
-	return "{ " + strings.Join(fields, ", ") + " }" + strings.Join(notes, "")
+	answer, err := codemode.RenderToolOutputType(cut)
+	if err != nil || len(answer) > longestAnswer {
+		return "unknown"
+	}
+	return answer
 }
 
-func typeName(t reflect.Type) string {
+// cutSchema leaves out the fields of objects more than depth levels down.
+func cutSchema(node any, depth int) any {
+	switch node := node.(type) {
+	case []any:
+		for i := range node {
+			node[i] = cutSchema(node[i], depth)
+		}
+	case map[string]any:
+		if fields, ok := node["properties"].(map[string]any); ok {
+			if depth == 0 {
+				return map[string]any{"type": "object"}
+			}
+			for name := range fields {
+				fields[name] = cutSchema(fields[name], depth-1)
+			}
+		}
+		for _, key := range []string{"items", "additionalProperties", "anyOf", "oneOf", "allOf"} {
+			if inner, ok := node[key]; ok {
+				node[key] = cutSchema(inner, depth)
+			}
+		}
+	}
+	return node
+}
+
+// typeArguments writes a request's fields the same way, each with its description.
+func typeArguments(t reflect.Type) string {
+	var notes []string
+	for _, field := range reflect.VisibleFields(t) {
+		if note := field.Tag.Get("desc"); note != "" {
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			notes = append(notes, "\n- "+name+": "+note)
+		}
+	}
+	return typeName(t, wholeType) + strings.Join(notes, "")
+}
+
+// typeName writes a type. In an answer, objects more than depth levels down are just "object".
+func typeName(t reflect.Type, depth int) string {
 	switch t {
 	case reflect.TypeFor[time.Time]():
 		return "string"
@@ -737,7 +803,7 @@ func typeName(t reflect.Type) string {
 	}
 	switch t.Kind() {
 	case reflect.Pointer:
-		return typeName(t.Elem())
+		return typeName(t.Elem(), depth)
 	case reflect.String:
 		return "string"
 	case reflect.Bool:
@@ -746,12 +812,33 @@ func typeName(t reflect.Type) string {
 		if t.Elem().Kind() == reflect.Uint8 {
 			return "string"
 		}
-		return typeName(t.Elem()) + "[]"
+		return typeName(t.Elem(), depth) + "[]"
 	case reflect.Map:
-		return "Record<string, " + typeName(t.Elem()) + ">"
+		return "Record<string, " + typeName(t.Elem(), depth) + ">"
 	case reflect.Struct:
-		fields, _, _ := strings.Cut(typeArguments(t), "\n")
-		return fields
+		if depth == 0 {
+			return "object"
+		}
+		var fields []string
+		for _, field := range reflect.VisibleFields(t) {
+			name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name == "" || name == "-" {
+				continue
+			}
+			kind := typeName(field.Type, depth-1)
+			switch pointer := field.Type.Kind() == reflect.Pointer; {
+			// A session's own room is the default wherever a request names one.
+			case options != "" || depth < 0 && (pointer || field.Type == reflect.TypeFor[contract.RoomID]()):
+				name += "?"
+			case pointer:
+				kind += " | null"
+			}
+			fields = append(fields, name+": "+kind)
+		}
+		if len(fields) == 0 {
+			return "{}"
+		}
+		return "{ " + strings.Join(fields, ", ") + " }"
 	case reflect.Interface:
 		return "any"
 	}

@@ -44,7 +44,7 @@ func profileCommand(getClient func() client) *cobra.Command {
 		}
 		p := e.Profile
 		fmt.Fprintf(cmd.OutOrStdout(), "name: %s\ndescription: %s\nprovider: %s\nmodel: %s\nallowed-models: %s\nthinking: %s\nimages: %s\ntaste: %d\ndiagnostics: %d\nintelligence: %d\ncost: %d\ncontext-window: %d\ncompact-tokens: %d\nmax-concurrent: %d\nin-use: %d\nharness: %s\naccount-provider: %s\ncodemode: %s\n",
-			p.Name, p.Description, p.Provider, p.Model, strings.Join(p.AllowedModels, ","), p.Thinking, onOff(p.Images == nil || *p.Images), p.Taste, p.Diagnostics, p.Intelligence, p.Cost, p.ContextWindow, p.CompactTokens, p.MaxConcurrent, e.InUse, p.Harness, p.AccountProvider, onOff(p.Codemode))
+			p.Name, p.Description, p.Provider, p.Model, strings.Join(p.AllowedModels, ","), p.Thinking, onOff(p.Images == nil || *p.Images), p.Taste, p.Diagnostics, p.Intelligence, p.Cost, p.ContextWindow, p.CompactTokens, p.MaxConcurrent, e.InUse, p.Harness, p.AccountProvider, onOff(p.Codemode == nil || *p.Codemode))
 		return nil
 	}}
 	var (
@@ -56,7 +56,7 @@ func profileCommand(getClient func() client) *cobra.Command {
 		create                                         bool
 	)
 	set := &cobra.Command{Use: "set NAME [--FIELD VALUE]...", Short: "Change a profile's fields; a field left out stays", Long: "Change a profile. It reads the stored profile, changes only the fields whose flags are given and writes the whole profile back, so a one-flag change drops nothing. Sessions on the profile move to the new model at their next turn.\n\n" +
-		"--create makes a new profile instead. The engine requires a provider, a model among the allowed models and a thinking level. --images on|off says whether the models take images; --allowed-models lists the models a session may call, and --model must be one of them. --taste, --diagnostics, --intelligence and --cost are ratings 0..10, and 0 is unrated. --max-concurrent limits workflow workers on the profile, 0 for no limit. --context-window overrides this PiG profile’s model window in tokens, 0 for the model default. --compact-tokens can trigger compaction earlier, 0 for PiG’s default. --codemode on|off gives sessions exec, which runs scripts, in place of bash and job, from the next start of a session's program.\n\n" +
+		"--create makes a new profile instead. The engine requires a provider, a model among the allowed models and a thinking level. --images on|off says whether the models take images; --allowed-models lists the models a session may call, and --model must be one of them. --taste, --diagnostics, --intelligence and --cost are ratings 0..10, and 0 is unrated. --max-concurrent limits workflow workers on the profile, 0 for no limit. --context-window overrides this PiG profile’s model window in tokens, 0 for the model default. --compact-tokens can trigger compaction earlier, 0 for PiG’s default. Sessions have exec, which runs scripts, in place of bash and job, unless --codemode off. A change applies from the next start of a session's program, and workflow agents keep bash either way.\n\n" +
 		"For PiG models served by multiple providers, --account-provider names the provider for every allowed model wherever used. Profiles must agree. Use dyna account list for IDs, dyna account activate ACCOUNT to preview and repeat with --confirm to activate.\n\n" +
 		"--create --harness vibe --provider mistral uses the isolated Vibe CLI, never the model proxy. Defaults: --model " + defaultVibeModel + ", --allowed-models set to the selected model and --thinking native (the model's own default). Vibe must offer the selected model and any explicit thinking level.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		var p contract.Profile
@@ -100,7 +100,7 @@ func profileCommand(getClient func() client) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			p.Codemode = *on
+			p.Codemode = on
 		}
 		if flags.Changed("taste") {
 			p.Taste = taste
@@ -151,7 +151,7 @@ func profileCommand(getClient func() client) *cobra.Command {
 	set.Flags().StringSliceVar(&allowed, "allowed-models", nil, "every model a session on it may call (MODEL[,MODEL...])")
 	set.Flags().StringVar(&thinking, "thinking", "", "off, minimal, low, medium, high, xhigh, max or native (Vibe only)")
 	set.Flags().StringVar(&images, "images", "", "on or off (Vibe supports on only)")
-	set.Flags().StringVar(&codemode, "codemode", "", "on or off: sessions get exec, which runs scripts, in place of bash and job")
+	set.Flags().StringVar(&codemode, "codemode", "", "on (the default) or off: sessions get exec, which runs scripts, in place of bash and job; workflow agents keep bash")
 	set.Flags().IntVar(&taste, "taste", 0, "rating 0..10")
 	set.Flags().IntVar(&diagnostics, "diagnostics", 0, "rating 0..10")
 	set.Flags().IntVar(&intelligence, "intelligence", 0, "rating 0..10")
