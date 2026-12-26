@@ -56,7 +56,9 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	if plan.Handoff != 0 && event.From.Kind != contract.PrincipalOwner {
 		return false, forbidden()
 	}
-	if s.ACPProfile(plan.Profile) {
+	// An isolated ACP worker stays on the provider host. Only a legacy
+	// box runs the harness locally and cannot leave its conversation behind.
+	if !plan.ComputeOnly && s.ACPProfile(plan.Profile) {
 		return false, replacementProblem(store.ErrReplacementLegacy)
 	}
 	for _, a := range plan.Allocations {
@@ -74,7 +76,7 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	unlock := s.store.LockAdmission()
 	defer unlock()
 	err = s.withConversationProfile(plan.Profile, func(p conversationProfile) error {
-		if p.Harness != contract.HarnessPig {
+		if !plan.ComputeOnly && p.Harness != contract.HarnessPig {
 			return store.ErrReplacementLegacy
 		}
 		var err error

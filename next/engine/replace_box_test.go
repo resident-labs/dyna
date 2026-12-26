@@ -10,6 +10,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 type retainingBoxes struct {
@@ -32,6 +33,31 @@ func (b *retainingBoxes) RetainBox(_ context.Context, allocation store.RetainedA
 	}
 	b.stops = append(b.stops, host)
 	return b.onStop(host)
+}
+
+func TestReplacementMovesOnlyIsolatedAgyCompute(t *testing.T) {
+	s, _, id, owner := agySetup(t)
+	ctx := t.Context()
+	runtime := &retainingBoxes{store: s.store, onStop: func(contract.HostName) error { return nil }}
+	s.boxes = runtime
+	resetLifecycle(s)
+	session, err := s.store.Session(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(t, s.store, "UPDATE sessions SET profile='gem' WHERE id=?1; UPDATE boxes SET state='stopped',harness='agy',host='host' WHERE session=?1; UPDATE hosts SET ssh='user@target' WHERE name='hermeslab'", id)
+	req := contract.SessionReplaceBoxRequest{Session: id, Box: session.Box, Host: "hermeslab"}
+	storetest.Activate(t, s.store, contract.ProviderAgy, "fixture")
+	if _, p := s.SessionReplaceBox(ctx, owner, req); p == nil || p.Message != store.ErrReplacementLegacy.Error() || len(runtime.stops) != 0 {
+		t.Fatalf("legacy box: %v, stops %v", p, runtime.stops)
+	}
+	if err := s.store.NoteBoxHello(ctx, session.Box, contract.BoxHelloRequest{ComputeOnly: true, Conversations: true, Workspace: "ws"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	moved, p := s.SessionReplaceBox(ctx, owner, req)
+	if p != nil || moved.Box == session.Box || moved.Box == "" || len(runtime.stops) != 1 {
+		t.Fatalf("isolated worker: %+v %v, stops %v", moved, p, runtime.stops)
+	}
 }
 
 func TestReplacementOnlyOwnerCarriesStoppedAgyMarkerToPiG(t *testing.T) {

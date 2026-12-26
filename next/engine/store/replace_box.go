@@ -19,6 +19,7 @@ type BoxReplacement struct {
 	Profile         contract.ProfileName
 	Want            BoxWant
 	Handoff, Launch int64
+	ComputeOnly     bool
 	Interrupted     contract.TurnID
 	Model           string
 	Allocations     []RetainedAllocation
@@ -70,7 +71,7 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
  OR EXISTS(SELECT 1 FROM wf_runs WHERE session=s.id AND state IN ('running','idle'))
  OR EXISTS(SELECT 1 FROM operations WHERE by_kind='session' AND by_id=s.id AND state IN ('approved','running'))
  OR EXISTS(SELECT 1 FROM hostexec_runs x JOIN grants g ON g.id=x.grant_id WHERE g.to_kind='session' AND g.to_id=s.id AND x.ended_at IS NULL),
- s.handoff,b.launch_gen,
+ s.handoff,b.launch_gen,b.harness='' AND `+computeWorkspace+`,
  EXISTS(SELECT 1 FROM session_handoffs WHERE session=s.id),
  b.state='stopped' AND b.harness='agy' AND b.launch_gen<s.handoff
  AND NOT EXISTS(SELECT 1 FROM box_workspaces WHERE box=b.id AND conversations),
@@ -82,7 +83,7 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
  AND (json_array_length(r.only_hosts)=0 OR EXISTS(SELECT 1 FROM json_each(r.only_hosts) WHERE value=coalesce(nullif(h.pool,''),h.name))))
  FROM boxes b JOIN sessions s ON s.id=b.session JOIN rooms r ON r.id=s.room
  WHERE b.id=? AND b.session=? AND s.room=? AND coalesce(b.host,'')=? AND b.image=? AND b.updated_at=? AND b.reason=? AND b.slice=? AND b.created_at=? AND b.state=? AND b.size=? AND b.gpu_gib=? AND b.want IN ('run','stop')
- AND s.state='open' AND s.closed_at IS NULL AND r.state='open' AND r.paused_at IS NULL`, target, old.ID, old.Session, old.Room, old.Host, old.Image, old.Updated.UnixMilli(), old.Reason, old.Slice, old.PlacedAt.UnixMilli(), old.State, old.Size.Name, old.GPU).Scan(&p.Profile, &p.Want, &busy, &p.Handoff, &p.Launch, &pending, &stoppedAgy, &unsafeWorker, &eligible)
+ AND s.state='open' AND s.closed_at IS NULL AND r.state='open' AND r.paused_at IS NULL`, target, old.ID, old.Session, old.Room, old.Host, old.Image, old.Updated.UnixMilli(), old.Reason, old.Slice, old.PlacedAt.UnixMilli(), old.State, old.Size.Name, old.GPU).Scan(&p.Profile, &p.Want, &busy, &p.Handoff, &p.Launch, &p.ComputeOnly, &pending, &stoppedAgy, &unsafeWorker, &eligible)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return p, false, nil
@@ -152,7 +153,7 @@ func (s *Store) ReplaceBox(ctx context.Context, p BoxReplacement, fresh contract
 		if !ok || !current.TargetAdmission.Equal(p.TargetAdmission) {
 			return errReplacementChanged
 		}
-		if current.Handoff != p.Handoff || current.Launch != p.Launch || current.Interrupted != p.Interrupted || current.Model != p.Model || current.Profile != p.Profile || current.Want != p.Want || !slices.Equal(current.Allocations, p.Allocations) {
+		if current.Handoff != p.Handoff || current.Launch != p.Launch || current.ComputeOnly != p.ComputeOnly || current.Interrupted != p.Interrupted || current.Model != p.Model || current.Profile != p.Profile || current.Want != p.Want || !slices.Equal(current.Allocations, p.Allocations) {
 			return errReplacementChanged
 		}
 		return nil
