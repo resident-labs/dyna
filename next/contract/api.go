@@ -594,8 +594,8 @@ type SessionStartRequest struct {
 	Profile  ProfileName `json:"profile"`
 	Member   bool        `json:"-"` // engine-only: the session runs the room with its members, under none of them
 	Soul     string      `json:"soul,omitempty" desc:"The new session's SOUL.md: who it is, how it acts and what its job is, in at most 200 words. A short helper needs none, because its brief is enough."`
-	Goal     string      `json:"goal,omitempty"`
-	DoneWhen string      `json:"doneWhen,omitempty"`
+	Goal     string      `json:"goal,omitempty" desc:"Put it in brief. A box that still runs an older CLI sends one."`
+	DoneWhen string      `json:"doneWhen,omitempty" desc:"Put it in brief. A box that still runs an older CLI sends one."`
 	Brief    string      `json:"brief,omitempty"`
 	Size     BoxSizeName `json:"size,omitempty" desc:"What the box reserves on its host, as CPUs and memory; memory may burst to 1.5 times that. agent (1 CPU, 2 GiB) suits writing, review and coordination; small (2 CPUs, 4 GiB) a lead that runs tests; medium (4, 8 GiB), large (8, 16 GiB) and xlarge (16, 32 GiB) large builds such as a Rust workspace. A bigger box waits longer for a host with room. Without size, a child of the room's root gets small and any other child agent, unless the room's image has a size file. session set_size can shrink a box later, never grow it."`
 	SameHost bool        `json:"sameHost,omitempty"`

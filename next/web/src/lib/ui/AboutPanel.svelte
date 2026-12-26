@@ -182,7 +182,6 @@
             {:else}<span>{item.label}</span>{/if}
             {#if child?.profile}<span class="item-meta">{child.profile}</span>{/if}
             {#if item.blocked}<StatusPill tone="blocked" word label="Blocked" />{/if}</p>
-          {#if child?.goal}<p class="item-text"><WrapText text={child.goal} /></p>{/if}
         </li>
       {/each}
     </ul>
@@ -247,7 +246,7 @@
   button.hold:focus-visible { outline-offset: -2px; }
   @media (hover: hover) { button.hold:hover { background: var(--hover); } }
   @media (hover: none) { .hold { min-height: 40px; } }
-  /* The modal's list: one item to a row, its whole name wrapped, its link, and its session's goal under a child. */
+  /* The modal's list: one item to a row, its whole name wrapped, and its link. */
   .hold-items { display: grid; gap: 0; padding: 0; list-style: none; }
   .hold-items li { display: grid; gap: 2px; min-width: 0; padding: 8px 0; border-top: 1px solid var(--line); }
   .hold-items li:first-child { padding-top: 0; border-top: 0; }
@@ -256,6 +255,5 @@
   .item-head :global(svg) { flex: none; color: var(--muted); }
   .item-head a:hover { text-decoration: underline; }
   .item-meta { color: var(--muted); font-size: 12.5px; }
-  .item-text { padding-left: 22px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
   @media (hover: none) { .hold-items li { padding: 12px 0; } }
 </style>

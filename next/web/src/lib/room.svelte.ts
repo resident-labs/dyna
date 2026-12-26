@@ -261,7 +261,7 @@ export class RoomStore {
     for (const session of list.sessions ?? []) {
       this.sessions.set(session.id, {
         session: session.id, name: session.name, parent: session.parent || undefined,
-        profile: session.profile, goal: session.goal || undefined, soul: session.soul, startedAt: session.startedAt, lastTurnAt: session.lastTurnAt,
+        profile: session.profile, soul: session.soul, startedAt: session.startedAt, lastTurnAt: session.lastTurnAt,
       });
       this.names.set(session.id, session.name);
       if (session.steps?.length) this.todos.set(session.id, session.steps);
