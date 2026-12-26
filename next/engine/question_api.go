@@ -88,6 +88,25 @@ func (s *Service) QuestionAnswer(ctx context.Context, caller contract.Principal,
 	return contract.QuestionAnswerResponse{}, nil
 }
 
+// QuestionWithdraw takes a waiting question back, for the session that asked it or the owner.
+func (s *Service) QuestionWithdraw(ctx context.Context, caller contract.Principal, req contract.QuestionWithdrawRequest) (contract.QuestionWithdrawResponse, *contract.Error) {
+	question, err := s.store.Question(ctx, req.ID)
+	if err != nil {
+		return contract.QuestionWithdrawResponse{}, failure(err)
+	}
+	if caller.Kind != contract.PrincipalOwner && caller != (contract.Principal{Kind: contract.PrincipalSession, Session: question.Session}) {
+		return contract.QuestionWithdrawResponse{}, forbidden()
+	}
+	event, err := s.event(question.Room, caller, contract.QuestionWithdrawn{ID: question.ID, Session: question.Session})
+	if err != nil {
+		return contract.QuestionWithdrawResponse{}, failure(err)
+	}
+	if err := s.store.WithdrawQuestion(ctx, question.ID, event); err != nil {
+		return contract.QuestionWithdrawResponse{}, failure(err)
+	}
+	return contract.QuestionWithdrawResponse{}, nil
+}
+
 // QuestionList reads a room's questions. A room's sessions may read them as they read its feed.
 func (s *Service) QuestionList(ctx context.Context, caller contract.Principal, req contract.QuestionListRequest) (contract.QuestionListResponse, *contract.Error) {
 	if req.Room == "" && caller.Kind == contract.PrincipalSession {

@@ -817,6 +817,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodCouncilAnswer, a.service.CouncilAnswer)
 	call(t, contract.MethodQuestionAsk, a.service.QuestionAsk)
 	call(t, contract.MethodQuestionAnswer, a.service.QuestionAnswer)
+	call(t, contract.MethodQuestionWithdraw, a.service.QuestionWithdraw)
 	call(t, contract.MethodQuestionList, a.service.QuestionList)
 	call(t, contract.MethodHostAdd, a.service.HostAdd)
 	call(t, contract.MethodHostList, a.service.HostList)

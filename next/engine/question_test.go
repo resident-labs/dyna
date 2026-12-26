@@ -137,6 +137,41 @@ func TestQuestionSurvivesAnEngineRestart(t *testing.T) {
 	}
 }
 
+func TestWithdrawTakesAQuestionBackAndWakesNobody(t *testing.T) {
+	s, room, worker, ctx := setup(t)
+	grantAsk(t, s, ctx, room, worker)
+	other, problem := s.SessionStart(ctx, questionOwner, contract.SessionStartRequest{Room: room, Name: "other", Profile: "test"})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	deliveries := func() (n int) {
+		t.Helper()
+		if err := s.store.Read().QueryRowContext(ctx, "SELECT count(*) FROM deliveries").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, caller := range []contract.Principal{asSession(worker), questionOwner} {
+		q := ask(t, s, ctx, worker, "which one?")
+		before := deliveries()
+		if _, problem := s.QuestionWithdraw(ctx, asSession(other.Session), contract.QuestionWithdrawRequest{ID: q.ID}); problem == nil || problem.Code != contract.ErrForbidden {
+			t.Fatalf("another session withdrew it: %v", problem)
+		}
+		if _, problem := s.QuestionWithdraw(ctx, caller, contract.QuestionWithdrawRequest{ID: q.ID}); problem != nil {
+			t.Fatal(problem)
+		}
+		if got := pendingQuestions(t, s, ctx, room); len(got) != 0 || deliveries() != before {
+			t.Fatalf("still waiting %+v, or woke someone", got)
+		}
+		if _, problem := s.QuestionWithdraw(ctx, caller, contract.QuestionWithdrawRequest{ID: q.ID}); problem == nil || problem.Code != contract.ErrConflict {
+			t.Fatalf("withdrawn twice: %v", problem)
+		}
+		if _, problem := s.QuestionAnswer(ctx, questionOwner, contract.QuestionAnswerRequest{ID: q.ID, Text: "late"}); problem == nil || problem.Code != contract.ErrConflict {
+			t.Fatalf("answered after it was withdrawn: %v", problem)
+		}
+	}
+}
+
 func TestAnAnswerInTheFeedIsRepliedToInTheFeed(t *testing.T) {
 	s, room, worker, ctx := setup(t)
 	grantAsk(t, s, ctx, room, worker)

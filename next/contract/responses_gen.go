@@ -175,6 +175,7 @@ var ResponseTypes = map[Method]reflect.Type{
 	MethodPrUntrack:               reflect.TypeFor[PrUntrackResponse](),
 	MethodQuestionAsk:             reflect.TypeFor[QuestionAskResponse](),
 	MethodQuestionAnswer:          reflect.TypeFor[QuestionAnswerResponse](),
+	MethodQuestionWithdraw:        reflect.TypeFor[QuestionWithdrawResponse](),
 	MethodQuestionList:            reflect.TypeFor[QuestionListResponse](),
 	MethodSessionResponsibilities: reflect.TypeFor[SessionResponsibilitiesResponse](),
 	MethodRoomGitHub:              reflect.TypeFor[RoomGitHubResponse](),

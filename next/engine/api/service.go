@@ -80,6 +80,7 @@ type Service interface {
 	OpList(context.Context, contract.Principal, contract.OpListRequest) (contract.OpListResponse, *contract.Error)
 	QuestionAsk(context.Context, contract.Principal, contract.QuestionAskRequest) (contract.QuestionAskResponse, *contract.Error)
 	QuestionAnswer(context.Context, contract.Principal, contract.QuestionAnswerRequest) (contract.QuestionAnswerResponse, *contract.Error)
+	QuestionWithdraw(context.Context, contract.Principal, contract.QuestionWithdrawRequest) (contract.QuestionWithdrawResponse, *contract.Error)
 	QuestionList(context.Context, contract.Principal, contract.QuestionListRequest) (contract.QuestionListResponse, *contract.Error)
 	HostAdd(context.Context, contract.Principal, contract.HostAddRequest) (contract.HostAddResponse, *contract.Error)
 	ProfileList(context.Context, contract.Principal, contract.ProfileListRequest) (contract.ProfileListResponse, *contract.Error)
