@@ -210,12 +210,16 @@ func (s *Service) named(ctx context.Context, session store.Session, text string)
 				break
 			}
 			address, err := room.ParseAddress("@" + name)
-			if err != nil || address.Room != "" {
+			if err != nil {
 				continue
 			}
 			ids := map[string]contract.SessionID{}
 			var other contract.RoomID
-			if address.Kind == room.AddressName {
+			if address.Room != "" {
+				if other, err = s.otherRoom(ctx, session.Room, address); err != nil {
+					return nil, false, err
+				}
+			} else if address.Kind == room.AddressName {
 				found, err := s.store.SessionByName(ctx, session.Room, name)
 				if errors.Is(err, store.ErrNotFound) {
 					found, err = s.store.Session(ctx, contract.SessionID(name))
@@ -225,7 +229,7 @@ func (s *Service) named(ctx context.Context, session store.Session, text string)
 				}
 				if tree.Has(found.ID) {
 					ids[name] = found.ID
-				} else if other, err = s.otherRoom(ctx, session.Room, name); err != nil {
+				} else if other, err = s.otherRoom(ctx, session.Room, address); err != nil {
 					return nil, false, err
 				}
 			}
@@ -243,13 +247,18 @@ func (s *Service) named(ctx context.Context, session store.Session, text string)
 	return mentions, user, nil
 }
 
-// otherRoom is the other open room that name means, or nothing. The caller has found no open session here with that name. One
-// that closed within a day still keeps it, so that a message meant for it never leaves the room.
-func (s *Service) otherRoom(ctx context.Context, own contract.RoomID, name string) (contract.RoomID, error) {
-	if had, err := s.store.HadName(ctx, own, name, s.now().Add(-24*time.Hour)); err != nil || had {
-		return "", err
+// otherRoom is the other open room that address means, or nothing. ROOM:NAME means the room, like ROOM alone, whose council
+// decides who takes a message. For a name alone the caller has found no open session here. One that closed within a day still
+// keeps it, so that a message meant for it never leaves the room.
+func (s *Service) otherRoom(ctx context.Context, own contract.RoomID, address room.Address) (contract.RoomID, error) {
+	name := address.Room
+	if name == "" {
+		if had, err := s.store.HadName(ctx, own, address.Name, s.now().Add(-24*time.Hour)); err != nil || had {
+			return "", err
+		}
+		name = contract.RoomName(address.Name)
 	}
-	id, err := s.store.RoomByName(ctx, contract.RoomName(name))
+	id, err := s.store.RoomByName(ctx, name)
 	if errors.Is(err, store.ErrNotFound) || id == own {
 		return "", nil
 	}
@@ -259,8 +268,11 @@ func (s *Service) otherRoom(ctx context.Context, own contract.RoomID, name strin
 // roomNamed is the other room that a whole mention names, or nothing.
 func (s *Service) roomNamed(ctx context.Context, own contract.RoomID, mention string) (contract.RoomID, error) {
 	address, err := room.ParseAddress("@" + strings.TrimPrefix(mention, "@"))
-	if err != nil || address.Kind != room.AddressName || address.Room != "" {
+	if err != nil || address.Kind != room.AddressName {
 		return "", nil
+	}
+	if address.Room != "" {
+		return s.otherRoom(ctx, own, address)
 	}
 	if _, err := s.store.SessionByName(ctx, own, address.Name); !errors.Is(err, store.ErrNotFound) {
 		return "", err
@@ -268,7 +280,7 @@ func (s *Service) roomNamed(ctx context.Context, own contract.RoomID, mention st
 	if _, err := s.store.Session(ctx, contract.SessionID(address.Name)); !errors.Is(err, store.ErrNotFound) {
 		return "", err
 	}
-	return s.otherRoom(ctx, own, address.Name)
+	return s.otherRoom(ctx, own, address)
 }
 
 // reached is whom a message of a turn goes to. A turn that reads Discord names nobody: its text answers people outside, whose

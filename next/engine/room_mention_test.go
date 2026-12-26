@@ -90,6 +90,24 @@ func TestARoomNameReachesItsCouncil(t *testing.T) {
 	}
 }
 
+// The list of rooms an agent sees used to give them as ROOM:root, and older conversations still hold that form.
+func TestARoomNameWithAMemberReachesItsCouncil(t *testing.T) {
+	r := setupCouncil(t)
+	tools, member := r.other("tools")
+	session, err := r.s.store.Session(r.ctx, r.a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, problem := r.s.Post(r.ctx, as(r.a), contract.PostRequest{Room: r.room, Text: "@tools:root Hi, please look"}); problem != nil {
+		t.Fatal(problem)
+	}
+	r.s.say(r.ctx, session, "turn_x", said{id: "m1", text: "@Tools:Brecken: this too"})
+	r.s.say(r.ctx, session, "turn_x", said{id: "m2", text: "@nowhere:root and @room:root are plain text"})
+	if to, texts := r.got(tools); strings.Join(texts, "|") != "@tools:root Hi, please look|@Tools:Brecken: this too" || len(to) != 2 || to[0] != member || to[1] != member {
+		t.Fatalf("%v %q", to, texts)
+	}
+}
+
 // What Ken found in review: a message never lands in a room that it wasn't written to.
 func TestARoomNameNeverMisroutes(t *testing.T) {
 	r := setupCouncil(t)
