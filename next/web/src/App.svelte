@@ -761,9 +761,10 @@
         return { name: mentionOf(item.name), root: !item.parent, status: state === "idle" ? "" : state === "failed" ? `Failed · ${status(item.session)}` : status(item.session) }; })
       .sort((a, b) => Number(b.root) - Number(a.root) || a.name.localeCompare(b.name));
     // Bare @ + Enter should always pick an individual, never broadcast.
-    const members = options.filter(option => option.root).length;
-    options.splice(members, 0, { name: "everyone", root: false, status: size === 1 ? "1 open session" : `All ${size} open sessions` });
+    options.splice(options.filter(option => option.root).length, 0, { name: "everyone", root: false, status: size === 1 ? "1 open session" : `All ${size} open sessions` });
     options.unshift({ name: "council", root: false, status: "Whichever member is free" });
+    // A member still called root has no mention of its own, and counts here.
+    const members = [...store.sessions.values()].filter(item => !item.parent).length;
     if (members > 1) options.splice(1, 0, { name: "council-all", root: false, status: `All ${members} members` });
     // A paused room still gets a message that names it, but nobody there reads it until the room resumes.
     options.push(...[...reachable].sort(([a], [b]) => a.localeCompare(b))
