@@ -141,7 +141,7 @@ func (s *Service) dispatchAgent(relay *agentRelay, caller contract.Principal, se
 	}
 	turn := req.Turn
 	turn.Conversation = &bound.ConversationStart
-	turn.Profile = contract.WorkflowProfile{Name: req.Turn.Profile.Name, Model: bound.Model, ModelInstructions: prompt.ModelInstructions(bound.Model), CompactTokens: bound.CompactTokens}
+	turn.Profile = contract.WorkflowProfile{Name: req.Turn.Profile.Name, Model: bound.Model, ModelInstructions: prompt.ModelInstructions(bound.Model), CompactTokens: bound.CompactTokens, Codemode: s.agentCodemode(session.ID, req.Turn.Profile.Name)}
 	if bound.Activation.Provider == "" {
 		return contract.AgentDispatchResponse{Conversation: bound.ConversationStart, Profile: turn.Profile}, nil
 	}

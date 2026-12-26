@@ -301,8 +301,13 @@ func TestChannelsSayWhetherExecRuns(t *testing.T) {
 			r.Header.Set(contract.CodemodeHeader, "on")
 		}
 		New(service, nil).handler(boxCaller()).ServeHTTP(httptest.NewRecorder(), r)
-		if service.can != on {
+		if (service.can != contract.CodemodeSupport{Session: on}) {
 			t.Fatalf("box: got %v, want %v", service.can, on)
+		}
+		r.Header.Set(contract.AgentCodemodeHeader, "on")
+		New(service, nil).handler(boxCaller()).ServeHTTP(httptest.NewRecorder(), r)
+		if (service.can != contract.CodemodeSupport{Session: on, Agents: true}) {
+			t.Fatalf("box with exec for agents: got %v", service.can)
 		}
 		a, _, engine := conversationAPI(t)
 		messages := make(chan contract.BoxMessage)
@@ -319,7 +324,7 @@ func TestChannelsSayWhetherExecRuns(t *testing.T) {
 
 type codemodeChannel struct {
 	Service
-	can bool
+	can contract.CodemodeSupport
 }
 
 func (s *codemodeChannel) BoxChannel(ctx context.Context, _ contract.Principal, _ string) (<-chan contract.BoxMessage, *contract.Error) {

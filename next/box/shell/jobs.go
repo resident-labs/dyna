@@ -312,6 +312,7 @@ type Run struct {
 	Env         []string            `json:"-"`       // extra environment variables injected by compute (never model input)
 	OnExit      func()              `json:"-"`       // called once when the process finishes or fails to start
 	Script      Script              `json:"-"`       // runs in place of Command, which is then the script's code
+	Kill        bool                `json:"-"`       // RunToEnd's ctx kills it at once, with no grace period
 }
 
 func timeoutNote(seconds int) string { return fmt.Sprintf("stopped after its %d s timeout", seconds) }
@@ -520,7 +521,12 @@ func (s *Server) RunToEnd(ctx context.Context, r Run) (Result, error) {
 	select {
 	case <-j.done:
 	case <-ctx.Done():
-		s.stop(j)
+		if r.Kill {
+			j.proc.Signal(syscall.SIGKILL)
+			<-j.done
+		} else {
+			s.stop(j)
+		}
 		return Result{}, ctx.Err()
 	}
 	if host, ok := j.proc.(*hostProcess); ok && host.refused != nil {

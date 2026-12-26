@@ -18,9 +18,26 @@ import (
 func sessionTools(workspace compute.Dispatcher, client *Client, codemode bool) []compute.Tool {
 	tools := compute.Tools(workspace, false, nil)
 	if codemode {
-		tools = append(slices.DeleteFunc(tools, func(t compute.Tool) bool { return t.Name == "bash" || t.Name == "job" }), execTool(workspace))
+		tools = append(slices.DeleteFunc(tools, func(t compute.Tool) bool { return t.Name == "bash" || t.Name == "job" }), execTool(workspace, sessionExecDescription))
 	}
 	return append(tools, todoTool(client.TodoSet))
+}
+
+// agentWorkspace is a workflow agent's workspace grant, with exec in place of bash when its turn has it.
+func agentWorkspace(d compute.Dispatcher, turn contract.AgentTurn) []compute.Tool {
+	tools := compute.Tools(d, true, turn.Tools)
+	if turn.Exec() {
+		tools[slices.Index(turn.Tools, "bash")] = execTool(d, agentExecDescription)
+	}
+	return tools
+}
+
+// agentInstructions is a workflow agent's prompt: core, which every agent shares and which names the tools it has, then its own.
+func agentInstructions(core string, turn contract.AgentTurn) string {
+	if turn.Exec() {
+		core = contract.ExecAgentPrompt(core)
+	}
+	return core + "\n\n" + turn.Instructions
 }
 
 // workflowTools is every tool a workflow agent gets, in PiG, Antigravity and Vibe alike: its workspace grant, then what its

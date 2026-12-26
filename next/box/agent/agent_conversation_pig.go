@@ -55,10 +55,10 @@ func openProviderAgent(ctx context.Context, server *conversationServer, hello co
 	c := pig.Config{
 		AgentDir: agentDir, Dir: cwd, SessionDir: dir, New: resume == "", Resume: resume, Bare: true, SkipBuiltinTools: true,
 		Model: turn.Profile.Model, CompactTokens: turn.Profile.CompactTokens, ModelInstructions: turn.Profile.ModelInstructions,
-		Instructions: hello.Instructions + "\n\n" + turn.Instructions,
+		Instructions: agentInstructions(hello.Instructions, turn),
 	}
 	if turn.Dir == "" {
 		turn.Dir = hello.Workdir
 	}
-	return openAgentSession(ctx, c, turn, compute.Tools(remote, true, turn.Tools), github, schema, toolCall, remoteAgentPost(remote, turn.ID))
+	return openAgentSession(ctx, c, turn, agentWorkspace(remote, turn), github, schema, toolCall, remoteAgentPost(remote, turn.ID))
 }

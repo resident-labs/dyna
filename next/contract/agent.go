@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 )
 
 const (
@@ -53,6 +54,11 @@ type AgentTurn struct {
 	// Turn and Delivery stay empty for workflow agents, which have no parent turn.
 	Turn     TurnID      `json:"turn"`
 	Delivery DeliverySeq `json:"delivery"`
+}
+
+// Exec says the agent has exec in place of bash. A read-only agent has neither.
+func (turn AgentTurn) Exec() bool {
+	return turn.Profile.Codemode && slices.Contains(turn.Tools, "bash")
 }
 
 // Key scopes a persistent name to its workflow run and gives each one-shot turn a separate folder.

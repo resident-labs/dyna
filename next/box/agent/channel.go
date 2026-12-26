@@ -44,6 +44,7 @@ func (c *Client) Channel(ctx context.Context, binary string, handle func(contrac
 			req.Header.Set(contract.CodemodeHeader, "on")
 		}
 		if c.computeReady != nil {
+			req.Header.Set(contract.AgentCodemodeHeader, "on")
 			if err := c.computeReady(); err != nil {
 				req.Header.Set(contract.ComputeFailureHeader, url.QueryEscape(err.Error()))
 				req.Header.Set(contract.ComputeWorkspaceHeader, c.workspace)

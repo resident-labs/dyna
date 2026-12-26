@@ -25,7 +25,9 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 	for _, tc := range []struct {
 		name, schemaPrompt string
 		writer, post, vibe bool
+		exec               bool
 	}{
+		{name: "vibe-exec", writer: true, post: true, vibe: true, exec: true}, {name: "exec", writer: true, post: true, exec: true},
 		{name: "vibe-reader", vibe: true}, {name: "vibe-writer", writer: true, post: true, vibe: true}, {name: "vibe-schema", schemaPrompt: "role-result", vibe: true},
 		{name: "reader"}, {name: "writer", writer: true, post: true},
 		{name: "schema", schemaPrompt: "role-result"},
@@ -48,7 +50,7 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			hello.Generation = "gen-" + tc.name
 			turn := contract.AgentTurn{
 				ID: contract.AgentID("call-" + tc.name), Run: "wf_test", Node: tc.name, Name: tc.name, TimeoutMS: 12000,
-				Conversation: &contract.ConversationStart{Generation: hello.Generation}, Profile: contract.WorkflowProfile{Model: hello.Model},
+				Conversation: &contract.ConversationStart{Generation: hello.Generation}, Profile: contract.WorkflowProfile{Model: hello.Model, Codemode: tc.exec},
 				Tools: contract.AgentReadOnlyTools, Prompt: "role-check", Dir: "/box/work/checkout", Post: tc.post,
 			}
 			if tc.writer {
@@ -220,6 +222,9 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 					}
 				}
 				want := append(slices.Clone(turn.Tools), "post")
+				if tc.exec {
+					want[slices.Index(want, "bash")] = "exec"
+				}
 				if !slices.Equal(names, want) {
 					t.Errorf("writer saw %v, granted %v", names, want)
 				}
@@ -283,7 +288,7 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			if err := json.Unmarshal([]byte(result.Final), &report); err != nil {
 				t.Fatalf("reply: %q: %v", result.Final, err)
 			}
-			if report.Session == "" || sessions[report.Session] || !report.Read || report.Write != tc.writer || report.Bash != tc.writer || report.Post != tc.post || report.Agent || report.Addon || report.GitHub == tc.writer {
+			if report.Session == "" || sessions[report.Session] || !report.Read || report.Write != tc.writer || report.Bash != (tc.writer && !tc.exec) || report.Post != tc.post || report.Agent || report.Addon || report.GitHub == tc.writer {
 				t.Fatalf("scope: %+v", report)
 			}
 			sessions[report.Session] = true
@@ -292,6 +297,10 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			if tc.writer {
 				want = append(want, "write", "bash")
 				counted = 3
+			}
+			if tc.exec {
+				want = want[:2] // the CLI has no bash to call
+				counted--
 			}
 			if tc.post {
 				want = append(want, "post")

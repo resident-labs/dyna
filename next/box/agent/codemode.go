@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -39,11 +40,13 @@ const (
 	codemodeMemory = 256 << 20
 	storeLimit     = 256 << 10 // characters of keys and JSON that store keeps
 	longestSleep   = 12 * time.Hour
-	keptCalls      = 256  // calls a script's transcript row lists, as many as the reader shows
-	answerDepth    = 2    // levels of objects that ALL_TOOLS shows of an answer
-	wholeType      = -1   // a request's type, with every level
-	longestAnswer  = 1500 // characters of an MCP tool's output type
-	keptArgument   = 200  // bytes of each text argument it keeps
+	// A sleeping agent holds its turn and its place in the run.
+	longestAgentSleep = 10 * time.Minute
+	keptCalls         = 256  // calls a script's transcript row lists, as many as the reader shows
+	answerDepth       = 2    // levels of objects that ALL_TOOLS shows of an answer
+	wholeType         = -1   // a request's type, with every level
+	longestAnswer     = 1500 // characters of an MCP tool's output type
+	keptArgument      = 200  // bytes of each text argument it keeps
 
 	oldBox = "This box started before codemode, so it can't run exec. It needs a restart: ask the user or your parent to run `dyna session refresh` for you."
 )
@@ -51,22 +54,34 @@ const (
 //go:embed codemode_prelude.js
 var codemodePrelude string
 
-// execTool is exec as the agent sees it. It runs in the box, like the workspace tools.
-func execTool(workspace compute.Dispatcher) compute.Tool {
+const (
+	execFunctions = "- `ALL_TOOLS` lists every function with its description, arguments and what it returns. Filter it, because it's long.\n" +
+		"- Each function takes one object and returns one. A failed call throws, but a command's exit code doesn't.\n" +
+		"- Tool calls in one message can run together. If a command creates a file, await it before reading the file in the same script. Use Promise.all only for independent calls.\n"
+	execQuoting = "- Write shell commands with `String.raw`, so JavaScript leaves backslashes alone."
+
+	sessionExecDescription = "Runs JavaScript in your box. Everything Dyna can do is an async function here, and only what you return or pass to `text()` or `image()` comes back to you.\n\n" +
+		"```\ntools    bash  job  read  write  edit\ndyna     every dyna command, such as dyna.pr.open({...})\nmcp      your room's MCP tools, as mcp.SERVER.TOOL({...})\nclock    now  sleep\n```\n\n" +
+		execFunctions +
+		"- After 30 seconds, or when the user writes to you, the script keeps running and you get the result when it ends.\n" +
+		"- `clock.sleep(ms)` waits without using tokens, for 12 hours at most. Your box stays on meanwhile, so use a subscription for longer waits.\n" +
+		"- `notify(text)` shows you something while the script keeps going. `store(key, value)` and `load(key)` keep small values for later scripts.\n" +
+		execQuoting
+	agentExecDescription = "Runs JavaScript in your box and waits until it ends. Everything you can do is an async function here, and only what you return or pass to `text()` or `image()` comes back to you.\n\n" +
+		"```\ntools    bash  read  write  edit  grep  find  ls\ndyna     post, and the dyna commands that only read, such as dyna.web({ query })\nmcp      the room's shared MCP tools, as mcp.SERVER.TOOL({...})\nclock    now  sleep\n```\n\n" +
+		execFunctions +
+		"- Nothing goes on in the background, and `clock.sleep(ms)` waits 10 minutes at most.\n" +
+		execQuoting
+)
+
+// execTool is exec as a session or a workflow agent sees it. It runs in the box, like the workspace tools.
+func execTool(workspace compute.Dispatcher, description string) compute.Tool {
 	return compute.Tool{ToolDefinition: extension.ToolDefinition{
 		Name:          contract.ExecTool,
 		Label:         contract.ExecTool,
 		PromptSnippet: "Run JavaScript that calls any Dyna tool",
-		Description: "Runs JavaScript in your box. Everything Dyna can do is an async function here, and only what you return or pass to `text()` or `image()` comes back to you.\n\n" +
-			"```\ntools    bash  job  read  write  edit\ndyna     every dyna command, such as dyna.pr.open({...})\nmcp      your room's MCP tools, as mcp.SERVER.TOOL({...})\nclock    now  sleep\n```\n\n" +
-			"- `ALL_TOOLS` lists every function with its description, arguments and what it returns. Filter it, because it's long.\n" +
-			"- Each function takes one object and returns one. A failed call throws, but a command's exit code doesn't.\n" +
-			"- Tool calls in one message can run together. If a command creates a file, await it before reading the file in the same script. Use Promise.all only for independent calls.\n" +
-			"- After 30 seconds, or when the user writes to you, the script keeps running and you get the result when it ends.\n" +
-			"- `clock.sleep(ms)` waits without using tokens, for 12 hours at most. Your box stays on meanwhile, so use a subscription for longer waits.\n" +
-			"- `notify(text)` shows you something while the script keeps going. `store(key, value)` and `load(key)` keep small values for later scripts.\n" +
-			"- Write shell commands with `String.raw`, so JavaScript leaves backslashes alone.",
-		Parameters: json.RawMessage(`{"type":"object","properties":{"code":{"type":"string","description":"The script. Top-level await works"},"title":{"type":"string","description":"What the script is for, in a few words"}},"required":["code"]}`),
+		Description:   description,
+		Parameters:    json.RawMessage(`{"type":"object","properties":{"code":{"type":"string","description":"The script. Top-level await works"},"title":{"type":"string","description":"What the script is for, in a few words"}},"required":["code"]}`),
 	}, Run: func(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
 		result := workspace.Call(ctx, req)
 		if strings.HasPrefix(result.Error, compute.UnknownTool) {
@@ -83,17 +98,20 @@ type scriptFunction struct {
 	Arguments   string `json:"arguments"`
 	Returns     string `json:"returns"`
 
-	run func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error)
+	method contract.Method // what a dyna function calls in the engine
+	run    func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error)
 }
 
 // codemodeTool runs exec calls in the box.
 type codemodeTool struct {
-	files     compute.Dispatcher // read, write and edit, in the session's folder
-	jobs      *shell.Server
-	socket    func(turn contract.TurnID, call, root string) (*compute.SessionCallSocket, error)
-	computer  computer.Agent
-	dir       string // where relative paths start
-	storePath string
+	files  func(contract.ToolScope) compute.Dispatcher // the file tools, in the caller's scope
+	jobs   *shell.Server
+	socket func(turn contract.TurnID, call, root string) (*compute.SessionCallSocket, error)
+	// A workflow agent's own socket, and what runs ahead of each of its commands, until ctx ends.
+	agentSocket func(ctx context.Context, agent contract.AgentID) (string, error)
+	agentShell  func(ctx context.Context, agent contract.AgentID) (string, error)
+	computer    computer.Agent
+	storePath   string
 
 	storeMu sync.Mutex
 }
@@ -110,10 +128,14 @@ type scriptCallRecord struct {
 // scriptRun is one script.
 type scriptRun struct {
 	tool   *codemodeTool
+	scope  contract.ToolScope
+	files  compute.Dispatcher
 	req    contract.ToolRequest
 	socket string
+	shell  string  // runs ahead of each of a workflow agent's commands
 	engine *Client // the script's own socket, bound to its call
 	out    io.Writer
+	open   sync.WaitGroup // calls that have not returned
 
 	mu     sync.Mutex
 	asleep int // clock.sleep calls running
@@ -123,7 +145,7 @@ type scriptRun struct {
 	images []contract.ToolContent
 }
 
-func (t *codemodeTool) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+func (t *codemodeTool) Call(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest) contract.ToolResult {
 	var args struct{ Code, Title string }
 	if err := json.Unmarshal(req.Args, &args); err != nil {
 		return contract.ToolResult{Error: err.Error()}
@@ -131,11 +153,15 @@ func (t *codemodeTool) Call(ctx context.Context, req contract.ToolRequest) contr
 	if strings.TrimSpace(args.Code) == "" {
 		return contract.ToolResult{Error: "code is required (fields: code, title)"}
 	}
+	r := &scriptRun{tool: t, scope: scope, files: t.files(scope), req: req}
+	if r.forAgent() {
+		return r.runToEnd(ctx, args.Code, args.Title)
+	}
 	socket, err := t.socket(req.Turn, req.Call, req.Root)
 	if err != nil {
 		return contract.ToolResult{Error: "the call socket did not start, so the script did not run: " + err.Error()}
 	}
-	r := &scriptRun{tool: t, req: req, socket: socket.Socket, engine: NewClient(socket.Socket)}
+	r.socket, r.engine = socket.Socket, NewClient(socket.Socket)
 	answer, err := t.jobs.Run(ctx, shell.Run{Command: args.Code, Description: args.Title, CallID: req.Root, OnExit: func() {
 		r.engine.http.CloseIdleConnections()
 		socket.Close()
@@ -151,6 +177,48 @@ func (t *codemodeTool) Call(ctx context.Context, req contract.ToolRequest) contr
 	if err != nil {
 		return contract.ToolResult{Error: err.Error()}
 	}
+	result := r.result(text, answer)
+	result.TaskCompleted = completed
+	return result
+}
+
+// forAgent says the script is a workflow agent's, which has a grant.
+func (r *scriptRun) forAgent() bool { return r.scope.Tools != nil }
+
+// runToEnd runs a workflow agent's script inside its call, as the agent's bash runs a command: nothing wakes the agent
+// later. Ending ctx, as a stopped turn does, stops the script and what it runs before the call returns.
+func (r *scriptRun) runToEnd(ctx context.Context, code, title string) contract.ToolResult {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	socket, err := r.tool.agentSocket(ctx, r.scope.Agent)
+	if err == nil {
+		r.shell, err = r.tool.agentShell(ctx, r.scope.Agent)
+	}
+	if err != nil {
+		return contract.ToolResult{Error: "the agent's CLI socket did not start, so the script did not run: " + err.Error()}
+	}
+	r.engine = NewClient(socket)
+	defer r.engine.http.CloseIdleConnections()
+	answer, err := r.tool.jobs.RunToEnd(ctx, shell.Run{Command: code, Description: title, CallID: r.req.Root, Kill: true, Script: func(ctx context.Context, out io.Writer) int {
+		r.out = out
+		return r.execute(ctx, code)
+	}})
+	r.open.Wait()
+	if ctx.Err() != nil {
+		return contract.ToolResult{Error: "The turn was stopped, and this script with it."}
+	}
+	if err != nil {
+		return contract.ToolResult{Error: err.Error()}
+	}
+	text, _, err := shell.FormatText(strings.TrimLeft(strings.TrimRight(answer.Output, " \t\r\n")+"\n["+answer.Status+"]", "\n"), answer)
+	if err != nil {
+		return contract.ToolResult{Error: err.Error()}
+	}
+	return r.result(text, answer)
+}
+
+// result is the script's answer: its text and images, and its calls for the transcript.
+func (r *scriptRun) result(text string, answer shell.Result) contract.ToolResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	details, err := json.Marshal(map[string]any{"calls": r.calls})
@@ -158,33 +226,37 @@ func (t *codemodeTool) Call(ctx context.Context, req contract.ToolRequest) contr
 		return contract.ToolResult{Error: err.Error()}
 	}
 	// The script only exits nonzero on failure. Individual shell exit codes are data for it.
-	return contract.ToolResult{Content: append([]contract.ToolContent{{Type: "text", Text: text}}, r.images...), Details: details, TaskCompleted: completed, IsError: answer.ExitCode != nil && *answer.ExitCode != 0}
+	return contract.ToolResult{Content: append([]contract.ToolContent{{Type: "text", Text: text}}, r.images...), Details: details, IsError: answer.ExitCode != nil && *answer.ExitCode != 0}
 }
 
 // execute runs the script and returns its exit code. What goes wrong ends its output.
 func (r *scriptRun) execute(ctx context.Context, code string) int {
-	functions := slices.Concat(workspaceFunctions(r.tool.files), dynaFunctions(), r.mcpFunctions(ctx))
+	dyna := dynaFunctions()
+	var saved map[string]json.RawMessage
+	var err error
+	if r.forAgent() {
+		dyna, saved = agentDynaFunctions(), map[string]json.RawMessage{}
+	} else if saved, err = r.tool.readStore(); err != nil {
+		return r.fail("reading what earlier scripts stored: " + err.Error())
+	}
+	functions := slices.Concat(workspaceFunctions(r.files, r.scope), dyna, r.mcpFunctions(ctx))
 	names, err := json.Marshal(functions)
 	if err != nil {
 		return r.fail(err.Error())
-	}
-	saved, err := r.tool.readStore()
-	if err != nil {
-		return r.fail("reading what earlier scripts stored: " + err.Error())
 	}
 	stored, err := json.Marshal(saved)
 	if err != nil {
 		return r.fail(err.Error())
 	}
 	// A call goes on until ctx ends it, and the sandbox returns only once every call has, so one that is slow to stop is left
-	// behind.
+	// behind. An agent's call waits for those too.
 	detached := func(ctx context.Context, call func() (any, error)) (json.RawMessage, error) {
 		type outcome struct {
 			value json.RawMessage
 			err   error
 		}
 		done := make(chan outcome, 1)
-		go func() {
+		r.open.Go(func() {
 			value, err := call()
 			if err != nil {
 				done <- outcome{err: err}
@@ -192,7 +264,7 @@ func (r *scriptRun) execute(ctx context.Context, code string) int {
 			}
 			data, err := json.Marshal(value)
 			done <- outcome{data, err}
-		}()
+		})
 		select {
 		case o := <-done:
 			return o.value, o.err
@@ -215,7 +287,7 @@ func (r *scriptRun) execute(ctx context.Context, code string) int {
 			return detached(ctx, func() (any, error) { return nil, r.emit(ctx, raw) })
 		}},
 	}
-	value, failure, err := runScriptVM(ctx, code, codemodeAPI, codemodePrelude, []string{"host.call", "host.emit", string(names), string(stored), fmt.Sprint(storeLimit)}, codemodeMemory, globals)
+	value, failure, err := runScriptVM(ctx, code, codemodeAPI, codemodePrelude, []string{"host.call", "host.emit", string(names), string(stored), fmt.Sprint(storeLimit), fmt.Sprint(!r.forAgent())}, codemodeMemory, globals)
 	switch {
 	case ctx.Err() != nil:
 		return r.fail("The script was stopped.")
@@ -251,7 +323,10 @@ func (r *scriptRun) call(ctx context.Context, functions []scriptFunction, name s
 	r.count(running, 1)
 	defer r.count(running, -1)
 	if name == "clock.sleep" {
-		return nil, sleep(ctx, args)
+		if r.forAgent() {
+			return nil, sleep(ctx, args, longestAgentSleep, "10 minutes at most, because your turn waits with it")
+		}
+		return nil, sleep(ctx, args, longestSleep, "12 hours at most. Use a subscription for longer: dyna.subscription.add")
 	}
 	i := slices.IndexFunc(functions, func(f scriptFunction) bool { return f.Name == name })
 	if i < 0 {
@@ -303,13 +378,13 @@ func shortArguments(fields map[string]any) string {
 	return string(data)
 }
 
-func sleep(ctx context.Context, raw json.RawMessage) error {
+func sleep(ctx context.Context, raw json.RawMessage, longest time.Duration, limit string) error {
 	var args struct{ MS *float64 }
 	if err := json.Unmarshal(raw, &args); err != nil || args.MS == nil || *args.MS < 0 {
 		return errors.New("clock.sleep(ms) takes a number of milliseconds")
 	}
-	if *args.MS > float64(longestSleep.Milliseconds()) {
-		return errors.New("clock.sleep waits 12 hours at most. Use a subscription for longer: dyna.subscription.add")
+	if *args.MS > float64(longest.Milliseconds()) {
+		return errors.New("clock.sleep waits " + limit)
 	}
 	timer := time.NewTimer(time.Duration(*args.MS * float64(time.Millisecond)))
 	defer timer.Stop()
@@ -378,7 +453,7 @@ func (r *scriptRun) image(ctx context.Context, raw json.RawMessage) error {
 		return err
 	}
 	args, _ := json.Marshal(map[string]string{"path": path})
-	result := r.tool.files.Call(ctx, r.request("read", args))
+	result := r.files.Call(ctx, r.request("read", args))
 	if result.Error != "" {
 		return errors.New(result.Error)
 	}
@@ -463,17 +538,24 @@ var workspaceReturns = map[string]string{
 	"read":  "string // the file's text, or for an image " + typeName(reflect.TypeFor[contract.ToolContent](), answerDepth),
 	"write": "string",
 	"edit":  "string",
+	"grep":  "string",
+	"find":  "string",
+	"ls":    "string",
 	"bash":  typeName(reflect.TypeFor[bashAnswer](), answerDepth),
 	"job":   typeName(reflect.TypeFor[shell.Result](), answerDepth) + " | " + typeName(reflect.TypeFor[shell.Jobs](), answerDepth) + " for list",
 }
 
-// workspaceFunctions are the workspace tools. Bash waits for its command to end.
-func workspaceFunctions(files compute.Dispatcher) []scriptFunction {
+// workspaceFunctions are the workspace tools the scope grants. Bash waits for its command to end.
+func workspaceFunctions(files compute.Dispatcher, scope contract.ToolScope) []scriptFunction {
 	var functions []scriptFunction
-	for _, tool := range compute.Tools(files, false, nil) {
+	for _, tool := range compute.Tools(files, scope.Worker, scope.Tools) {
 		description := tool.Description
 		if tool.Name == "bash" {
-			description = "Runs a command with bash in your box, or on another machine with host, and waits until it ends. A failed command doesn't throw, so check exit_code."
+			where := "in your box, or on another machine with host,"
+			if scope.Tools != nil {
+				where = "in your box"
+			}
+			description = "Runs a command with bash " + where + " and waits until it ends. A failed command doesn't throw, so check exit_code."
 		}
 		functions = append(functions, scriptFunction{Name: "tools." + tool.Name, Description: description, Arguments: schemaArguments(tool.Parameters), Returns: workspaceReturns[tool.Name], run: func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error) {
 			args, err := sandboxmcp.Arguments(tool, args)
@@ -483,11 +565,21 @@ func workspaceFunctions(files compute.Dispatcher) []scriptFunction {
 			switch tool.Name {
 			case "bash":
 				run := shell.Run{CallID: r.req.Root, Env: []string{"DYNA_SOCKET=" + r.socket}}
-				if err := json.Unmarshal(args, &run); err != nil {
+				if r.forAgent() {
+					// An agent's bash takes these two and nothing else, such as a host.
+					var call struct {
+						Command string
+						Timeout float64
+					}
+					if err := json.Unmarshal(args, &call); err != nil {
+						return nil, err
+					}
+					run = shell.Run{Command: r.shell + "\n" + call.Command, Timeout: int(math.Ceil(call.Timeout)), CallID: r.req.Root, Kill: true}
+				} else if err := json.Unmarshal(args, &run); err != nil {
 					return nil, err
 				}
 				if run.Host == "" {
-					run.Cwd = r.tool.path(run.Cwd)
+					run.Cwd = r.path(run.Cwd)
 				}
 				result, err := r.tool.jobs.RunToEnd(ctx, run)
 				if err != nil {
@@ -520,11 +612,11 @@ func workspaceFunctions(files compute.Dispatcher) []scriptFunction {
 	return functions
 }
 
-func (t *codemodeTool) path(path string) string {
+func (r *scriptRun) path(path string) string {
 	if filepath.IsAbs(path) {
 		return path
 	}
-	return filepath.Join(t.dir, path)
+	return filepath.Join(r.scope.Dir, path)
 }
 
 // engineMethod sends a call on the script's socket, which adds what the engine needs to know about its turn.
@@ -556,9 +648,9 @@ func functionName(tool, name string, cli []string) string {
 // dynaFunctions are the actions of the method table an agent sees, and the ones the box runs itself.
 var dynaFunctions = sync.OnceValue(func() []scriptFunction {
 	var functions []scriptFunction
-	add := func(tool, name string, cli []string, help string, request reflect.Type, returns string, run func(ctx context.Context, r *scriptRun, input any) (any, error)) {
+	add := func(method contract.Method, tool, name string, cli []string, help string, request reflect.Type, returns string, run func(ctx context.Context, r *scriptRun, input any) (any, error)) {
 		arguments := typeArguments(request)
-		functions = append(functions, scriptFunction{Name: functionName(tool, name, cli), Description: help, Arguments: arguments, Returns: returns, run: func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error) {
+		functions = append(functions, scriptFunction{Name: functionName(tool, name, cli), Description: help, Arguments: arguments, Returns: returns, method: method, run: func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error) {
 			input := reflect.New(request)
 			if err := strictOpts(args, input.Interface()); err != nil {
 				return nil, fmt.Errorf("%s. It takes %s", argumentProblem(err), arguments)
@@ -571,7 +663,7 @@ var dynaFunctions = sync.OnceValue(func() []scriptFunction {
 			continue
 		}
 		for _, a := range row.Actions {
-			add(a.Tool, a.Name, a.CLI, a.Help, a.Request, typeName(contract.ResponseTypes[row.Method], answerDepth), func(ctx context.Context, r *scriptRun, input any) (any, error) {
+			add(row.Method, a.Tool, a.Name, a.CLI, a.Help, a.Request, typeName(contract.ResponseTypes[row.Method], answerDepth), func(ctx context.Context, r *scriptRun, input any) (any, error) {
 				var body any = input
 				var err error
 				if a.Op != "" {
@@ -580,22 +672,14 @@ var dynaFunctions = sync.OnceValue(func() []scriptFunction {
 				// Some actions name files, which the box reads.
 				switch in := input.(type) {
 				case *tools.PostInput:
-					for i := range in.Paths {
-						in.Paths[i] = r.tool.path(in.Paths[i])
-					}
-					if in.HTML != "" {
-						in.HTML = r.tool.path(in.HTML)
-					}
-					body, err = post.Prepare(ctx, *in, func(ctx context.Context, path string) (contract.Attachment, error) {
-						return post.UploadHTTP(ctx, r.engine.http, in.Room, path)
-					})
+					body, err = r.preparePost(ctx, *in)
 				case *tools.ImageSaveInput:
 					var archive []byte
-					archive, err = skills.PackFolder(in.Path, r.tool.dir)
+					archive, err = skills.PackFolder(in.Path, r.scope.Dir)
 					body = contract.ImageSaveRequest{Name: in.Name, Archive: archive, Room: in.Room}
 				case *tools.SkillSaveInput:
 					var save contract.SkillSaveRequest
-					save, err = skills.Request(in.Path, r.tool.dir, in.Room, in.Global)
+					save, err = skills.Request(in.Path, r.scope.Dir, in.Room, in.Global)
 					save.RootOnly, save.Hosts = in.RootOnly, in.Hosts
 					body = save
 				}
@@ -611,9 +695,9 @@ var dynaFunctions = sync.OnceValue(func() []scriptFunction {
 		if a.Tool == "visual" {
 			returns = reflect.TypeFor[previewAnswer]()
 		}
-		add(a.Tool, a.Name, a.CLI, a.Help, a.Request, typeName(returns, answerDepth), func(ctx context.Context, r *scriptRun, input any) (any, error) {
+		add("", a.Tool, a.Name, a.CLI, a.Help, a.Request, typeName(returns, answerDepth), func(ctx context.Context, r *scriptRun, input any) (any, error) {
 			if preview, ok := input.(*tools.PreviewRequest); ok {
-				doc, err := visual.ReadHTML(r.tool.path(preview.File))
+				doc, err := visual.ReadHTML(r.path(preview.File))
 				if err != nil {
 					return nil, err
 				}
@@ -648,6 +732,48 @@ var dynaFunctions = sync.OnceValue(func() []scriptFunction {
 			}
 			return answer, nil
 		})
+	}
+	return functions
+})
+
+// preparePost reads the files a post names.
+func (r *scriptRun) preparePost(ctx context.Context, in tools.PostInput) (contract.PostRequest, error) {
+	for i := range in.Paths {
+		in.Paths[i] = r.path(in.Paths[i])
+	}
+	if in.HTML != "" {
+		in.HTML = r.path(in.HTML)
+	}
+	return post.Prepare(ctx, in, func(ctx context.Context, path string) (contract.Attachment, error) {
+		return post.UploadHTTP(ctx, r.engine.http, in.Room, path)
+	})
+}
+
+// agentPostInput is a workflow agent's post, which only its parent gets.
+type agentPostInput struct {
+	Text  string   `json:"text,omitempty"`
+	Paths []string `json:"paths,omitempty" desc:"Individual files to attach."`
+}
+
+// agentDynaFunctions are the dyna functions a workflow agent's socket lets through.
+var agentDynaFunctions = sync.OnceValue(func() []scriptFunction {
+	arguments := typeArguments(reflect.TypeFor[agentPostInput]())
+	functions := []scriptFunction{{Name: "dyna.post", Description: "Post text and files to your parent, which wakes it.", Arguments: arguments, Returns: "{}", run: func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error) {
+		var in agentPostInput
+		if err := strictOpts(args, &in); err != nil {
+			return nil, fmt.Errorf("%s. It takes %s", argumentProblem(err), arguments)
+		}
+		body, err := r.preparePost(ctx, tools.PostInput{Text: in.Text, Paths: in.Paths})
+		if err != nil {
+			return nil, err
+		}
+		_, err = r.engineMethod(ctx, contract.MethodPost, body)
+		return struct{}{}, err
+	}}}
+	for _, f := range dynaFunctions() {
+		if agentReads(f.method) {
+			functions = append(functions, f)
+		}
 	}
 	return functions
 })

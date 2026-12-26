@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -531,11 +530,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		if req.Turn != call.Turn || req.Call == "" {
 			return &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn and a call ID"}
 		}
-		if c.Agent == "" {
-			if req.Tool != contract.ExecTool && !slices.Contains(contract.CoreTools, req.Tool) {
-				return forbidden()
-			}
-		} else if req.Tool != "post" && !slices.Contains(contract.AgentTools, req.Tool) {
+		// The box checks an agent's own grant.
+		var widest contract.ToolScope
+		if c.Agent != "" {
+			widest.Tools = contract.AgentTools
+		}
+		if !widest.Allows(req.Tool) && (c.Agent == "" || req.Tool != "post") {
 			return forbidden()
 		}
 		call.CanEndTurn = c.Agent == ""

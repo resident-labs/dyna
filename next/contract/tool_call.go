@@ -3,6 +3,7 @@ package contract
 import (
 	"context"
 	"encoding/json"
+	"slices"
 )
 
 // Side headers carry verified receipts and compute readiness.
@@ -16,6 +17,8 @@ const (
 	// CodemodeHeader is "on" on a box's channel request when the box can run exec, and on a runtime's when it has exec.
 	// The engine answers a runtime with "on" or "off": whether a program started now would have exec.
 	CodemodeHeader = "X-Dyna-Codemode"
+	// AgentCodemodeHeader is "on" on a box's channel request when the box can run exec for workflow agents too.
+	AgentCodemodeHeader = "X-Dyna-Agent-Codemode"
 )
 
 // CoreTools are the five workspace tools exposed by core-tools-only sessions.
@@ -51,14 +54,17 @@ func ComputeCoreReady(ctx context.Context) bool {
 
 type codemodeKey struct{}
 
-// WithCodemode records whether the connecting box can run exec.
-func WithCodemode(ctx context.Context, can bool) context.Context {
+// CodemodeSupport is whose exec calls a box said it can run. A box from before codemode runs none.
+type CodemodeSupport struct{ Session, Agents bool }
+
+// WithCodemode records what the connecting box can run.
+func WithCodemode(ctx context.Context, can CodemodeSupport) context.Context {
 	return context.WithValue(ctx, codemodeKey{}, can)
 }
 
-// Codemode reports whether the connecting box said that it can run exec. A box from before codemode does not.
-func Codemode(ctx context.Context) bool {
-	can, _ := ctx.Value(codemodeKey{}).(bool)
+// Codemode reports what the connecting box said it can run.
+func Codemode(ctx context.Context) CodemodeSupport {
+	can, _ := ctx.Value(codemodeKey{}).(CodemodeSupport)
 	return can
 }
 
@@ -94,11 +100,27 @@ type ToolScope struct {
 	Dir    string `json:"dir"`              // where a relative path or cwd starts: the session's checkout, or a worker's tree
 	Worker bool   `json:"worker,omitempty"` // a workflow worker, which nothing wakes: job output waits for the job's end
 	// Tools are the only tools its user may call, such as an agent's AgentTools or AgentReadOnlyTools. Nil is a session's
-	// own: read, write, edit, bash and job.
+	// own: read, write, edit, bash and job. Bash brings exec with it.
 	Tools []string `json:"tools,omitempty"`
 	// Agent is the workflow agent turn whose calls these are, when its grant lets it post to its parent: its post tool goes
 	// to that turn alone.
 	Agent AgentID `json:"agent,omitempty"`
+}
+
+// Granted are the tools the scope names, or a session's own.
+func (s ToolScope) Granted() []string {
+	if s.Tools == nil {
+		return CoreTools
+	}
+	return s.Tools
+}
+
+// Allows is the one check of a workspace call's tool. Exec does nothing that bash can't, so whoever has bash may call it.
+func (s ToolScope) Allows(tool string) bool {
+	if tool == ExecTool {
+		tool = "bash"
+	}
+	return slices.Contains(s.Granted(), tool)
 }
 
 // ToolResult is what a workspace tool call returned.

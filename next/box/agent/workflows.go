@@ -712,7 +712,7 @@ func workflowAgentInstructions(run contract.BoxWorkflow2, opts agentCallOpts, di
 	default:
 		fmt.Fprintf(&b, "You work in %s, which your parent and other agents may be changing at the same time: touch only the files your task is about.\n\n", dir)
 	}
-	b.WriteString("Use post for what your parent needs before you finish. It wakes your parent, who can steer you while you work. If blocked, ask with waitForSteer: true instead of ending your turn. The dyna command in your shell can post and read, nothing else.\n\n")
+	b.WriteString("Use post for what your parent needs before you finish. It wakes your parent, who can steer you while you work. If blocked, ask with waitForSteer: true instead of ending your turn. With Dyna's own commands you can post and read, nothing else.\n\n")
 	if len(opts.Schema) > 0 {
 		b.WriteString("The workflow script reads only your StructuredOutput call.\n\n")
 	} else {

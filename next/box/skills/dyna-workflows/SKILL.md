@@ -38,7 +38,7 @@ Plain JavaScript with top-level `await` and `return`. `Date.now()` and `Math.ran
 - **Multi-item inbox `await` gotcha**: in `pipeline(inbox(), …)` with multiple in-flight inbox items, any call after a stage's first `await` throws `"pass {item}"` unless you pass `{item}` (into `agent`, `exec` or `post`). Only inbox items are tracked in flight, so omit `{item}` in plain array pipelines. `item` also keys the call cache.
 - Helpers: `post(text, {data, paths, item})` wakes you, `status(text)` sets the status line, `phase(title)` starts a graph column, `log(text)` writes to the box log, and `args` holds parsed `--args`.
 
-Agents receive the shared prompt and `AGENTS.md`, not your conversation, so pass paths, branches, commits and exact questions. Writable agents can use `bash`, read-only `gh -R owner/repo`, `dyna web QUERY` and shared `dyna mcp` tools (no root-only MCP or GitHub writes). `readOnly` agents keep file reads and read-only `gh` (no `bash` or MCP).
+Agents receive the shared prompt and `AGENTS.md`, not your conversation, so pass paths, branches, commits and exact questions. Writable agents can run commands, read-only `gh -R owner/repo`, web search and shared MCP tools (no root-only MCP or GitHub writes). They have `exec`, which does all of that in one script, unless their profile has `--codemode off` or the box started before this: then `bash`, with `dyna web QUERY` and `dyna mcp`. An agent's script runs to its end inside the call, with no jobs, `notify`, `store` or `load`. `readOnly` agents keep file reads and read-only `gh` (no `exec`, `bash` or MCP).
 
 ## Worktrees and restart replay
 

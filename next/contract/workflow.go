@@ -11,6 +11,9 @@ type WorkflowProfile struct {
 	CompactTokens     int         `json:"compactTokens,omitempty"`
 	MaxConcurrent     int         `json:"maxConcurrent,omitempty"`
 	ModelInstructions string      `json:"modelInstructions,omitempty"`
+	// Codemode is set by the engine as it dispatches a turn: the profile has codemode on and the box can run exec for agents.
+	// A provider worker from before it ignores the field, and its agent keeps bash.
+	Codemode bool `json:"codemode,omitempty"`
 }
 
 // WorkflowState records the script's outcome, independent of any failures it handled.
