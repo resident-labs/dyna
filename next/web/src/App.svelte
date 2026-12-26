@@ -30,6 +30,8 @@
   import SessionThread from "./lib/ui/SessionThread.svelte";
   import StatusPill from "./lib/ui/StatusPill.svelte";
   import Composer from "./lib/ui/Composer.svelte";
+  import { mentionOf } from "./lib/name-problem.ts";
+  import RenameSession from "./lib/ui/RenameSession.svelte";
   import SessionRow from "./lib/ui/SessionRow.svelte";
   import SessionActions from "./lib/ui/SessionActions.svelte";
   import AboutPanel from "./lib/ui/AboutPanel.svelte";
@@ -45,7 +47,7 @@
   import { panelTab, type PanelTab } from "./lib/panel-tabs.ts";
   import RoomIntro from "./lib/ui/RoomIntro.svelte";
   import { boxReason, count, quoted, turnReason, waits, type Quote } from "./lib/feed.ts";
-  import { sessionActions, sessionTree, type TreeRow } from "./lib/session-tree.ts";
+  import { sessionTree, type TreeRow } from "./lib/session-tree.ts";
   import { activityLabel } from "./lib/steps.ts";
   import { FileDraft } from "./lib/attach.svelte.ts";
   import ComputerView from "./lib/ui/ComputerView.svelte";
@@ -312,13 +314,16 @@
   // A row's menu of actions. A right click or the Menu key opens it at the pointer, and the row's More button opens it
   // under the button. It closes with its session, and a button that opened it toggles it.
   let acting: { session: string; anchor: DOMRect; side: "start" | "end"; trigger: HTMLElement } | undefined = $state();
-  const canAct = (id: string, parent?: string) => {
-    if (!attention.can("operate")) return false;
-    const busy = !!(store?.running(id) || store?.starting(id));
-    return sessionActions(parent, busy && !store?.stopping.has(id), store?.boxes.get(id), busy).length > 0;
-  };
-  function act(event: MouseEvent & { currentTarget: HTMLElement }, id: string, parent: string | undefined, anchor: DOMRect, side: "start" | "end") {
-    if (!canAct(id, parent)) return;
+  // The session whose row is a name field. It ends with its session, and focus goes back to the row.
+  let renaming: string | undefined = $state();
+  async function stopRenaming(refocus: boolean) {
+    const id = renaming;
+    renaming = undefined;
+    await tick();
+    if (refocus && id) members?.querySelector<HTMLElement>(`a.member[data-key="${CSS.escape(id)}"]`)?.focus();
+  }
+  function act(event: MouseEvent & { currentTarget: HTMLElement }, id: string, anchor: DOMRect, side: "start" | "end") {
+    if (!attention.can("operate")) return;
     event.preventDefault();
     if (acting?.trigger === event.currentTarget) stopActing(true);
     else acting = { session: id, anchor, side, trigger: event.currentTarget };
@@ -750,7 +755,7 @@
     const size = store.sessions.size;
     const options = [...store.sessions.values()].filter(mentionable)
       .map(item => { const state = store?.status(item.session);
-        return { name: item.name, root: !item.parent, status: state === "idle" ? "" : state === "failed" ? `Failed · ${status(item.session)}` : status(item.session) }; })
+        return { name: mentionOf(item.name), root: !item.parent, status: state === "idle" ? "" : state === "failed" ? `Failed · ${status(item.session)}` : status(item.session) }; })
       .sort((a, b) => Number(b.root) - Number(a.root) || a.name.localeCompare(b.name));
     // Bare @ + Enter should always pick an individual, never broadcast.
     const members = options.filter(option => option.root).length;
@@ -971,8 +976,10 @@
           title={hidden ? `${count(hidden, "session")} folded` : "Fold"} onclick={() => { if (!folded.delete(item.session)) folded.add(item.session); }}
           onkeydown={event => fold(event, item.session)}><Icon name="chevron" size={12} />{#if hidden}<span>{hidden}</span>{/if}</button>{/if}
         <!-- Reserve about 7 px per hidden-count digit beside the chevron. -->
-        <a class="member" data-key={item.session} href={`/r/${encodeURIComponent(room)}/s/${encodeURIComponent(item.session)}`}
-          onclick={openSession} oncontextmenu={event => act(event, item.session, item.parent, new DOMRect(event.clientX, event.clientY), "start")}
+        {#if renaming === item.session}<div class="renaming" style:padding-left="{34 + depth * 24}px"><RenameSession rows={sessionRows} session={item.session} name={item.name} root={!item.parent}
+          others={[...store.sessions.values()].filter(other => other.session !== item.session).map(other => other.name)} onclose={refocus => void stopRenaming(refocus)} /></div>
+        {:else}<a class="member" data-key={item.session} href={`/r/${encodeURIComponent(room)}/s/${encodeURIComponent(item.session)}`}
+          onclick={openSession} oncontextmenu={event => act(event, item.session, new DOMRect(event.clientX, event.clientY), "start")}
           onkeydown={event => { void walkTree(event); if (parent) fold(event, item.session); }}
           aria-current={session === item.session ? "page" : undefined} title={item.profile} style:padding-left="{34 + depth * 24 + (hidden ? String(hidden).length * 7 : 0)}px">
           <SessionRow name={item.name} root={!item.parent} {state} {dot} line={rowLine(item.session)} {mark} progress={progress(store?.todos.get(item.session))} /></a>
@@ -980,11 +987,11 @@
             title={`${item.name}'s background jobs, ${jobs(item.session)} running`} onclick={async event => { if (!wide.current) await showPanel(false, event.detail > 0); void jobsTool?.show(item.session); }}><Icon name="terminal" /></button>{/if}
           {#if attention.can("computers") && store?.computers.has(item.session)}<button type="button" class="watch" class:open={watching === item.session} data-watch={item.session} aria-label={`Watch ${item.name}'s computer`}
             title={`Watch ${item.name}'s computer`} onclick={() => watch(item.session)}><Icon name="monitor" /></button>{/if}
-          {#if canAct(item.session, item.parent)}<button type="button" class="watch" class:open={acting?.session === item.session} aria-haspopup="menu" aria-expanded={acting?.session === item.session}
-            aria-label={`Actions for ${item.name}`} title="Actions" onclick={event => act(event, item.session, item.parent, event.currentTarget.getBoundingClientRect(), "end")}><Icon name="more" /></button>{/if}</div>{/if}
+          {#if attention.can("operate")}<button type="button" class="watch" class:open={acting?.session === item.session} aria-haspopup="menu" aria-expanded={acting?.session === item.session}
+            aria-label={`Actions for ${item.name}`} title="Actions" onclick={event => act(event, item.session, event.currentTarget.getBoundingClientRect(), "end")}><Icon name="more" /></button>{/if}{/if}</div>{/if}
         {/snippet}</VirtualList></div>
       {/if}
-      {#if acting && store}{#key acting}<SessionActions {store} {...acting} onclose={stopActing}
+      {#if acting && store}{#key acting}<SessionActions {store} {...acting} onclose={stopActing} onrename={() => { renaming = acting?.session; stopActing(false); }}
         onclosed={ids => { stopActing(false); if (session && ids.includes(session)) openLocation(room!); }} />{/key}{/if}
       <!-- The foot polls hosts, so it mounts only while the panel shows; a phone's closed panel polls nothing. -->
       {#if panelShown}<HostFoot {navigate} />{/if}
@@ -1136,6 +1143,7 @@
   .fold:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
   .fold[aria-expanded="false"] :global(svg) { transform: rotate(-90deg); }
   .row a.member { flex: 1; min-width: 0; }
+  .renaming { flex: 1; min-width: 0; display: flex; }
   /* "N idle sessions" stands for idle siblings until opened. Its chevron sits in the fold gutter and its words line
      up with the names. */
   .idle { all: unset; position: relative; box-sizing: border-box; display: flex; align-items: center; gap: 12px; width: 100%; height: 32px; color: var(--muted);

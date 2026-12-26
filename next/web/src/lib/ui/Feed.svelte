@@ -15,6 +15,7 @@
   import WorkRow from "./WorkRow.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
+  import { mentionOf } from "../name-problem.ts";
   import QuestionCard from "./QuestionCard.svelte";
   import RequestCard from "./RequestCard.svelte";
   import StatusPill from "./StatusPill.svelte";
@@ -49,7 +50,7 @@
     ? [...store.sessions.keys()].map(session => ({ kind: "session" as const, session }))
     : names.flatMap(name => {
       if (name === "council-all") return [...store.sessions.values()].filter(open => !open.parent).map(({ session }) => ({ kind: "session" as const, session }));
-      const session = [...store.sessions.values()].find(open => open.name === name)?.session;
+      const session = [...store.sessions.values()].find(open => mentionOf(open.name) === name)?.session;
       return session ? [{ kind: "session" as const, session }] : [];
     });
   let pending = $derived([...view.pendingPosts.values()].map(({ id, request, at, failed, seq }) => ({

@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { hue } from "./identity.ts";
 import assert from "node:assert/strict";
 import { draftMentions, matchMentions, mentionTargets, mentionToken, parseMentions } from "./mentions.ts";
 
@@ -91,4 +92,11 @@ test("nonbreaking spaces open the same mentions for completion, highlighting and
     assert.deepEqual(draftMentions(text, new Set(["everyone"])).hits, [{ start: before.length, name: "everyone" }]);
     assert.deepEqual(parseMentions(text, options(["root"])), { text: text.trim(), mentions: ["everyone"] });
   }
+});
+
+test("a name with a space is written with a hyphen, and keeps its color", () => {
+  const open = [{ name: "Brother Opus" }, { name: "echo", parent: "x" }];
+  assert.deepEqual(parseMentions("Hi @brother-opus, and @Brother-Opus", open).mentions, ["Brother-Opus"]);
+  assert.equal(mentionTargets([], new Map([["s", open[0]]])).get("Brother-Opus"), "s");
+  assert.equal(hue("Brother Opus"), hue("Brother-Opus"));
 });

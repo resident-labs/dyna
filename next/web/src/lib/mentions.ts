@@ -5,6 +5,7 @@
 // Each name counts once. The engine resolves a bare name in the post's room. It reads @parent, @children
 // @siblings and @everyone as groups and @root as the room's root, so a session with a group name, or a session
 // named root that is not the room's root, gets no mention.
+import { mentionOf } from "./name-problem.ts";
 const groups = new Set(["council", "council-all", "parent", "children", "siblings", "everyone"]);
 export const mentionable = ({ name, parent }: { name: string; parent?: string }) => !groups.has(name) && !(name === "root" && parent);
 const opensName = (before: string | undefined) => !before || /[\s(]/.test(before);
@@ -32,9 +33,9 @@ export function mentionStart(text: string): number {
 // opens, unless an open session has its name now.
 export function mentionTargets(names: Iterable<[string, string]>, sessions: ReadonlyMap<string, { name: string; parent?: string }>, oldNames: Iterable<[string, string]> = []): Map<string, string> {
   const targets = new Map<string, string>();
-  for (const [id, name] of oldNames) if (mentionable({ name })) targets.set(name, id);
-  for (const [id, name] of names) if (!sessions.has(id) && mentionable({ name })) targets.set(name, id);
-  for (const [id, session] of sessions) if (mentionable(session)) targets.set(session.name, id);
+  for (const [id, name] of oldNames) if (mentionable({ name })) targets.set(mentionOf(name), id);
+  for (const [id, name] of names) if (!sessions.has(id) && mentionable({ name })) targets.set(mentionOf(name), id);
+  for (const [id, session] of sessions) if (mentionable(session)) targets.set(mentionOf(session.name), id);
   return targets;
 }
 // Both the composer and the send path consume the same ranges. Keep escaped @s
@@ -65,7 +66,7 @@ export function draftMentions(text: string, names: ReadonlySet<string>) {
 
 export function parseMentions(draft: string, sessions: Iterable<{ name: string; parent?: string }>, oldNames: Iterable<string> = []): { text: string; mentions: string[] } {
   const open = [...sessions];
-  const names = new Set([...oldNames, ...open.filter(mentionable).map(({ name }) => name)]);
+  const names = new Set([...oldNames, ...open.filter(mentionable).map(({ name }) => name)].map(mentionOf));
   if (open.length) names.add("everyone");
   if (open.filter(({ parent }) => !parent).length > 1) names.add("council").add("council-all").add("root");
   const { text, hits } = draftMentions(draft, names);

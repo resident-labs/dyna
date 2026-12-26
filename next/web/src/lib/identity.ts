@@ -2,7 +2,8 @@
 // so a session keeps its color on every page and similar names still differ.
 export function hue(name: string): number {
   let hash = 0x811c9dc5;
-  for (let i = 0; i < name.length; i++) hash = Math.imul(hash ^ name.charCodeAt(i), 0x01000193);
+  // A mention writes a space as a hyphen and keeps the name's color.
+  for (const char of name.replaceAll(" ", "-")) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193);
   return ((hash >>> 0) % 24) * 15;
 }
 
