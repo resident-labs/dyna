@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
@@ -173,26 +174,14 @@ func (s *Service) say(ctx context.Context, session store.Session, turn contract.
 	}
 	var names []string
 	for _, to := range mentions {
-		if to.room != "" {
-			s.sayTo(ctx, session, to.room, m.text, string(turn)+":"+m.id)
-			continue
-		}
 		names = append(names, to.name)
 	}
-	if len(names) == 0 && !user {
-		return
+	if user {
+		names = append(names, "user")
 	}
 	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}
 	if _, problem := s.Post(ctx, caller, contract.PostRequest{Room: session.Room, Text: m.text, Mentions: names, ClientID: store.SaidPrefix + string(turn) + ":" + m.id, Said: true}); problem != nil {
 		log.Printf("message %s of %s: %s", m.id, session.ID, problem.Message)
-	}
-}
-
-// sayTo posts a message to the council of another room it names, once for each place in the transcript.
-func (s *Service) sayTo(ctx context.Context, session store.Session, to contract.RoomID, text, place string) {
-	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}
-	if _, problem := s.Post(ctx, caller, contract.PostRequest{Room: to, Text: text, ClientID: store.SaidPrefix + place}); problem != nil {
-		log.Printf("message of %s to room %s: %s", session.ID, to, problem.Message)
 	}
 }
 
@@ -254,13 +243,32 @@ func (s *Service) named(ctx context.Context, session store.Session, text string)
 	return mentions, user, nil
 }
 
-// otherRoom is the other open room that name means, or nothing. A session in the post's own room with that name comes first.
+// otherRoom is the other open room that name means, or nothing. The caller has found no open session here with that name. One
+// that closed within a day still keeps it, so that a message meant for it never leaves the room.
 func (s *Service) otherRoom(ctx context.Context, own contract.RoomID, name string) (contract.RoomID, error) {
+	if had, err := s.store.HadName(ctx, own, name, s.now().Add(-24*time.Hour)); err != nil || had {
+		return "", err
+	}
 	id, err := s.store.RoomByName(ctx, contract.RoomName(name))
 	if errors.Is(err, store.ErrNotFound) || id == own {
 		return "", nil
 	}
 	return id, err
+}
+
+// roomNamed is the other room that a whole mention names, or nothing.
+func (s *Service) roomNamed(ctx context.Context, own contract.RoomID, mention string) (contract.RoomID, error) {
+	address, err := room.ParseAddress("@" + strings.TrimPrefix(mention, "@"))
+	if err != nil || address.Kind != room.AddressName || address.Room != "" {
+		return "", nil
+	}
+	if _, err := s.store.SessionByName(ctx, own, address.Name); !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	if _, err := s.store.Session(ctx, contract.SessionID(address.Name)); !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	return s.otherRoom(ctx, own, address.Name)
 }
 
 // reached is whom a message of a turn goes to. A turn that reads Discord names nobody: its text answers people outside, whose
@@ -309,12 +317,19 @@ func (s *Service) namedReplies(ctx context.Context, session store.Session, turn 
 		return nil, err
 	}
 	var replies []contract.FinalReply
+	var rooms []string
 	for _, to := range mentions {
 		if to.room != "" {
-			s.sayTo(ctx, session, to.room, last, string(turn)+":last")
+			rooms = append(rooms, to.name)
 		}
 		for _, id := range to.sessions {
 			replies = append(replies, contract.FinalReply{Reply: contract.ReplyChannel{Kind: contract.ReplyFinal, Target: contract.Principal{Kind: contract.PrincipalSession, Session: id}, Home: contract.Conversation{Kind: contract.ConversationFeed}}})
+		}
+	}
+	if len(rooms) > 0 {
+		caller := contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}
+		if _, problem := s.Post(ctx, caller, contract.PostRequest{Room: session.Room, Text: last, Mentions: rooms, ClientID: store.SaidPrefix + string(turn) + ":last", Said: true}); problem != nil {
+			log.Printf("last message of %s to %v: %s", session.ID, rooms, problem.Message)
 		}
 	}
 	if user {

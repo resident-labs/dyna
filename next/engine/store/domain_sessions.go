@@ -124,6 +124,12 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 			}
 		}
 		if session.NewRoomName != "" {
+			var taken string
+			if err := tx.QueryRowContext(ctx, "SELECT name FROM rooms WHERE name=? COLLATE NOCASE", session.NewRoomName).Scan(&taken); err == nil {
+				return &TreeError{Message: "a room named " + taken + " exists already"}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO rooms(id,name,created_at,cpus,mem_bytes,root_approves,github_writes) VALUES(?,?,?,?,?,?,?)", session.Room, session.NewRoomName, event.Time.UnixMilli(), 0, 0, string(defaultRootApprovals), string(defaultGitHubWrites)); err != nil {
 				return err
 			}
@@ -421,10 +427,22 @@ func (s *Store) PendingClearedAt(ctx context.Context, session contract.SessionID
 	return &t, nil
 }
 
+// RoomByName finds the open room with this name. Another letter case counts when only one room fits.
 func (s *Store) RoomByName(ctx context.Context, name contract.RoomName) (contract.RoomID, error) {
 	var id contract.RoomID
-	err := s.Read().QueryRowContext(ctx, "SELECT id FROM rooms WHERE name=?1 COLLATE NOCASE AND state='open' ORDER BY name=?1 DESC LIMIT 1", name).Scan(&id)
+	var exact bool
+	var fits int
+	err := s.Read().QueryRowContext(ctx, "SELECT id,name=?1,COUNT(*) OVER () FROM rooms WHERE name=?1 COLLATE NOCASE AND state='open' ORDER BY name=?1 DESC LIMIT 1", name).Scan(&id, &exact, &fits)
+	if err == nil && !exact && fits > 1 {
+		return "", ErrNotFound
+	}
 	return id, err
+}
+
+// HadName reports whether a session of the room has this name or had it before a rename, and is open or closed after since.
+func (s *Store) HadName(ctx context.Context, room contract.RoomID, name string, since time.Time) (had bool, err error) {
+	err = s.Read().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE room=?1 AND (name=?2 COLLATE NOCASE OR old_name=?2 COLLATE NOCASE) AND (closed_at IS NULL OR closed_at>?3))", room, name, since.UnixMilli()).Scan(&had)
+	return had, err
 }
 
 // SessionByName finds the open session a name reaches, in any letter case: the one that has the name now, else the one that
