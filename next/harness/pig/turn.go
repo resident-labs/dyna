@@ -144,6 +144,11 @@ func joinReply(kept, text string) string {
 
 // ActivityLabel is the line the owner sees while a tool runs: its name and the argument that says what it is doing.
 func ActivityLabel(tool string, raw json.RawMessage) string {
+	if tool == contract.ExecTool {
+		if command, ok := contract.ExecCommand(raw); ok {
+			tool, raw = "bash", command
+		}
+	}
 	label := tool
 	var args map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &args)

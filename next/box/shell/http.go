@@ -94,6 +94,9 @@ func check(run Run) error {
 	if strings.TrimSpace(run.Command) == "" {
 		return invalid("command is required (fields: command, cwd, host, description, timeout)")
 	}
+	if run.Script == nil && strings.ContainsRune(run.Command, 0) {
+		return invalid("the command contains a NUL byte, which bash can't take. Write it as an escape that the program reads, such as printf '\\0'")
+	}
 	if run.Timeout < 0 || run.Timeout > maxTimeout {
 		return invalid(fmt.Sprintf("timeout is in seconds, at most %d", maxTimeout))
 	}

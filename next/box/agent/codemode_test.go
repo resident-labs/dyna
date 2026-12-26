@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,6 +35,7 @@ type scriptBox struct {
 	ended   chan contract.ShellJobEndedRequest
 	limit   chan time.Time // the foreground limit
 	refused string
+	hosted  shell.Run // the last command for another machine
 }
 
 func newScriptBox(t *testing.T) *scriptBox {
@@ -61,6 +63,11 @@ func newScriptBox(t *testing.T) *scriptBox {
 			return time.After(d)
 		},
 		Report: func(r contract.ShellJobEndedRequest) error { b.ended <- r; return nil },
+		Host: func(_ context.Context, r shell.Run, out io.Writer) (int, bool, *contract.Error) {
+			b.hosted = r
+			_, _ = io.WriteString(out, "from "+string(r.Host))
+			return 0, false, nil
+		},
 		Running: func(r contract.ShellJobRunningRequest) error {
 			b.mu.Lock()
 			defer b.mu.Unlock()

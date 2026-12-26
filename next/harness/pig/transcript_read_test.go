@@ -37,6 +37,17 @@ func TestExecIsAScriptRow(t *testing.T) {
 	}
 }
 
+func TestExecOfACommandIsAShellRow(t *testing.T) {
+	data := `{"type":"message","message":{"role":"user","deliveryId":"1"}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"exec","arguments":{"cmd":"df -h","title":"Check the disk","host":"desktop"}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"call","content":[{"type":"text","text":"1"}]}}
+`
+	items, _, _, err := ReadTranscript(strings.NewReader(data), map[contract.DeliverySeq]contract.TurnID{1: "t"}, "x", "", 0, 10)
+	if err != nil || len(items) != 1 || items[0].Tool != "bash" || items[0].Script != "" || items[0].Arguments != `{"command":"df -h","description":"Check the disk","host":"desktop"}` {
+		t.Fatalf("%+v %v", items, err)
+	}
+}
+
 func TestTranscriptItemsMaskAndKeepToolIdentity(t *testing.T) {
 	data := `{"type":"message","id":"m1","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","deliveryId":"1","content":[{"type":"text","text":"wake"}]}}
 {"type":"message","id":"m2","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"reason"},{"type":"text","text":"answer"},{"type":"toolCall","id":"call1","name":"bash","arguments":{"command":"token=secretvalue123456"}}]}}
