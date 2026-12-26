@@ -29,6 +29,12 @@
   @media (max-width: 640px) {
     .feed-depth > span { display: none; }
     select { min-height: 44px; color: var(--muted); }
-    .commentary { min-width: 40px; min-height: 40px; padding: 0; }
+    .commentary { padding: 0; }
+  }
+  @media (max-width: 640px), (hover: none) { .commentary { min-width: 40px; min-height: 40px; } }
+  /* On the narrowest phones the room's name needs the space around the controls. */
+  @media (max-width: 360px) {
+    select { padding: 3px 14px 3px 0; background-position: right 0 center; }
+    .commentary { margin-inline: -6px; }
   }
 </style>

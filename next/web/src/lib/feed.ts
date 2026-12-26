@@ -248,11 +248,11 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
         post(`a${event.seq}`, event.seq, { kind: "session", session: event.body.session }, event.at, event.body.final, event.body.attachments ?? [], answers.flatMap(({ reply }) => reply.target ? [reply.target] : []), undefined, undefined, undefined, event.body.data, event.body.dataAttachment);
       }
       // The answer to a DM shows unless a post already carried it there, or the same words just showed as the feed's answer.
-      // An answer that no reply took anywhere shows as commentary too.
+      // A completed answer that no reply took anywhere shows as commentary too; a failed or stopped turn may have only part of one.
       const from: Principal = { kind: "session", session: event.body.session };
       const shown = answer && showsPost(from, answers.flatMap(({ reply }) => reply.target ? [reply.target] : []), depth);
       const dm = event.body.replies?.find(({ reply, posted }) => reply.kind === "final" && !posted && reply.home?.kind === "dm")?.reply.home?.session;
-      if (home.kind === "feed" && depth?.commentary && event.body.final && !shown && (dm || !answer && !event.body.replies?.some(({ posted }) => posted))) {
+      if (home.kind === "feed" && depth?.commentary && event.body.final && !shown && (dm || event.body.outcome === "completed" && !answer && !event.body.replies?.some(({ posted }) => posted))) {
         post(`a${event.seq}`, event.seq, { kind: "session", session: event.body.session }, event.at, event.body.final, event.body.attachments ?? [], [], undefined, undefined, undefined, event.body.data, event.body.dataAttachment, undefined, [], { dm });
       }
       // A failed turn always gets its own row, even after its answer; it never folds into a work row. Its error is the

@@ -218,6 +218,8 @@
   time { flex: none; }
   /* Commentary reads behind the room's own posts. */
   .quiet > :global(.markdown) { color: var(--muted); }
+  /* Whose DM it is matters, so on a narrow phone the label takes its own line instead of being cut. */
+  .name:has(.aside) { flex-wrap: wrap; row-gap: 0; }
   .aside { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12.5px; }
   /* A workflow's input to its owner names the run and node it came from, a link to the run's graph. */
   .via { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12.5px; text-decoration: none; }

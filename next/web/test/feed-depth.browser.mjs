@@ -152,6 +152,23 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no horizontal overflow");
     await page.screenshot({ path: `${output}/commentary-on-${theme === "carbon" ? "dark" : theme}-${width}.png` });
   }
+  await page.setViewportSize({ width: 320, height: 800 }); await page.reload(); await shows(7);
+  assert.ok(await page.locator("main > header .heading strong").evaluate(node => node.clientWidth >= 40), "a short room name still fits at 320 px");
+  const whole = await page.getByText("in your DM with build-lead").evaluate(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth);
+  assert.ok(whole, "the DM's agent reads whole at 320 px");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no horizontal overflow at 320 px");
+  await page.screenshot({ path: `${output}/commentary-on-light-320.png` });
+  const tablet = await browser.newContext({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
+  const touch = await tablet.newPage();
+  await touch.goto(`${base}/r/room-c`);
+  const target = touch.getByRole("button", { name: "Include commentary" });
+  await target.waitFor();
+  assert.ok(await touch.evaluate(() => matchMedia("(hover: none)").matches), "the tablet has no hover");
+  const box = await target.boundingBox();
+  assert.ok(box.height >= 40 && box.width >= 40, "a finger-sized switch on a touch tablet");
+  await target.tap(); assert.equal(await target.getAttribute("aria-pressed"), "true");
+  await touch.screenshot({ path: `${output}/commentary-on-tablet-1024.png` });
+  await tablet.close();
   await include.click(); await shows(2);
   assert.deepEqual(errors, []);
   console.log("PASS: real App default All, exact Root/Leads/unknown predicates, activity, room switch, reload persistence, keyboard and four theme/viewport screenshots.");

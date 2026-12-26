@@ -48,6 +48,15 @@ test("a final answer to a DM and to a lead shows in the DM's words wherever the 
   for (const mode of ["root", "leads"] as const) assert.deepEqual(shown(carried, mode), [["answer", "worker"]]);
 });
 
+test("an answer with no recipient shows as commentary only when its turn completed", () => {
+  const ended = (outcome: "completed" | "failed" | "stopped", dm: boolean): Event => ({ id: "end", seq: 5, at: "2026-11-06T10:00:00Z", room: "room-a", from: { kind: "engine" }, type: "turn.ended", body: {
+    session: "root", turn: "t", outcome, final: "answer", usage: { model: "m", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    replies: dm ? [{ reply: { kind: "final", home: { kind: "dm", session: "root" }, target: owner } }] : [],
+  } });
+  const count = (event: Event) => feedRows([event], { kind: "feed" }, [], 0, new Set(), { mode: "root", depths, commentary: true }).filter(row => row.kind === "post").length;
+  assert.deepEqual((["completed", "failed", "stopped"] as const).map(outcome => [count(ended(outcome, false)), count(ended(outcome, true))]), [[1, 1], [0, 1], [0, 1]]);
+});
+
 test("a work comment stands after the event it followed and obeys the audience", () => {
   const events = [post(1, owner, [session("root")]), post(5, session("root"), [owner])];
   const comments = [{ id: "b", session: "deep", at: "2026-11-06T10:00:00Z", seq: 5, text: "deep" }, { id: "a", session: "root", at: "2026-11-06T10:00:00Z", seq: 1, text: "council" }];

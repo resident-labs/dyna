@@ -28,14 +28,14 @@ test("reads every page of the window, then only the older part it gains", async 
   commentary.close();
 });
 
-test("a change reads from that agent's last comment, and drops one that became the final answer", async () => {
+test("a change reads only from the room's newest comment, even for an agent that has said nothing", async () => {
   const { server, commentary, ids } = fixture([item("a", "x", 5), item("b", "y", 9), item("c", "x", 7)]);
   commentary.show(1, Infinity); await settle();
   server.asked.length = 0;
-  server.items = [item("a", "x", 5), item("b", "y", 9), item("late", "x", 8)];
-  commentary.changed("x"); commentary.changed("x"); await settle();
-  assert.deepEqual(ids(), ["a", "b", "late"]);
-  assert.deepEqual(server.asked.map(({ fromSeq }) => fromSeq), [7]);
+  server.items.push(item("late", "x", 9));
+  commentary.changed("silent"); commentary.changed("x"); await settle();
+  assert.deepEqual(ids(), ["a", "b", "c", "late"]);
+  assert.deepEqual(server.asked.map(({ fromSeq }) => fromSeq), [9]);
   commentary.close();
 });
 
