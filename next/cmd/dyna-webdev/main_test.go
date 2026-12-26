@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
+	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -76,6 +79,72 @@ func TestRenameReachesListAndUsage(t *testing.T) {
 	if _, problem := d.AccountsRename(ctx, contract.Principal{}, contract.AccountsRenameRequest{AccountID: "missing", Label: "Work"}); problem == nil || problem.Code != contract.ErrNotFound {
 		t.Fatalf("unknown: %v", problem)
 	}
+}
+
+// The scripted agents once stopped working unnoticed when models moved out of the boxes.
+func TestAScriptedAgentTakesItsTurn(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	data, err := os.MkdirTemp("", "webdev") // t.TempDir is too long for a socket's path.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(data)
+	st, err := store.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	b := &boxes{ctx: ctx, st: st, dir: filepath.Join(data, "run"), cancel: map[contract.BoxID]context.CancelFunc{}}
+	svc := engine.New(st, b, profiles{}, time.Now)
+	b.svc = svc
+	svc.RunTurnsWithoutAccounts()
+	svc.SetLayout(box.Layout{Data: data})
+	b.sockets = api.NewSockets(api.New(devService{Service: svc}, nil), b.dir, uint32(os.Getuid()), nil)
+	if err := b.sockets.OpenOwner(); err != nil {
+		t.Fatal(err)
+	}
+	defer b.sockets.Close()
+	ticks := time.NewTicker(50 * time.Millisecond)
+	defer ticks.Stop()
+	reconciled := make(chan struct{})
+	go func() {
+		defer close(reconciled)
+		svc.Reconciler().Run(ctx, ticks.C)
+	}()
+	defer func() {
+		cancel()
+		<-reconciled
+		svc.Reconciler().Wait()
+	}()
+	if err := st.AddHost(ctx, box.Host{Name: host, State: box.HostReady, CPUs: 8, MemBytes: 64 * box.GiB, DiskBytes: 100 * box.GiB}); err != nil {
+		t.Fatal(err)
+	}
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	room, problem := svc.RoomCreate(ctx, owner, contract.RoomCreateRequest{Name: "studio", RootProfile: "fake"})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if _, problem := svc.Post(ctx, owner, contract.PostRequest{Room: room.Room, Text: "[busy] Why is the upload slow?"}); problem != nil {
+		t.Fatal(problem)
+	}
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		page, problem := svc.EventsList(ctx, owner, contract.EventsListRequest{Room: room.Room, Limit: 100})
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		for _, event := range page.Events {
+			ended, ok := event.Body.(contract.TurnEnded)
+			if !ok {
+				continue
+			}
+			said, problem := svc.TranscriptCommentary(ctx, owner, contract.TranscriptCommentaryRequest{Room: room.Room})
+			if problem != nil || ended.Outcome != contract.TurnCompleted || len(said.Items) != 5 {
+				t.Fatalf("turn %+v with comments %+v, %v", ended, said.Items, problem)
+			}
+			return
+		}
+	}
+	t.Fatal("no turn ended")
 }
 
 func TestInspectStoppedBox(t *testing.T) {

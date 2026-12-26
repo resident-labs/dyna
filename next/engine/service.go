@@ -267,6 +267,10 @@ func (s *Service) OpenTerminal(id contract.SessionID) bool {
 	return ok && handle.HasTerminal()
 }
 
+// RunTurnsWithoutAccounts lets the box run a model that no provider account serves, before the service starts. Only
+// dyna-webdev calls it: its models are scripts.
+func (s *Service) RunTurnsWithoutAccounts() { s.providerGate.legacyFixture = true }
+
 // SetBinary sets the checksum of the box agent new boxes get, before the service starts. Empty turns off the stale check.
 func (s *Service) SetBinary(sum string) { s.binary = sum }
 
