@@ -188,7 +188,7 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 	if req.Tool == "write" || req.Tool == "edit" {
 		return e.mutate(ctx, scope.Dir, files[req.Tool], req, args)
 	}
-	return execute(ctx, files[req.Tool], req, args)
+	return hint(files[req.Tool], scope.Dir, args, execute(ctx, files[req.Tool], req, args))
 }
 
 // normalizeUnicodeSpaces mirrors PiG's resolvepath.NormalizeUnicodeSpaces, converting
