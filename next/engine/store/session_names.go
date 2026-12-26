@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -60,23 +61,23 @@ func checkNameFree(ctx context.Context, tx *sql.Tx, room contract.RoomID, name s
 }
 
 // freeName picks a first name for a session. A name the room never used comes first, so an old post's name keeps meaning one
-// agent for as long as possible, then one that no open session has or had.
+// agent for as long as possible, then the one that no open session has or had for the longest time.
 func freeName(ctx context.Context, tx *sql.Tx, id contract.RoomID) (string, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT name,old_name,closed_at IS NULL FROM sessions WHERE room=?", id)
+	rows, err := tx.QueryContext(ctx, "SELECT name,old_name,closed_at FROM sessions WHERE room=?", id)
 	if err != nil {
 		return "", err
 	}
 	defer rows.Close()
-	used, open := map[string]bool{}, map[string]bool{}
+	open, freed := map[string]bool{}, map[string]int64{}
 	for rows.Next() {
 		var name, old string
-		var live bool
-		if err := rows.Scan(&name, &old, &live); err != nil {
+		var closed sql.NullInt64
+		if err := rows.Scan(&name, &old, &closed); err != nil {
 			return "", err
 		}
 		for _, n := range []string{strings.ToLower(name), strings.ToLower(old)} {
-			used[n] = true
-			open[n] = open[n] || live
+			open[n] = open[n] || !closed.Valid
+			freed[n] = max(freed[n], closed.Int64)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -84,12 +85,11 @@ func freeName(ctx context.Context, tx *sql.Tx, id contract.RoomID) (string, erro
 	}
 	names := slices.Clone(room.FirstNames)
 	rand.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
-	for _, taken := range []map[string]bool{used, open} {
-		for _, name := range names {
-			if !taken[strings.ToLower(name)] {
-				return name, nil
-			}
-		}
+	free := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return open[strings.ToLower(n)] })
+	if len(free) > 0 {
+		return slices.MinFunc(free, func(a, b string) int {
+			return cmp.Compare(freed[strings.ToLower(a)], freed[strings.ToLower(b)])
+		}), nil
 	}
 	for n := 2; ; n++ {
 		if name := fmt.Sprintf("%s-%d", names[0], n); !open[strings.ToLower(name)] {
