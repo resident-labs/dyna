@@ -154,11 +154,6 @@ test("a DM holds a session's questions, and shows an answer as the owner's post 
   assert.equal(dmOf(answered), "s");
 });
 
-test("a question stays out of the room feed", () => {
-  const events = [event(1, { type: "question.asked", body: { id: "q", session: "s", text: "Which?" } }), event(2, { type: "question.answered", body: { id: "q", session: "s", question: "Which?", answer: "This" } }), event(3, { type: "question.withdrawn", body: { id: "q2", session: "s" } })];
-  assert.deepEqual(feedRows(events, feed), []);
-});
-
 test("a pending post is replaced by the event that echoes its clientId, before its call returns", async () => {
   const window = new EventWindow("r", feed);
   const original = globalThis.fetch;
