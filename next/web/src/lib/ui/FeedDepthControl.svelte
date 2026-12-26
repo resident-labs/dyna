@@ -5,7 +5,7 @@
   // Whose posts the room shows. On a phone the menu also holds the commentary switch, so the header keeps the room's name.
   let { value, onchange, commentary, oncommentary, tight, phone }: { value: FeedDepth; onchange: (value: FeedDepth) => void; commentary: boolean; oncommentary: (on: boolean) => void; tight: boolean; phone: boolean } = $props();
   const depths: { key: FeedDepth; label: string; about: string }[] = [
-    { key: "root", label: "Council", about: "What you and the council write and get" },
+    { key: "root", label: "Council", about: "To or from you and the council" },
     { key: "leads", label: "Leads", about: "Also what the agents they started say to each other" },
     { key: "all", label: "All", about: "Every post in the room" },
   ];
@@ -21,11 +21,11 @@
   }
 </script>
 
-<svelte:window onpointerdown={event => { if (open && event.target instanceof Node && !root.contains(event.target)) close(false); }} />
+<svelte:window onresize={() => close(false)} onpointerdown={event => { if (open && event.target instanceof Node && !root.contains(event.target)) close(false); }} />
 <div class="show" bind:this={root}>
   <button type="button" class="quiet open" bind:this={button} aria-haspopup="menu" aria-expanded={open} aria-label="Show: {depths.find(item => item.key === value)?.label}{phone && commentary ? ", with commentary" : ""}" title="Whose posts show"
     onclick={() => { open = !open; }} onkeydown={event => { if (event.key === "ArrowDown") { event.preventDefault(); open = true; } }}>
-    <span>{depths.find(item => item.key === value)?.label}</span><Icon name="chevron" size={12} /></button>
+    <span>{!phone && !tight ? "Show: " : ""}{depths.find(item => item.key === value)?.label}</span>{#if phone && commentary}<i></i>{/if}<Icon name="chevron" size={12} /></button>
   {#if open && button}<MenuList label="Whose posts show" items={phone ? [...depths, comments] : depths} keyOf={item => item.key} checked={value} toggles={{ [comments.key]: commentary }} anchor={button} side="start" onchoose={choose} onclose={close}>
     {#snippet row(item)}<span class="item">{item.label}<small>{item.about}</small></span>{/snippet}
   </MenuList>{/if}
@@ -39,6 +39,7 @@
   .quiet:hover, .open[aria-expanded="true"] { background: var(--hover); color: var(--text); }
   .quiet:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
   .commentary[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+  i { width: 6px; height: 6px; border-radius: 50%; background: var(--focus); }
   .item { display: grid; gap: 1px; }
   small { color: var(--muted); font-size: 12px; line-height: 16px; }
   @media (max-width: 640px), (hover: none) { .quiet { min-width: 40px; min-height: 40px; } }
