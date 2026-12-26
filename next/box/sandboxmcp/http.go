@@ -133,6 +133,8 @@ func (s *Server) call(ctx context.Context, tool compute.Tool, req contract.ToolR
 		}
 		sandbox.Finish(req, result)
 	}
+	// Keep a failed tool’s original images and call details in the mirror.
+	wire.IsError = result.IsError || wire.IsError
 	return wire, details
 }
 
@@ -171,7 +173,7 @@ func response(ctx context.Context, name string, result contract.ToolResult, sand
 	if len(parts) == 0 {
 		parts = append(parts, Content{Type: "text", Text: ""})
 	}
-	return Result{Content: parts, IsError: result.IsError, StructuredContent: result.Structured}
+	return Result{Content: parts, StructuredContent: result.Structured}
 }
 
 // Arguments fits args to the tool's schema and refuses what does not fit, as PiG's agent loop does. The box may

@@ -32,7 +32,9 @@
     at[last] = (args, ...more) => host({ name, args: more.length ? [args, ...more] : args });
   }
   const guarded = (node, path) => {
-    for (const [key, child] of Object.entries(node)) if (typeof child === "object") node[key] = guarded(child, `${path}.${key}`);
+    for (const [key, child] of Object.entries(node)) {
+      node[key] = guarded(child, path + "." + key);
+    }
     return guard(node, path);
   };
 

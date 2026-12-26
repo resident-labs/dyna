@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,6 +26,8 @@ import (
 
 // metaDeclaration is the start of a script's `export const meta`, which the engine reads and the script only needs as a value.
 var metaDeclaration = regexp.MustCompile(`^((?:\s|//[^\n]*\n|/\*[\s\S]*?\*/)*)export\s+const\s+meta\b`)
+
+var parseLocation = regexp.MustCompile(`\bat codemode\.js:(\d+):`)
 
 type scriptFailure struct {
 	Reason  string `json:"reason"`
@@ -62,7 +65,17 @@ func runScriptVM(ctx context.Context, source, api, prelude string, preludeArgs [
 			return nil, nil, errors.New(result.Error.Message)
 		}
 		// The script did not parse, so it never ran.
-		return nil, &scriptFailure{Reason: result.Error.Message, Report: result.Error.Name + ": " + result.Error.Message}, nil
+		report := result.Error.Name + ": " + result.Error.Message
+		if at := parseLocation.FindStringSubmatch(result.Error.Stack); at != nil {
+			line, _ := strconv.Atoi(at[1])
+			// Unclosed expressions can point into the generated wrapper instead.
+			if line > strings.Count(source, "\n")+1 {
+				report += " (at end of script)"
+			} else {
+				report += " (line " + at[1] + ")"
+			}
+		}
+		return nil, &scriptFailure{Reason: result.Error.Message, Report: report}, nil
 	}
 	return result.Value, nil, nil
 }
