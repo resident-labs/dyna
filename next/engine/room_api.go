@@ -24,7 +24,7 @@ func (s *Service) RoomCreate(ctx context.Context, caller contract.Principal, req
 		return contract.RoomCreateResponse{}, invalid("room name " + req.Name + " is reserved for mentions")
 	}
 	if req.RootProfile == "" {
-		return contract.RoomCreateResponse{}, invalid("room name and root profile are required")
+		return contract.RoomCreateResponse{}, invalid("room name and first member profile are required")
 	}
 	now := s.now()
 	value, err := id("room_", now)
@@ -32,7 +32,7 @@ func (s *Service) RoomCreate(ctx context.Context, caller contract.Principal, req
 		return contract.RoomCreateResponse{}, failure(err)
 	}
 	room := contract.RoomID(value)
-	if _, e := s.startSession(ctx, caller, contract.SessionStartRequest{Room: room, Name: "root", Profile: req.RootProfile}, req.Name, 0, 0); e != nil {
+	if _, e := s.startSession(ctx, caller, contract.SessionStartRequest{Room: room, Profile: req.RootProfile}, req.Name, 0, 0); e != nil {
 		return contract.RoomCreateResponse{}, e
 	}
 	return contract.RoomCreateResponse{Room: room}, nil

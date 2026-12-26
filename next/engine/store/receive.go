@@ -38,7 +38,7 @@ func receiver(ctx context.Context, tx rowQuerier, from contract.Principal, to co
 	err = tx.QueryRowContext(ctx, `WITH RECURSIVE f AS (SELECT COALESCE(s.parent,'') AS parent FROM sessions s WHERE s.id=?1),
 		up(id) AS (SELECT parent FROM sessions WHERE id=?2 AND parent IS NOT NULL UNION SELECT p.parent FROM sessions p JOIN up ON p.id=up.id WHERE p.parent IS NOT NULL)
 		SELECT f.parent,EXISTS(SELECT 1 FROM up WHERE up.id=CASE f.parent WHEN '' THEN ?1 ELSE f.parent END)
-			OR EXISTS(SELECT 1 FROM sessions a JOIN sessions b ON b.room=a.room WHERE a.id=?1 AND b.id=?2 AND ((a.parent IS NULL AND `+inCouncil("a.id")+`) OR `+inCouncil("b.id")+`)) FROM f`, from.Session, to).Scan(&parent, &under)
+			OR EXISTS(SELECT 1 FROM sessions a JOIN sessions b ON b.room=a.room WHERE a.id=?1 AND b.id=?2 AND ((a.parent IS NULL AND a.closed_at IS NULL) OR (b.parent IS NULL AND b.closed_at IS NULL))) FROM f`, from.Session, to).Scan(&parent, &under)
 	if err != nil {
 		return "", "", false, err
 	}
@@ -140,18 +140,14 @@ type rowQuerier interface {
 // chainRefusal is the one line that refuses a session's message outside its chain of command.
 func chainRefusal(ctx context.Context, q rowQuerier, session contract.SessionID) error {
 	var parent string
-	var council bool
-	err := q.QueryRowContext(ctx, "SELECT COALESCE((SELECT p.name FROM sessions p WHERE p.id=s.parent),''),(SELECT COUNT(*)>1 FROM sessions m WHERE m.room=s.room AND m.parent IS NULL AND m.closed_at IS NULL) FROM sessions s WHERE s.id=?", session).Scan(&parent, &council)
+	err := q.QueryRowContext(ctx, "SELECT COALESCE(p.name,'') FROM sessions s LEFT JOIN sessions p ON p.id=s.parent WHERE s.id=?", session).Scan(&parent)
 	if err != nil {
 		return err
 	}
 	if parent == "" {
 		return &ChainError{Message: "you can message any session in this room, and another room by its name, such as @ROOM; a post that names nobody goes to the owner."}
 	}
-	if council {
-		return &ChainError{Message: fmt.Sprintf("you can message your parent (%s), your siblings, your own children and everyone below them, and any member of the council; your parent passes anything else on.", parent)}
-	}
-	return &ChainError{Message: fmt.Sprintf("you can message your parent (%s), your siblings and your own children, and everyone below them; your parent passes anything else on.", parent)}
+	return &ChainError{Message: fmt.Sprintf("you can message your parent (%s), your siblings, your own children and everyone below them, and any member of the council; your parent passes anything else on.", parent)}
 }
 
 // OutsideChain refuses a session's mention that by its form names no one in the session's chain of command: a session in

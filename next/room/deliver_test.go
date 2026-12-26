@@ -26,7 +26,6 @@ func TestDeliveries(t *testing.T) {
 		want    contract.ReplyChannel
 	}{
 		{"owner feed", owner, contract.SurfaceFeed, "child", feed, "", false, contract.ReplyChannel{Kind: contract.ReplyFinal, Target: owner, Home: feed, ReplyTo: "event"}},
-		{"owner unmentioned", owner, contract.SurfaceFeed, "", feed, "", false, contract.ReplyChannel{Kind: contract.ReplyFinal, Target: owner, Home: feed, ReplyTo: "event"}},
 		{"owner dm", owner, contract.SurfaceDM, "child", dm, "", false, contract.ReplyChannel{Kind: contract.ReplyFinal, Target: owner, Home: dm}},
 		{"brief", session("parent"), contract.SurfaceSession, "child", feed, "", false, contract.ReplyChannel{Kind: contract.ReplyFinal, Target: session("parent"), Home: feed}},
 		{"parent post", session("parent"), contract.SurfaceFeed, "child", feed, "", false, contract.ReplyChannel{Kind: contract.ReplyFinal, Target: session("parent"), Home: feed}},
@@ -38,9 +37,7 @@ func TestDeliveries(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			in := DeliveryInput{Event: contract.Event{ID: "event", Seq: 1, From: tt.from}, Surface: tt.surface, Home: tt.home, ReplyTo: tt.replyTo}
-			if tt.to != "" {
-				in.Recipients = []Recipient{{Session: tt.to, Explicit: !tt.group}}
-			}
+			in.Recipients = []Recipient{{Session: tt.to, Explicit: !tt.group}}
 			got := tree.Deliveries(in)
 			if len(got) != 1 || !reflect.DeepEqual(got[0].Reply, tt.want) || !got[0].Wake {
 				t.Fatalf("got %+v; want %+v", got, tt.want)
@@ -55,7 +52,7 @@ func TestDeliveries(t *testing.T) {
 		{"self", tree, DeliveryInput{Event: contract.Event{From: session("child")}, Surface: contract.SurfaceFeed, Recipients: []Recipient{{Session: "child", Explicit: true}}}},
 		{"group self", tree, DeliveryInput{Event: contract.Event{From: session("child")}, Surface: contract.SurfaceFeed, Recipients: []Recipient{{Session: "child"}}}},
 		{"no root", NewTree(nil), DeliveryInput{Event: contract.Event{From: owner}, Surface: contract.SurfaceFeed}},
-		{"empty mention", tree, DeliveryInput{Event: contract.Event{From: owner}, Surface: contract.SurfaceFeed, HasMentions: true}},
+		{"empty mention", tree, DeliveryInput{Event: contract.Event{From: owner}, Surface: contract.SurfaceFeed}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.tree.Deliveries(tt.input); len(got) != 0 {

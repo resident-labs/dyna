@@ -396,8 +396,7 @@ func (s *Service) SessionClose(ctx context.Context, caller contract.Principal, r
 		if err != nil {
 			return contract.SessionCloseResponse{}, failure(err)
 		}
-		// A council's crew is one flat list, where a helper is easy to overlook.
-		if order, err := tree.CloseOrder(session.ID); err == nil && tree.Council() {
+		if order, err := tree.CloseOrder(session.ID); err == nil {
 			if err := s.store.RefuseWorkingHelpers(ctx, session.ID, order); err != nil {
 				return contract.SessionCloseResponse{}, councilProblem(err)
 			}

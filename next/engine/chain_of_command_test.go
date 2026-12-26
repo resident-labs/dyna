@@ -36,20 +36,16 @@ func chainTree(t *testing.T) (s *Service, room contract.RoomID, root, worker, ki
 	return s, room, root, worker, kid, peer, other, cousin, ctx
 }
 
-// A session's mention above its parent or in another branch is refused with one line, and nothing of the post is kept.
+// A session's mention above its parent outside the council or in another branch is refused with one line, and nothing of the post is kept.
 func TestMentionOutsideChainIsRefused(t *testing.T) {
 	s, room, root, _, kid, _, _, cousin, ctx := chainTree(t)
 	if _, problem := s.RoomCreate(ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.RoomCreateRequest{Name: "elsewhere", RootProfile: "test"}); problem != nil {
 		t.Fatal(problem)
 	}
-	var rootName string
-	if err := s.store.Read().QueryRowContext(ctx, "SELECT name FROM sessions WHERE id=?", root).Scan(&rootName); err != nil {
-		t.Fatal(err)
-	}
 	posts := func() int { return countRows(t, s, ctx, "SELECT COUNT(*) FROM events WHERE type='post.created'") }
 	deliveries := func() int { return countRows(t, s, ctx, "SELECT COUNT(*) FROM deliveries") }
 	beforePosts, beforeDeliveries := posts(), deliveries()
-	kidLine := "you can message your parent (worker), your siblings and your own children, and everyone below them; your parent passes anything else on."
+	kidLine := "you can message your parent (worker), your siblings, your own children and everyone below them, and any member of the council; your parent passes anything else on."
 	for _, c := range []struct {
 		from    contract.SessionID
 		beside  string // a mention in reach
@@ -57,9 +53,6 @@ func TestMentionOutsideChainIsRefused(t *testing.T) {
 		want    string
 	}{
 		{kid, "worker", "@everyone", kidLine},
-		{kid, "worker", "@root", kidLine},
-		{kid, "worker", "@" + rootName, kidLine},
-		{kid, "worker", string(root), kidLine},
 		{kid, "worker", "@other", kidLine},
 		{kid, "worker", "@cousin", kidLine},
 		{kid, "worker", string(cousin), kidLine},
@@ -90,6 +83,9 @@ func TestParentAndSessionsUnderItAreReached(t *testing.T) {
 		to      contract.SessionID
 	}{
 		{kid, "@parent", worker},
+		{kid, "@root", root},
+		{kid, "@council", root},
+		{kid, string(root), root},
 		{kid, "@worker", worker},
 		{kid, string(worker), worker},
 		{kid, "@siblings", peer},
@@ -251,8 +247,8 @@ func TestSubscriptionWakesStayInTheChain(t *testing.T) {
 		_, problem := s.SubscriptionAdd(ctx, caller, contract.SubscriptionAddRequest{Scope: contract.ScopeSession, Room: room, Session: string(session), Every: "1h", Wake: string(wake)})
 		return problem
 	}
-	for _, wake := range []contract.SessionID{root, other, cousin} {
-		if problem := add(asSession(kid), kid, wake); problem == nil || problem.Code != contract.ErrForbidden || problem.Message != "a session can wake only itself, its parent and sessions under its parent" {
+	for _, wake := range []contract.SessionID{other, cousin} {
+		if problem := add(asSession(kid), kid, wake); problem == nil || problem.Code != contract.ErrForbidden || problem.Message != "a session can wake only itself, its parent, sessions under its parent and members of its council" {
 			t.Fatalf("kid wakes %s: %+v", wake, problem)
 		}
 	}
@@ -263,6 +259,7 @@ func TestSubscriptionWakesStayInTheChain(t *testing.T) {
 	}{
 		{asSession(kid), kid, kid},
 		{asSession(kid), kid, worker},
+		{asSession(kid), kid, root},
 		{asSession(kid), kid, peer},
 		{asSession(worker), worker, cousin},
 		{asSession(root), kid, kid},

@@ -87,15 +87,18 @@ func TestARenamedSessionStillAnswersToItsOldName(t *testing.T) {
 	}
 }
 
-func TestRootKeepsItsName(t *testing.T) {
-	s, id, root, ctx := setupRoot(t)
-	owner := contract.Principal{Kind: contract.PrincipalOwner}
-	for _, name := range []string{"Maeve", ""} {
-		if _, e := s.SessionRename(ctx, owner, contract.SessionRenameRequest{Session: root, Name: name}); e == nil || e.Code != contract.ErrInvalid {
-			t.Fatalf("renamed root to %q: %+v", name, e)
-		}
+func TestFirstMemberHasANameAndKeepsTheAliases(t *testing.T) {
+	s, id, first, ctx := setupRoot(t)
+	member, err := s.store.Session(ctx, first)
+	if err != nil || !slices.Contains(room.FirstNames, member.Name) {
+		t.Fatalf("first member: %q %v", member.Name, err)
 	}
-	if got, err := s.store.SessionByName(ctx, id, "root"); err != nil || got.ID != root {
-		t.Fatalf("%+v %v", got, err)
+	if _, e := s.SessionRename(ctx, ari, contract.SessionRenameRequest{Session: first, Name: "review-lead"}); e != nil {
+		t.Fatal(e)
+	}
+	for _, name := range []string{"root", "council", member.Name, "review-lead"} {
+		if got, err := s.store.SessionByName(ctx, id, name); err != nil || got.ID != first {
+			t.Fatalf("%s: %+v %v", name, got, err)
+		}
 	}
 }

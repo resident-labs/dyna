@@ -337,7 +337,7 @@ func (s *Service) preparePost(ctx context.Context, caller contract.Principal, re
 			}
 		}
 	}
-	if caller.Kind == contract.PrincipalOwner && surface == contract.SurfaceFeed && len(req.Mentions) == 0 && tree.Council() {
+	if caller.Kind == contract.PrincipalOwner && surface == contract.SurfaceFeed && len(req.Mentions) == 0 {
 		to, err := s.councilReader(ctx, tree, req)
 		if err != nil {
 			return nil, sent, failure(err)
@@ -345,7 +345,7 @@ func (s *Service) preparePost(ctx context.Context, caller contract.Principal, re
 		recipients = append(recipients, room.Recipient{Session: to, Explicit: true})
 	}
 	council := ""
-	if caller.Kind == contract.PrincipalOwner && len(recipients) == 1 && tree.Council() && tree.IsMember(recipients[0].Session) {
+	if caller.Kind == contract.PrincipalOwner && len(recipients) == 1 && tree.IsMember(recipients[0].Session) {
 		if council, err = s.store.CouncilHistory(ctx, req.Room, recipients[0].Session); err != nil {
 			return nil, sent, failure(err)
 		}
@@ -357,11 +357,11 @@ func (s *Service) preparePost(ctx context.Context, caller contract.Principal, re
 	if err != nil {
 		return nil, sent, failure(err)
 	}
-	deliveries := tree.Deliveries(room.DeliveryInput{Event: event, Surface: surface, Recipients: recipients, HasMentions: len(req.Mentions) > 0, Home: req.Home, ReplyTo: req.ReplyTo})
+	deliveries := tree.Deliveries(room.DeliveryInput{Event: event, Surface: surface, Recipients: recipients, Home: req.Home, ReplyTo: req.ReplyTo})
 	return append(posts, store.NewPost{Event: event, Deliveries: deliveries, GroupOnly: groupOnly}), sent, nil
 }
 
-// councilReader is who gets the owner's feed post that names nobody, in a room with several members: the author of the post
+// councilReader is who gets the owner's feed post that names nobody: the author of the post
 // it replies to, else the member that got the owner's last request, else the one the picker gives.
 func (s *Service) councilReader(ctx context.Context, tree room.Tree, req contract.PostRequest) (contract.SessionID, error) {
 	if req.ReplyTo != "" {
