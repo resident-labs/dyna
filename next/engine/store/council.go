@@ -133,6 +133,28 @@ func (s *Store) councilEvent(ctx context.Context, tx *sql.Tx, event contract.Eve
 	return s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: body.Session}, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}})
 }
 
+// Only legacy rooms have a member named root. Give it a personal name before
+// the alias can pick someone else, even if the member later joins the crew.
+func (s *Store) nameLegacyMember(ctx context.Context, tx *sql.Tx, event contract.Event) error {
+	var root contract.SessionID
+	err := tx.QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND name='root' AND parent IS NULL AND closed_at IS NULL", event.Room).Scan(&root)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	name, err := freeName(ctx, tx, event.Room)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE sessions SET name=?,old_name='root' WHERE id=?", name, root); err != nil {
+		return err
+	}
+	_, err = s.appendEngineEvent(tx, event.Room, event.Time, contract.SessionRenamed{Session: root, Name: name, Previous: "root"})
+	return err
+}
+
 // Promote makes a session of the crew a member.
 func (s *Store) Promote(ctx context.Context, event contract.Event) error {
 	body := event.Body.(contract.CouncilChanged)
@@ -152,6 +174,9 @@ func (s *Store) Promote(ctx context.Context, event contract.Event) error {
 			return ErrSessionClosing
 		case task:
 			return &TreeError{Message: "a task's session can't be a member"}
+		}
+		if err := s.nameLegacyMember(ctx, tx, event); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET parent=NULL WHERE id=?", body.Session); err != nil {
 			return err

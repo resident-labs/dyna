@@ -437,3 +437,25 @@ func TestOneMemberProtectsWorkingHelpersAndRepliesReachTheirAuthor(t *testing.T)
 		t.Fatalf("closing over a working helper: %v", e)
 	}
 }
+
+func TestLegacyMemberKeepsAnAddressableNameAfterLeaving(t *testing.T) {
+	for _, path := range []string{"add", "promote"} {
+		t.Run(path, func(t *testing.T) {
+			s, id, first, ctx := setupRoot(t)
+			r := councilRoom{T: t, s: s, ctx: ctx, room: id, a: first}
+			r.exec("UPDATE sessions SET name='root' WHERE id=?", first)
+			if path == "add" {
+				r.add("Check the build.")
+			} else if _, e := s.CouncilAdd(ctx, ari, contract.CouncilAddRequest{Room: id, Session: "worker", Soul: "Check the build."}); e != nil {
+				t.Fatal(e)
+			}
+			name := r.session(first).Name
+			if _, e := s.CouncilRemove(ctx, ari, contract.CouncilRemoveRequest{Session: first}); e != nil {
+				t.Fatal(e)
+			}
+			if got := r.post(ari, contract.PostRequest{Text: "Hello", Mentions: []string{name}}); got != first {
+				t.Fatalf("%s reached %s, want %s", name, got, first)
+			}
+		})
+	}
+}
