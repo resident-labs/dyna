@@ -378,7 +378,7 @@ func Tools(d Dispatcher, worker bool, names []string) []Tool {
 
 // fileDescriptions are what Dyna tells an agent about the file tools, in place of PiG's own text.
 var fileDescriptions = map[string]string{
-	"read":  "Reads a file from your box.\n- Shows up to 1,000 lines or 25 KB, whichever comes first. Use offset and limit to continue, or to read only the part you need.\n- Shows images (jpg, png, gif, webp, bmp) as pictures.\n- Read a file before you change it. You don't need to read it again afterwards, because a failed edit gives an error.",
+	"read":  "Reads a file from your box.\n- Shows up to 1,000 lines or 25 KB, whichever comes first. Use offset and limit to continue, or to read only the part you need.\n- Shows images (jpg, png, gif, webp, bmp) as pictures.\n- Read a file before you change it. You don't need to read it again afterwards, because a failed edit gives an error.\n- Calls in one message run together. If another call creates or changes a file, read it in your NEXT message.",
 	"write": "Creates a file or replaces all of it, and creates missing folders. Read an existing file before you replace it. For partial changes, use edit.",
 	"edit":  "Replaces exact text in one file.\n- Each oldText must match the file exactly, including indentation, and appear only once. Include a neighboring line if it doesn't.\n- Put all changes to a file in one call. Each is matched against the file as it was before the call, so they can't overlap. Merge changes to the same or neighboring lines into one.\n- Keep oldText as short as you can while it's still unique.",
 }

@@ -52,6 +52,8 @@ type Config struct {
 	Extensions []extension.InlineExtension
 	// Servers are the MCP servers of the agent's tools.
 	Servers []acp.MCPServer
+	// ReadBatch tracks sibling calls for this session's MCP read tool.
+	ReadBatch *ReadBatch
 	// Notice reports extension warnings and package load failures outside a turn.
 	Notice func(string)
 	// Tools is the exact list of tools the session has, and no others, in a resumed conversation too. Empty keeps the
@@ -228,6 +230,11 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 		return err
 	}
 	h.session = created.Session
+	if c.ReadBatch != nil {
+		// The session's listener below is buffered; the agent's sees each
+		// tool start before a single call can reach the MCP server.
+		h.session.Agent().Subscribe(c.ReadBatch.observe)
+	}
 	// The Responses watchdog starts before headers, when the proxy may still
 	// be waiting for an eligible account to recover.
 	stream := h.session.Agent().EffectiveStreamFunction()

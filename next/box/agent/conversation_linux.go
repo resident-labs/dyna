@@ -128,6 +128,10 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		}
 	}
 	tools := sessionTools(remote, client, hello.Codemode)
+	var reads *pig.ReadBatch
+	if hello.Harness == contract.HarnessPig {
+		reads = retryMissingReads(tools)
+	}
 	mux := http.NewServeMux()
 	sandbox := sandboxmcp.New(tools, runner.Turn)
 	if hello.Harness == contract.HarnessAgy {
@@ -206,6 +210,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice, RestoreSkills: client.restoreSkills,
 			New: resume == "", Resume: resume, Bare: true, Tools: compute.Names(tools), SkipBuiltinTools: true,
 			TaskCompleted: completed.Completed,
+			ReadBatch:     reads,
 			Extensions:    []extension.InlineExtension{dynaext.Images(readImage)}, Servers: []acp.MCPServer{sandboxServer(server)},
 		})
 		if err != nil {

@@ -2,15 +2,18 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -21,6 +24,38 @@ func sessionTools(workspace compute.Dispatcher, client *Client, codemode bool) [
 		tools = append(slices.DeleteFunc(tools, func(t compute.Tool) bool { return t.Name == "bash" || t.Name == "job" }), execTool(workspace, sessionExecDescription))
 	}
 	return append(tools, todoTool(client.TodoSet))
+}
+
+// retryMissingReads wraps only PiG's top-level MCP read, not a script's
+// nested reads. A script waiting on its own reads could never finish.
+func retryMissingReads(tools []compute.Tool) *pig.ReadBatch {
+	for i, tool := range tools {
+		if tool.Name != "read" {
+			continue
+		}
+		batch := new(pig.ReadBatch)
+		tools[i].Run = func(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+			// Snapshot before dispatch: a writer can finish while the first
+			// answer is still on its way back from compute.
+			done := batch.Siblings(req.Call)
+			result := tool.Run(ctx, req)
+			if done == nil || !result.IsError || len(result.Content) == 0 || !strings.HasPrefix(result.Content[0].Text, "ENOENT:") {
+				return result
+			}
+			select {
+			case <-ctx.Done():
+			case <-done:
+			}
+			if ctx.Err() != nil {
+				return contract.ToolResult{Error: ctx.Err().Error()}
+			}
+			// Keep the model's root ID but don't replay compute's cached miss.
+			req.Call = "read_" + rand.Text()
+			return tool.Run(ctx, req)
+		}
+		return batch
+	}
+	return nil
 }
 
 // agentWorkspace is a workflow agent's workspace grant, with exec in place of bash when its turn has it.
