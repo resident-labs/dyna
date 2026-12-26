@@ -99,4 +99,8 @@ test("a council's room lists its members, then its crew as families, with restin
     ["lead", [], true], ["first", [true], true], ["deep", [true, false], false], ["last", [false], false], ["solo", [], false], ["resting", 2]];
   assert.deepEqual(shape([]), closed);
   assert.deepEqual(shape(["crew"]), [...closed, ["idle", [], true], ["under", [false], false]]);
+  // Opening a session in a resting family brings the family out, above the fold.
+  const later = [...sessions, item("open", "otis"), item("child", "open")];
+  const rows = sessionTree(later, own, () => false, "child", new Set(), new Set()).map(row => row.kind === "session" ? row.session.session : row.kind === "idle" ? row.count : row.label);
+  assert.deepEqual(rows.slice(-4), ["solo", "open", "child", 2]);
 });

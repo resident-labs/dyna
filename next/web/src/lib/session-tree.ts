@@ -120,7 +120,8 @@ export function sessionTree(sessions: SessionStarted[], own: Map<string, Status>
   function walk(parent: string | undefined, depth: number): void {
     const kids = (children.get(parent) ?? []).sort((a, b) => {
       const x = subtree(a.session), y = subtree(b.session);
-      return urgency(x.top) - urgency(y.top) || Number(x.quiet) - Number(y.quiet);
+      // A quiet family with the open session in it stays above the fold of the other quiet ones.
+      return urgency(x.top) - urgency(y.top) || Number(x.quiet && !keep.has(a.session)) - Number(y.quiet && !keep.has(b.session));
     });
     const idle = kids.filter(item => subtree(item.session).quiet && !keep.has(item.session));
     const idleIds = new Set(idle.map(item => item.session));
