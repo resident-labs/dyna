@@ -66,7 +66,7 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 	var workspace []compute.Tool
 	if turn.Exec() {
 		c.Tools = slices.DeleteFunc(c.Tools, func(name string) bool { return name == "bash" })
-		workspace = []compute.Tool{execTool(box.Workspace, agentExecDescription)}
+		workspace = []compute.Tool{execTool(box.Workspace, true)}
 	}
 	return openAgentSession(ctx, c, turn, workspace, box.GitHub, schema, toolCall, func(ctx context.Context, _ string, text string, paths []string) error {
 		return post(ctx, turn.ID, text, paths)

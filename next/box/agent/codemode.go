@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/base64"
@@ -33,8 +34,8 @@ import (
 	"github.com/resident-labs/dyna/contract/tools"
 )
 
-// Codemode: exec runs a script the agent wrote, in the sandbox workflow scripts run in. Every tool is a function in it, and
-// each call goes the way the agent's own call or dyna command would, with the same rights.
+// Codemode: exec runs one shell command as bash would, or a script the agent wrote, in the sandbox workflow scripts run in.
+// Every tool is a function in a script, and each call goes the way the agent's own call or dyna command would, with the same rights.
 
 const (
 	codemodeAPI    = "tools, dyna, mcp, ALL_TOOLS, text, image, notify, clock, store, load, console, exit"
@@ -58,19 +59,21 @@ const (
 var codemodePrelude string
 
 const (
-	execFunctions = "- `ALL_TOOLS` lists every function with its description, arguments and what it returns. Filter it, because it's long.\n" +
+	execFunctions = "- `ALL_TOOLS` lists every function and its arguments. Filter it: it's long.\n" +
 		"- Each function takes one object and returns one. A failed call throws, but a command's exit code doesn't.\n" +
-		"- Tool calls in one message can run together. If a command creates a file, await it before reading the file in the same script. Use Promise.all only for independent calls.\n"
-	execQuoting = "- Write shell commands with `String.raw`, so JavaScript leaves backslashes alone."
+		"- Calls in one message can run together, so read a file only after the call that makes it.\n"
+	execQuoting = "- A backtick or `${` in shell text ends a template string, so use `command`."
 
-	sessionExecDescription = "Runs JavaScript in your box. Everything Dyna can do is an async function here, and only what you return or pass to `text()` or `image()` comes back to you.\n\n" +
-		"```\ntools    bash  job  read  write  edit\ndyna     every dyna command, such as dyna.pr.open({...})\nmcp      your room's MCP tools, as mcp.SERVER.TOOL({...})\nclock    now  sleep\n```\n\n" +
+	sessionExecDescription = "Runs a shell command or a script in your box. After 30 seconds, or when the user writes to you, it keeps running and you get the result when it ends.\n\n" +
+		"`command` is shell text that bash runs exactly as written. Use it whenever that is enough. It shows the last 12 KB of output and names a file with the rest.\n\n" +
+		"`code` is JavaScript. Everything Dyna can do is an async function in it, and only what you return or pass to `text()` or `image()` comes back.\n\n" +
+		"```\ntools    bash  job  read  write  edit\ndyna     every dyna command, such as dyna.pr.open({...})\nmcp      your room's MCP tools, as mcp.SERVER.TOOL({...})\nclock    now  sleep (up to 12 hours)\n```\n\n" +
 		execFunctions +
-		"- After 30 seconds, or when the user writes to you, the script keeps running and you get the result when it ends.\n" +
-		"- `clock.sleep(ms)` waits without using tokens, for 12 hours at most. Your box stays on meanwhile, so use a subscription for longer waits.\n" +
-		"- `notify(text)` shows you something while the script keeps going. `store(key, value)` and `load(key)` keep small values for later scripts.\n" +
+		"- `notify(text)` tells you something while the script runs. `store(key, value)` and `load(key)` keep small values for later.\n" +
 		execQuoting
-	agentExecDescription = "Runs JavaScript in your box and waits until it ends. Everything you can do is an async function here, and only what you return or pass to `text()` or `image()` comes back to you.\n\n" +
+	agentExecDescription = "Runs a shell command or a script in your box and waits until it ends.\n\n" +
+		"`command` is shell text that bash runs exactly as written. Use it whenever that is enough.\n\n" +
+		"`code` is JavaScript. Everything you can do is an async function in it, and only what you return or pass to `text()` or `image()` comes back to you.\n\n" +
 		"```\ntools    bash  read  write  edit  grep  find  ls\ndyna     post, and the dyna commands that only read, such as dyna.web({ query })\nmcp      the room's shared MCP tools, as mcp.SERVER.TOOL({...})\nclock    now  sleep\n```\n\n" +
 		execFunctions +
 		"- Nothing goes on in the background, and `clock.sleep(ms)` waits 10 minutes at most.\n" +
@@ -78,17 +81,37 @@ const (
 )
 
 // execTool is exec as a session or a workflow agent sees it. It runs in the box, like the workspace tools.
-func execTool(workspace compute.Dispatcher, description string) compute.Tool {
+func execTool(workspace compute.Dispatcher, agent bool) compute.Tool {
+	description, host := sessionExecDescription, `"host":{"type":"string","description":"With command: another machine to run it on"},`
+	if agent {
+		description, host = agentExecDescription, ""
+	}
 	return compute.Tool{ToolDefinition: extension.ToolDefinition{
 		Name:          contract.ExecTool,
 		Label:         contract.ExecTool,
-		PromptSnippet: "Run JavaScript that calls any Dyna tool",
+		PromptSnippet: "Run a shell command, or JavaScript that calls any Dyna tool",
 		Description:   description,
-		Parameters:    json.RawMessage(`{"type":"object","properties":{"code":{"type":"string","description":"The script. Top-level await works"},"title":{"type":"string","description":"What the script is for, in a few words"}},"required":["code"]}`),
+		Parameters:    json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","description":"One shell command, as plain text. Give this or code"},"code":{"type":"string","description":"A script. Top-level await works"},"title":{"type":"string","description":"What it is for, in a few words"},` + host + `"cwd":{"type":"string","description":"With command: the folder it starts in"},"timeout":{"type":"integer","description":"With command: seconds before it is stopped, at most 7200"}}}`),
 	}, Run: func(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
 		result := workspace.Call(ctx, req)
 		if strings.HasPrefix(result.Error, compute.UnknownTool) {
 			result.Error = oldBox
+		}
+		// A box that started before exec took a command asks for code, so it gets the command as a script.
+		if command, ok := contract.ExecCommand(req.Args); ok && strings.HasPrefix(result.Error, "code is required") {
+			title := command["description"]
+			if agent {
+				delete(command, "description") // an agent's tools.bash takes none
+			}
+			call, err := json.Marshal(command)
+			if err != nil {
+				return contract.ToolResult{Error: err.Error()}
+			}
+			req.Args, err = json.Marshal(map[string]any{"title": title, "code": "const r = await tools.bash(" + string(call) + "); text(r.output.trimEnd()); text(`[${r.status}]`)"})
+			if err != nil {
+				return contract.ToolResult{Error: err.Error()}
+			}
+			return workspace.Call(ctx, req)
 		}
 		return result
 	}}
@@ -149,14 +172,14 @@ type scriptRun struct {
 }
 
 func (t *codemodeTool) Call(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest) contract.ToolResult {
-	var args struct{ Code, Title string }
-	if err := json.Unmarshal(req.Args, &args); err != nil {
+	args, err := parseExec(req.Args)
+	if err != nil {
 		return contract.ToolResult{Error: err.Error()}
 	}
-	if strings.TrimSpace(args.Code) == "" {
-		return contract.ToolResult{Error: "code is required (fields: code, title)"}
-	}
 	r := &scriptRun{tool: t, scope: scope, files: t.files(scope), req: req}
+	if args.Command != "" {
+		return r.command(ctx, args)
+	}
 	if r.forAgent() {
 		return r.runToEnd(ctx, args.Code, args.Title)
 	}
@@ -183,6 +206,78 @@ func (t *codemodeTool) Call(ctx context.Context, scope contract.ToolScope, req c
 	result := r.result(text, answer)
 	result.TaskCompleted = completed
 	return result
+}
+
+// execArgs is an exec call: a command or a script, and what belongs to a command.
+type execArgs struct {
+	Command, Code, Title, Host, Cwd string
+	Timeout                         int
+
+	Cmd         string          // models also write this for command
+	Description string          // and this for title, as bash has it
+	ToolSummary json.RawMessage // Antigravity adds it to every call
+}
+
+func parseExec(raw json.RawMessage) (execArgs, error) {
+	var args execArgs
+	if err := strictOpts(raw, &args); err != nil {
+		return args, fmt.Errorf("%s. exec takes command or code, and title; with command also host, cwd and timeout", argumentProblem(err))
+	}
+	if args.Cmd != "" && args.Command != "" {
+		return args, errors.New("give command or cmd, not both: they are the same field")
+	}
+	args.Command, args.Title = cmp.Or(args.Command, args.Cmd), cmp.Or(args.Title, args.Description)
+	command, code := strings.TrimSpace(args.Command) != "", strings.TrimSpace(args.Code) != ""
+	switch {
+	case command && code:
+		return args, errors.New("give command or code, not both: command runs shell text, code runs JavaScript")
+	case !command && !code:
+		return args, errors.New("give command, which runs shell text, or code, which runs JavaScript")
+	case code && (args.Host != "" || args.Cwd != "" || args.Timeout != 0):
+		return args, errors.New("host, cwd and timeout belong to command. In code, pass them to tools.bash")
+	}
+	return args, nil
+}
+
+// command runs exec's shell command: a session's as its bash call, and a workflow agent's to its end, as its tools.bash does.
+func (r *scriptRun) command(ctx context.Context, args execArgs) contract.ToolResult {
+	run := shell.Run{Command: args.Command, Description: args.Title, Host: contract.HostName(args.Host), Cwd: args.Cwd, Timeout: args.Timeout}
+	if !r.forAgent() {
+		bash, err := json.Marshal(run)
+		if err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+		r.req.Tool, r.req.Args = "bash", bash
+		return r.files.Call(ctx, r.req)
+	}
+	if run.Host != "" {
+		return contract.ToolResult{Error: "a workflow agent's command runs in its own box, so it takes no host"}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	prefix, err := r.tool.agentShell(ctx, r.scope.Agent)
+	if err != nil {
+		return contract.ToolResult{Error: "the agent's CLI socket did not start, so the command did not run: " + err.Error()}
+	}
+	run.Command, run.Cwd, run.CallID, run.Kill = prefix+"\n"+run.Command, r.path(run.Cwd), r.req.Root, true
+	answer, err := r.tool.jobs.RunToEnd(ctx, run)
+	if ctx.Err() != nil {
+		return contract.ToolResult{Error: "The turn was stopped, and this command with it."}
+	}
+	if err != nil {
+		return contract.ToolResult{Error: err.Error()}
+	}
+	text, err := endedText(answer)
+	if err != nil {
+		return contract.ToolResult{Error: err.Error()}
+	}
+	return contract.ToolResult{Content: textContent(text)}
+}
+
+// endedText is what a workflow agent reads of a command or script that ended inside its call.
+func endedText(answer shell.Result) (string, error) {
+	text, _, err := shell.FormatText(strings.TrimLeft(strings.TrimRight(answer.Output, " \t\r\n")+"\n["+answer.Status+"]", "\n"), answer)
+	return text, err
 }
 
 // forAgent says the script is a workflow agent's, which has a grant.
@@ -222,7 +317,7 @@ func (r *scriptRun) runToEnd(ctx context.Context, code, title string) contract.T
 	if err != nil {
 		return contract.ToolResult{Error: err.Error()}
 	}
-	text, _, err := shell.FormatText(strings.TrimLeft(strings.TrimRight(answer.Output, " \t\r\n")+"\n["+answer.Status+"]", "\n"), answer)
+	text, err := endedText(answer)
 	if err != nil {
 		return contract.ToolResult{Error: err.Error()}
 	}
@@ -306,6 +401,10 @@ func (r *scriptRun) execute(ctx context.Context, code string) int {
 	case err != nil:
 		return r.fail(err.Error())
 	case failure != nil:
+		// Only a template string that starts before the error can have caused it.
+		if at := strings.IndexByte(code, '`'); at >= 0 && strings.Count(code[:at], "\n") < failure.Line {
+			failure.Report += "\nA backtick or ${…} in the text may have ended a template string. To run shell text as it is, give exec `command` instead of `code`."
+		}
 		return r.fail(failure.Report)
 	}
 	var thrown *string
@@ -348,6 +447,15 @@ func (r *scriptRun) call(ctx context.Context, functions []scriptFunction, name s
 	if json.Unmarshal(args, &fields) != nil {
 		return nil, fmt.Errorf("%s takes one object: %s", name, functions[i].Arguments)
 	}
+	if otherNames[name] != nil {
+		err := realNames(name, fields)
+		if err == nil {
+			args, err = json.Marshal(fields)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+	}
 	record := &scriptCallRecord{Name: strings.TrimPrefix(name, "tools."), Args: shortArguments(fields), Status: contract.TranscriptCallRunning}
 	r.mu.Lock()
 	r.next++
@@ -368,6 +476,46 @@ func (r *scriptRun) call(ctx context.Context, functions []scriptFunction, name s
 		}
 	}
 	return value, err
+}
+
+// otherNames are names models often write for a function's real fields, which alone are documented.
+var otherNames = map[string]map[string]string{
+	"tools.bash": {"cmd": "command"},
+	"tools.job":  {"id": "job"},
+	"dyna.post":  {"mention": "mentions", "message": "text"},
+}
+
+// realNames puts a call's fields under their real names.
+func realNames(function string, fields map[string]any) error {
+	for other, name := range otherNames[function] {
+		value, ok := fields[other]
+		if !ok {
+			continue
+		}
+		if _, both := fields[name]; both {
+			return fmt.Errorf("give %s or %s, not both: they are the same field", name, other)
+		}
+		if one, ok := value.(string); ok && name == "mentions" {
+			value = []string{one}
+		}
+		fields[name] = value
+		delete(fields, other)
+	}
+	if function != "tools.job" {
+		return nil
+	}
+	switch fields["action"] {
+	case "kill":
+		fields["action"] = "stop"
+	case "status", "read":
+		fields["action"] = "output"
+		if fields["job"] == nil {
+			fields["action"] = "list"
+		}
+	case "start", "run":
+		return errors.New("this doesn't start jobs. Give the command to exec as `command` instead of `code`: after 30 seconds it becomes a job by itself")
+	}
+	return nil
 }
 
 // count notes a call that starts or ends.

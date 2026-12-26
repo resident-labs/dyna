@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -39,7 +40,8 @@ func TestConcurrentSandboxTranscript(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			dir := t.TempDir()
-			sandbox := sandboxmcp.New(compute.Tools(imageCalls{compute.New(nil).Bind(contract.ToolScope{Dir: dir})}, false, nil), func() contract.TurnID { return "turn" })
+			scripts := newScriptBox(t)
+			sandbox := sandboxmcp.New(append(compute.Tools(imageCalls{compute.New(nil).Bind(contract.ToolScope{Dir: dir})}, false, nil), execTool(scripts.exec.Bind(scripts.scope), false)), func() contract.TurnID { return "turn" })
 			servers := []acp.MCPServer{{Name: "sandbox", URL: "http://127.0.0.1:12345", Headers: map[string]string{"X-Dyna-Conversation": "scoped"}}}
 			var labels []string
 			finished := map[string]bool{}
@@ -98,6 +100,8 @@ func TestConcurrentSandboxTranscript(t *testing.T) {
 					})
 				}
 				group.Wait()
+				command, _ := json.Marshal(map[string]string{"command": awkward, "title": "Odd text", "toolSummary": "s"})
+				call(7, "exec", string(command))
 				go func() { aborted <- session.Abort(ctx) }()
 			})
 			if err != nil || result.Outcome != contract.TurnStopped {
@@ -112,7 +116,7 @@ func TestConcurrentSandboxTranscript(t *testing.T) {
 			}
 			deliveries := map[contract.DeliverySeq]contract.TurnID{1: "turn"}
 			items, _, _, err := pig.ReadTranscript(bytes.NewReader(data), deliveries, string(adapter), "", 0, 20)
-			if err != nil || len(labels) != 6 || len(finished) != 6 {
+			if err != nil || len(labels) != 7 || len(finished) != 7 {
 				t.Fatalf("%v labels:%v finished:%v", err, labels, finished)
 			}
 			i := 0
@@ -138,11 +142,16 @@ func TestConcurrentSandboxTranscript(t *testing.T) {
 					if !strings.Contains(item.Diff, "-") || !strings.Contains(item.Diff, "+") || strings.Contains(item.Arguments, "ONE") != strings.Contains(item.Diff, "+1 ONE") {
 						t.Errorf("wrong edit: %+v", item)
 					}
+				case "bash":
+					var args struct{ Command, Description string }
+					if err := json.Unmarshal([]byte(item.Arguments), &args); err != nil || args.Command != awkward || args.Description != "Odd text" || !strings.Contains(item.Output, "${HOME} `x` \\n") {
+						t.Errorf("wrong command: %+v", item)
+					}
 				default:
 					t.Errorf("noncanonical name %q", item.Tool)
 				}
 			}
-			if i != 6 {
+			if i != 7 {
 				t.Errorf("got %d tools", i)
 			}
 		})

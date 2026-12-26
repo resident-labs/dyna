@@ -34,6 +34,7 @@ type scriptFailure struct {
 	Report  string `json:"report"`
 	Step    string `json:"step"`
 	RawText string `json:"rawText,omitempty"`
+	Line    int    `json:"-"` // where parsing stopped, 0 when unknown
 }
 
 func strictOpts(raw json.RawMessage, into any) error {
@@ -66,8 +67,9 @@ func runScriptVM(ctx context.Context, source, api, prelude string, preludeArgs [
 		}
 		// The script did not parse, so it never ran.
 		report := result.Error.Name + ": " + result.Error.Message
+		var line int
 		if at := parseLocation.FindStringSubmatch(result.Error.Stack); at != nil {
-			line, _ := strconv.Atoi(at[1])
+			line, _ = strconv.Atoi(at[1])
 			// Unclosed expressions can point into the generated wrapper instead.
 			if line > strings.Count(source, "\n")+1 {
 				report += " (at end of script)"
@@ -75,7 +77,7 @@ func runScriptVM(ctx context.Context, source, api, prelude string, preludeArgs [
 				report += " (line " + at[1] + ")"
 			}
 		}
-		return nil, &scriptFailure{Reason: result.Error.Message, Report: report}, nil
+		return nil, &scriptFailure{Reason: result.Error.Message, Report: report, Line: line}, nil
 	}
 	return result.Value, nil, nil
 }

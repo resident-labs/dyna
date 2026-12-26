@@ -18,7 +18,7 @@ import (
 func sessionTools(workspace compute.Dispatcher, client *Client, codemode bool) []compute.Tool {
 	tools := compute.Tools(workspace, false, nil)
 	if codemode {
-		tools = append(slices.DeleteFunc(tools, func(t compute.Tool) bool { return t.Name == "bash" || t.Name == "job" }), execTool(workspace, sessionExecDescription))
+		tools = append(slices.DeleteFunc(tools, func(t compute.Tool) bool { return t.Name == "bash" || t.Name == "job" }), execTool(workspace, false))
 	}
 	return append(tools, todoTool(client.TodoSet))
 }
@@ -27,7 +27,7 @@ func sessionTools(workspace compute.Dispatcher, client *Client, codemode bool) [
 func agentWorkspace(d compute.Dispatcher, turn contract.AgentTurn) []compute.Tool {
 	tools := compute.Tools(d, true, turn.Tools)
 	if turn.Exec() {
-		tools[slices.Index(turn.Tools, "bash")] = execTool(d, agentExecDescription)
+		tools[slices.Index(turn.Tools, "bash")] = execTool(d, true)
 	}
 	return tools
 }
