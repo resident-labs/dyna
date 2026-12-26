@@ -136,6 +136,10 @@ func (c *cliRequest) checkSelections(set ast.SelectionSet, condition string) *Re
 			if s.Name == "issueFields" || s.Name == "issueFieldValues" || s.Name == "issueField" || s.Name == "isIssueField" {
 				c.issueFields = true
 			}
+			// Only gh pr merge asks for it, before it sends the merge.
+			if s.Name == "isInMergeQueue" {
+				return refuse(contract.GitHubWriteMerge, "gh pr merge doesn't run from a box, and nothing was merged. A council member runs the same command on the engine host, with bash and its host field, adding -R OWNER/REPO. Anyone else asks the agent that gave them the work")
+			}
 			if !readFields[s.Name] {
 				return refuse(contract.GitHubWriteFieldNotAllowed, "GraphQL field %s is not available through gh", s.Name)
 			}
