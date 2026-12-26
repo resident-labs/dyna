@@ -550,11 +550,11 @@ test("activity labels follow the running turn and never reach a window", async (
     room.apply(label("t", "ran go test"));
     assert.equal(room.activity.get("s"), "ran go test");
     assert.equal(room.activityKinds.get("s"), "tool");
-    assert.deepEqual(room.todos.get("s"), ["read spec.md", "ran go test"]);
+    assert.deepEqual(room.steps.get("s"), ["read spec.md", "ran go test"]);
     room.apply(event(2, { type: "turn.ended", body: { session: "s", turn: "t", outcome: "completed", usage } }));
     assert.equal(room.activity.has("s"), false);
     assert.equal(room.activityKinds.has("s"), false);
-    assert.equal(room.todos.has("s"), false);
+    assert.equal(room.steps.has("s"), false);
     assert.equal(feedWindow.ordered.some(item => item.type === "turn.activity"), false);
   } finally { server.restore(); }
 });
