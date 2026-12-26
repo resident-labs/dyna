@@ -168,6 +168,7 @@ func TestReplacementCASRefusesChangesDuringHostStop(t *testing.T) {
 		"create problem":      `UPDATE hosts SET create_problem='create_failed' WHERE name='new'`,
 		"job":                 `UPDATE sessions SET shell_jobs=1`,
 		"handoff":             `UPDATE sessions SET handoff=1`,
+		"workspace changed":   `UPDATE boxes SET harness=''; UPDATE box_workspaces SET conversations=1`,
 		"worker":              `INSERT INTO runtime_workers VALUES('s','','fresh','fake','a',1)`,
 		"prior route":         `UPDATE hosts SET ssh='another' WHERE name='prior'`,
 		"target route":        `UPDATE hosts SET ssh='new' WHERE name='new'`,
