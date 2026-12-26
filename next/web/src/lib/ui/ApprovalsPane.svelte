@@ -60,7 +60,6 @@
     { id: "name", label: "Room", width: "minmax(0, 1fr)", compare: (a, b) => a.name.localeCompare(b.name) },
     ...rootApprovals.map(({ kind, short }) => ({ id: kind, label: short, width: "64px" })),
   ];
-  const count = (test: (room: RoomSummary) => boolean) => rooms?.filter(test).length ?? 0;
 </script>
 
 {#snippet toggle(room: RoomSummary, kind: (typeof rootApprovals)[number]["kind"], label: string, inList: boolean)}
@@ -105,14 +104,9 @@
   {/if}
 {/snippet}
 
-{#snippet summary()}
-  {#if rooms}<p class="muted"><span class="fact">{rooms.length.toLocaleString("en")} {rooms.length === 1 ? "room" : "rooms"}</span> <span class="fact">· {count(autopilotOn)} on Autopilot</span>
-    <span class="fact">· {count(approvalChips[2].test!)} with some switches on</span> <span class="fact">· {count(approvalChips[3].test!)} all off</span></p>{/if}
-{/snippet}
-
 {#snippet header()}{@render bar("Approvals", rooms?.length, undefined)}{/snippet}
 
-<ListDetail bar={header} empty={rooms?.length === 0} label="Approvals" title={room?.name ?? "Not found"} open={!!rooms && selected !== undefined} {onselect} {onclose} {list} {detail} {summary} />
+<ListDetail bar={header} label="Approvals" title={room?.name ?? "Not found"} open={!!rooms && selected !== undefined} {onselect} {onclose} {list} {detail} />
 
 <style>
   .problem { flex-basis: 100%; margin: 0; color: var(--danger); font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }

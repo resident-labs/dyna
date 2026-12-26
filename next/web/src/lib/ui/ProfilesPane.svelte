@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
   import { APIError, call, SignedOut } from "../client.ts";
-  import { profileChips, profileForSave, profileColumns, profileLine, profileModels, profileRows, profileText, providerFilter, providers, unrated, type ProfileModel, type ProfileSummary } from "../profiles.ts";
+  import { profileChips, profileForSave, profileColumns, profileLine, profileModels, profileRows, profileText, providerFilter, providers, type ProfileModel, type ProfileSummary } from "../profiles.ts";
   import type { ModelProvider } from "../contract.gen.ts";
   import ItemList from "./settings/ItemList.svelte";
   import ListDetail from "./settings/ListDetail.svelte";
@@ -109,15 +109,10 @@
   {/if}
 {/snippet}
 
-{#snippet summary()}
-  {#if profiles}<p class="muted"><span class="fact">{profiles.length.toLocaleString("en")} {profiles.length === 1 ? "profile" : "profiles"}</span>
-    <span class="fact">· {profiles.filter(unrated).length.toLocaleString("en")} not rated</span> <span class="fact">· {profiles.filter(each => each.inUse > 0).length.toLocaleString("en")} in use</span></p>{/if}
-{/snippet}
-
 {#snippet action()}<button type="button" class="btn new" onclick={start}>{phone ? "New" : "New profile"}</button>{/snippet}
 {#snippet header()}{@render bar("Profiles", profiles?.length, action)}{/snippet}
 
-<ListDetail bar={header} empty={profiles?.length === 0} label="Profiles" title={creating ? "New profile" : profile?.name ?? "Not found"} open={creating || (!!profiles && selected !== undefined)} onselect={select} onclose={close} {list} {detail} {summary} />
+<ListDetail bar={header} label="Profiles" title={creating ? "New profile" : profile?.name ?? "Not found"} open={creating || (!!profiles && selected !== undefined)} onselect={select} onclose={close} {list} {detail} />
 
 <style>
   .new { margin-left: auto; }

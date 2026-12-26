@@ -5,11 +5,10 @@
   // Below 760 px of pane the detail is a screen of its own with a back arrow, in place of the bar and the list, which
   // stays mounted so its search and scroll wait for the way back. Esc closes the detail, and focus returns to the list.
   // list gets drill (the narrow layout) and select, which opens an item; an item opened as a screen, or with Enter,
-  // takes the focus into its detail. With nothing open, a wide pane shows summary in the detail's place; with no items at all
-  // (empty), the list says so and that place stays blank.
-  let { bar, label, title, open, onselect, onclose, list, detail, summary, empty = false }: {
-    bar: Snippet; label: string; empty?: boolean; title: string; open: boolean; onselect: (key: string, open: boolean) => void; onclose: () => void;
-    list: Snippet<[{ drill: boolean; select: (key: string, open: boolean) => void }]>; detail: Snippet; summary?: Snippet;
+  // takes the focus into its detail. With nothing open the list has the whole pane.
+  let { bar, label, title, open, onselect, onclose, list, detail }: {
+    bar: Snippet; label: string; title: string; open: boolean; onselect: (key: string, open: boolean) => void; onclose: () => void;
+    list: Snippet<[{ drill: boolean; select: (key: string, open: boolean) => void }]>; detail: Snippet;
   } = $props();
   let width = $state(0);
   let page: HTMLDivElement | undefined = $state(), side: HTMLElement | undefined = $state();
@@ -45,18 +44,18 @@
   {#if !drill || !open}{@render bar()}{/if}
   <div class="split" class:drill class:open>
     <div class="list-side">{@render list({ drill, select })}</div>
-    {#if open || !drill}<aside class="detail" aria-label={open ? title : label} tabindex="-1" data-f6 bind:this={side}>
-      {#if open}<header class="bar">{#if drill}<button type="button" class="round" aria-label={`Back to ${label}`} title="Back (Esc)" onclick={onclose}><Icon name="backChevron" size={20} /></button>{/if}
+    {#if open}<aside class="detail" aria-label={title} tabindex="-1" data-f6 bind:this={side}>
+      <header class="bar">{#if drill}<button type="button" class="round" aria-label={`Back to ${label}`} title="Back (Esc)" onclick={onclose}><Icon name="backChevron" size={20} /></button>{/if}
         <strong>{title}</strong>{#if !drill}<button type="button" class="round close" aria-label="Close" title="Close (Esc)" onclick={onclose}><Icon name="close" /></button>{/if}</header>
-        <div class="body">{@render detail()}</div>
-      {:else}<header class="bar"><strong class="quiet">{label}</strong></header><div class="body">{#if !empty}{@render summary?.()}<p class="small muted">Pick a row to see its settings.</p>{/if}</div>{/if}
+      <div class="body">{@render detail()}</div>
     </aside>{/if}
   </div>
 </div>
 
 <style>
   .page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .split { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 400px; }
+  .split { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+  .split.open:not(.drill) { grid-template-columns: minmax(0, 1fr) 400px; }
   .split.drill { grid-template-columns: minmax(0, 1fr); }
   .list-side { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
   .list-side > :global(*) { flex: 1; }
@@ -69,7 +68,6 @@
   .bar { height: auto; min-height: 52px; padding-block: 6px 5px; }
   .bar strong { min-width: 0; overflow-wrap: anywhere; font-size: 16px; line-height: 1.3; }
   .bar .round { align-self: flex-start; }
-  .quiet { color: var(--muted); font-weight: 500; }
   .round { display: grid; place-items: center; flex: none; width: 40px; height: 40px; margin: 0 -8px 0 -10px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; }
   .round:hover { color: var(--text); }
   .close { margin: 0 -10px 0 auto; }
@@ -79,8 +77,6 @@
   .body :global(p) { margin: 0; }
   .body :global(.small) { font-size: 12.5px; }
   .body :global(.muted) { color: var(--muted); }
-  /* A summary's facts, each "· fact", break between one another and never inside one. */
-  .body :global(.fact) { white-space: nowrap; }
   .body :global(.stack) { display: grid; }
   .body :global(.set) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); background: var(--raised); cursor: pointer; }
   .body :global(.set:first-child) { border-radius: 12px 12px 0 0; }

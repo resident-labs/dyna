@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fileList, imageGroup, imageKey, imageLine, imageOrder, imageSummary, imageText, runnerFailures } from "./images.ts";
+import { fileList, imageGroup, imageKey, imageLine, imageOrder, imageText, runnerFailures } from "./images.ts";
 import { listView } from "./settings-list.ts";
 import type { HostSummary, RoomImage, RunnerImageProblem } from "./contract.gen.ts";
 
@@ -67,13 +67,6 @@ test("a ci-runner image's failures are the hosts that could not build its curren
   assert.deepEqual(runnerFailures(image("r1", "node-22", { id: "abc" }), hosts), []);
   assert.deepEqual(runnerFailures(image("r10", "ci-runner", { id: "abc" }), hosts), [{ host: "node-10", reason: "other room" }]);
   assert.deepEqual(runnerFailures(runner, []), []);
-});
-
-test("the summary counts the images, the rooms that hold them and the images whose runner build failed", () => {
-  const items = [image("r1", "ci-runner", { id: "a" }), image("r1", "node"), image("r2", "ci-runner", { id: "b" }), image("r3", "x"), image("r10", "ci-runner", { id: "c" })];
-  const hosts = [host("h1", [{ room: "r1", image: "a", reason: "x" }, { room: "r2", image: "b", reason: "y" }]), host("h2", [{ room: "r1", image: "a", reason: "z" }, { room: "r10", image: "old", reason: "w" }])];
-  assert.deepEqual(imageSummary(items, hosts), { images: 5, rooms: 4, failed: 2 });
-  assert.deepEqual(imageSummary([], hosts), { images: 0, rooms: 0, failed: 0 });
 });
 
 test("an image's files show the first 40 and count the rest", () => {

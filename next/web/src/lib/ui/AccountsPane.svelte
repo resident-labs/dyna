@@ -508,20 +508,13 @@
   </div>
 {/snippet}
 
-{#snippet summary()}
-  {#if items?.length}{@const expired = items.filter(each => each.account.state === "sign_in_expired").length}{@const needed = items.filter(each => each.account.state === "sign_in_needed").length}
-    <p class="muted"><span class="fact">{plural(items.length, "account", "accounts")}</span> <span class="fact">· {plural(new Set(items.map(each => each.account.provider)).size, "provider", "providers")}</span>
-      {#if expired}<span class="fact">· <StatusPill tone="error" label={`${expired} sign-in expired`} /></span>{/if}
-      {#if needed}<span class="fact">· <StatusPill tone="warning" label={`${needed} to sign in again soon`} /></span>{/if}</p>{/if}
-{/snippet}
-
 {#snippet action()}<button type="button" class="btn add" onclick={start}>{#if phone}<Icon name="plus" size={16} />Add{:else}Add an account{/if}</button>{/snippet}
 {#snippet header()}{@render bar("Accounts", accounts?.length, action)}{/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions: Esc is caught on its way down, before ListDetail closes the detail with it. -->
 <div class="keys" onkeydowncapture={escape}>
-<ListDetail bar={header} empty={items?.length === 0} label="Accounts" title={creating ? (picked === "new" ? "Add provider" : provider ? (provider.connectFlow === "code" ? `Add an ${provider.displayName} account` : `Add a ${provider.displayName} account`) : "Add an account") : item?.name ?? "Not found"}
-  open={creating || (!!accounts && selected !== undefined)} onselect={select} onclose={close} {list} {detail} {summary} />
+<ListDetail bar={header} label="Accounts" title={creating ? (picked === "new" ? "Add provider" : provider ? (provider.connectFlow === "code" ? `Add an ${provider.displayName} account` : `Add a ${provider.displayName} account`) : "Add an account") : item?.name ?? "Not found"}
+  open={creating || (!!accounts && selected !== undefined)} onselect={select} onclose={close} {list} {detail} />
 </div>
 
 {#if review}<SwitchDialog {review} {rooms} onclose={() => review = undefined} onerror={previewFailed} onconfirm={activate} />{/if}

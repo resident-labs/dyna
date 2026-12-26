@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addonAdded, addonChips, addonDetail, addonKey, addonKind, addonOrder, addonSummary, addonWhere, draftReady, draftScope, emptyDraft, mcpRequest, mcpTarget, packageRequest, runOnChoices, runOnHosts, skillRequest } from "./addons.ts";
+import { addonAdded, addonChips, addonDetail, addonKey, addonKind, addonOrder, addonWhere, draftReady, draftScope, emptyDraft, mcpRequest, mcpTarget, packageRequest, runOnChoices, runOnHosts, skillRequest } from "./addons.ts";
 import { listView } from "./settings-list.ts";
 import type { Addon, RoomSummary } from "./contract.gen.ts";
 
@@ -55,12 +55,6 @@ test("who added an item and when", () => {
   assert.equal(addonAdded({ ...skill, by: "owner", at: "2026-11-01T10:00:00Z" }, now), "by you, 2 hours ago");
   assert.equal(addonAdded({ ...skill, by: "lead-web" }, now), "by lead-web");
   assert.equal(addonAdded(skill, now), "by someone unknown");
-});
-
-test("the summary counts built-ins, items for all rooms, and items in rooms with how many rooms", () => {
-  const items: Addon[] = [{ ...skill, builtIn: true }, skill, { ...skill, name: "x", room: "a" }, { ...skill, name: "y", room: "a" }, { ...skill, room: "b" }];
-  assert.deepEqual(addonSummary(items), { builtIn: 1, global: 1, inRooms: 3, rooms: 2 });
-  assert.deepEqual(addonSummary([]), { builtIn: 0, global: 0, inRooms: 0, rooms: 0 });
 });
 
 test("a skill's run-on choices are the registered hosts, then any it names that are no longer listed, without the control plane", () => {
