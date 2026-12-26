@@ -34,6 +34,20 @@ test("commentary adds both sides of a DM to every audience, once, and never move
   assert.equal(next.kind === "post" && next.text, "final-4");
 });
 
+test("a final answer to a DM and to a lead shows in the DM's words wherever the lead's copy does not", () => {
+  const ended = (posted?: string): Event => ({ id: "end", seq: 5, at: "2026-11-06T10:00:00Z", room: "room-a", from: { kind: "engine" }, type: "turn.ended", body: {
+    session: "worker", turn: "t", outcome: "completed", final: "answer", usage: { model: "m", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    replies: [{ reply: { kind: "final", home: { kind: "feed" }, target: session("lead") }, posted }, { reply: { kind: "final", home: { kind: "dm", session: "worker" }, target: owner } }],
+  } });
+  const shown = (events: Event[], mode: FeedDepth) => feedRows(events, { kind: "feed" }, [], 0, new Set(), { mode, depths, commentary: true })
+    .flatMap(row => row.kind === "post" ? [[row.text, row.aside?.dm]] : []);
+  assert.deepEqual(shown([ended()], "all"), [["answer", undefined]]);
+  for (const mode of ["root", "leads"] as const) assert.deepEqual(shown([ended()], mode), [["answer", "worker"]]);
+  const carried = [post(4, session("worker"), [session("lead")]), ended("event-4")];
+  assert.deepEqual(shown(carried, "all"), [["post-4", undefined], ["answer", "worker"]]);
+  for (const mode of ["root", "leads"] as const) assert.deepEqual(shown(carried, mode), [["answer", "worker"]]);
+});
+
 test("a work comment stands after the event it followed and obeys the audience", () => {
   const events = [post(1, owner, [session("root")]), post(5, session("root"), [owner])];
   const comments = [{ id: "b", session: "deep", at: "2026-11-06T10:00:00Z", seq: 5, text: "deep" }, { id: "a", session: "root", at: "2026-11-06T10:00:00Z", seq: 1, text: "council" }];

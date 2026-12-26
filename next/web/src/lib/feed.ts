@@ -247,9 +247,12 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       if (event.body.final && answer) {
         post(`a${event.seq}`, event.seq, { kind: "session", session: event.body.session }, event.at, event.body.final, event.body.attachments ?? [], answers.flatMap(({ reply }) => reply.target ? [reply.target] : []), undefined, undefined, undefined, event.body.data, event.body.dataAttachment);
       }
-      // An answer that went to the feed too shows there once.
-      if (home.kind === "feed" && depth?.commentary && event.body.final && !answer && !event.body.replies?.some(({ posted }) => posted)) {
-        const dm = event.body.replies?.find(({ reply }) => reply.kind === "final" && reply.home?.kind === "dm")?.reply.home?.session;
+      // The answer to a DM shows unless a post already carried it there, or the same words just showed as the feed's answer.
+      // An answer that no reply took anywhere shows as commentary too.
+      const from: Principal = { kind: "session", session: event.body.session };
+      const shown = answer && showsPost(from, answers.flatMap(({ reply }) => reply.target ? [reply.target] : []), depth);
+      const dm = event.body.replies?.find(({ reply, posted }) => reply.kind === "final" && !posted && reply.home?.kind === "dm")?.reply.home?.session;
+      if (home.kind === "feed" && depth?.commentary && event.body.final && !shown && (dm || !answer && !event.body.replies?.some(({ posted }) => posted))) {
         post(`a${event.seq}`, event.seq, { kind: "session", session: event.body.session }, event.at, event.body.final, event.body.attachments ?? [], [], undefined, undefined, undefined, event.body.data, event.body.dataAttachment, undefined, [], { dm });
       }
       // A failed turn always gets its own row, even after its answer; it never folds into a work row. Its error is the
