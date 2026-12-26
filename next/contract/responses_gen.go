@@ -109,6 +109,7 @@ var ResponseTypes = map[Method]reflect.Type{
 	MethodTranscriptFetch:         reflect.TypeFor[TranscriptFetchResponse](),
 	MethodTranscriptAppend:        reflect.TypeFor[TranscriptAppendResponse](),
 	MethodTranscriptRead:          reflect.TypeFor[TranscriptReadResponse](),
+	MethodTranscriptCommentary:    reflect.TypeFor[TranscriptCommentaryResponse](),
 	MethodSessionWork:             reflect.TypeFor[SessionWorkResponse](),
 	MethodShellJobEnded:           reflect.TypeFor[ShellJobEndedResponse](),
 	MethodShellJobRunning:         reflect.TypeFor[ShellJobRunningResponse](),

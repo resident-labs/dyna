@@ -117,6 +117,7 @@ const (
 	MethodTranscriptFetch         Method = "transcript.fetch"
 	MethodTranscriptAppend        Method = "transcript.append"
 	MethodTranscriptRead          Method = "transcript.read"
+	MethodTranscriptCommentary    Method = "transcript.commentary"
 	MethodSessionWork             Method = "session.work"
 	MethodShellJobEnded           Method = "shell.job.ended"
 	MethodShellJobRunning         Method = "shell.job.running"
@@ -1054,6 +1055,30 @@ type SessionWorkResponse struct {
 	Turns []SessionWorkTurn `json:"turns"`
 	More  bool              `json:"more"`
 	Total int               `json:"total"`
+}
+
+// TranscriptCommentaryRequest reads only the owner's view of intermediate
+// messages anchored to an inclusive range of room events. Zero throughSeq
+// follows the live edge; after resumes a page by its last row ID.
+type TranscriptCommentaryRequest struct {
+	Room       RoomID `json:"room"`
+	FromSeq    int64  `json:"fromSeq"`
+	ThroughSeq int64  `json:"throughSeq,omitempty"`
+	After      int64  `json:"after,omitempty"`
+}
+
+type CommentaryItem struct {
+	ID      string    `json:"id"`
+	Session SessionID `json:"session"`
+	Turn    TurnID    `json:"turn"`
+	Seq     int64     `json:"seq"`
+	At      time.Time `json:"at"`
+	Text    string    `json:"text"`
+}
+
+type TranscriptCommentaryResponse struct {
+	Items []CommentaryItem `json:"items"`
+	Next  int64            `json:"next,omitempty"`
 }
 
 // TranscriptReadRequest reads a session's turns. Step reads one crew worker instead, by its journal key: the one turn its

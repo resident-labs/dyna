@@ -404,6 +404,7 @@ var methodTable = []MethodEntry{
 	method(contract.MethodTranscriptAppend, contract.ScopeRead, LegacyHarnessAccess),
 	method(contract.MethodTranscriptFetch, contract.ScopeRead, LegacyHarnessAccess),
 	method(contract.MethodTranscriptRead, contract.ScopeRead, OwnerAccess),
+	method(contract.MethodTranscriptCommentary, contract.ScopeRead, OwnerAccess),
 	method(contract.MethodTurnActivity, contract.ScopeRead, LegacyHarnessAccess),
 	method(contract.MethodTurnOutput, contract.ScopeRead, LegacyHarnessAccess),
 	method(contract.MethodWebLogin, contract.ScopeAdmin, OwnerLocalAccess),

@@ -1,7 +1,7 @@
 import type { Principal, SessionStarted } from "./contract.gen.ts";
 
 export type FeedDepth = "root" | "leads" | "all";
-export type FeedDepthFilter = { mode: FeedDepth; depths: ReadonlyMap<string, number> };
+export type FeedDepthFilter = { mode: FeedDepth; depths: ReadonlyMap<string, number>; commentary?: boolean };
 
 // Only sessions connected to a known root have a depth. Missing ancestry is not a new root.
 export function sessionDepths(sessions: Pick<SessionStarted, "session" | "parent">[]): Map<string, number> {
@@ -38,6 +38,7 @@ export function showsPost(from: Principal, to: Principal[], filter?: FeedDepthFi
 }
 
 const prefix = "dyna.feed-depth:";
+const commentaryPrefix = "dyna.feed-commentary:";
 type DepthStorage = Pick<Storage, "getItem" | "setItem">;
 
 // Storage is the untrusted boundary, and accessing it can itself throw when a browser blocks it.
@@ -49,6 +50,22 @@ export function loadFeedDepth(room: string, storage: () => DepthStorage): FeedDe
     // Blocked storage uses All; choosing a value still works for this visit.
   }
   return "all";
+}
+
+export function loadCommentary(room: string, storage: () => DepthStorage): boolean {
+  try {
+    return storage().getItem(commentaryPrefix + room) === "on";
+  } catch {
+    return false;
+  }
+}
+
+export function saveCommentary(room: string, on: boolean, storage: () => DepthStorage): void {
+  try {
+    storage().setItem(commentaryPrefix + room, on ? "on" : "off");
+  } catch {
+    // As for the audience, the choice still works for this visit.
+  }
 }
 
 export function saveFeedDepth(room: string, value: FeedDepth, storage: () => DepthStorage): void {

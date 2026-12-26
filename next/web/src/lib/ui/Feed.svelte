@@ -25,6 +25,8 @@
   import type { RoomStore } from "../room.svelte.ts";
   import { sourceLabel } from "../source.ts";
   import type { FeedDepthFilter } from "../feed-depth.ts";
+  import { RoomCommentary } from "../commentary.svelte.ts";
+  import { watchTranscripts } from "../stream.ts";
   import type { Conversation, PostRequest, Principal, RoomID } from "../contract.gen.ts";
 
   // unsent holds the app's failed sends of this conversation; see EventWindow.onunsent.
@@ -95,13 +97,24 @@
   // finished, and the failure ends the DM, as a DM's read leaves box events out.
   const retainedRequests = new SvelteSet<string>();
   $effect(() => { for (const request of store.requests.values()) retainedRequests.add(request.id); });
-  let rows = $derived(feedRows(view.ordered, home, pending, since, retainedRequests, depth));
+  // Its own value, so a new depths map does not start a new reader.
+  let commented = $derived(home.kind === "feed" && !!depth?.commentary);
+  let commentary = $derived(commented ? new RoomCommentary(store.room) : undefined);
+  $effect(() => {
+    if (!commentary) return;
+    const reader = commentary, stop = watchTranscripts(session => { if (!session || store.sessions.has(session)) reader.changed(session); });
+    return () => { stop(); reader.close(); };
+  });
+  let commentaryFrom = $derived(view.ordered[0]?.seq);
+  let commentaryTo = $derived(view.atPresent ? Infinity : view.ordered.at(-1)?.seq ?? 0);
+  $effect(() => { if (view.ready && commentaryFrom !== undefined) commentary?.show(commentaryFrom, commentaryTo); });
+  let rows = $derived(feedRows(view.ordered, home, pending, since, retainedRequests, depth, [...commentary?.items.values() ?? []]));
   const receipts = new SvelteMap<number, PostReceipt[]>();
   // Read snapshots, not synthetic delivery events. Poll only unresolved posts and
   // stop when this feed leaves; the countdown itself runs locally.
   $effect(() => {
     if (home.kind !== 'feed') return;
-    const posts = rows.flatMap(row => row.kind === 'post' && !row.pending ? [{ seq: Number(row.key.slice(1)), at: Date.parse(row.at) }] : []);
+    const posts = rows.flatMap(row => row.kind === 'post' && !row.pending && !row.aside ? [{ seq: Number(row.key.slice(1)), at: Date.parse(row.at) }] : []);
     let stopped = false, timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       // A taken post turns read once the model sees it, which is soon; an old one that never did stays as it is.
@@ -271,7 +284,7 @@
   <VirtualList bind:this={list} {items} key={item => item.key} label="Feed" {estimate} follow={view.atPresent} bind:element
     onstart={() => void view.loadOlder(() => list?.scrollSettled() ?? Promise.resolve())} onend={() => void view.loadNewer()} onbottom={shown => { if (shown) markRead(); }}>
     {#snippet row(item: Item)}
-      {#if item.kind === "post"}<div class:ring={item.key === `p${ring}`}><PostRow receipts={receipts.get(Number(item.key.slice(1))) ?? []} linked={!item.source || hasRoom(item.source.room)} last={lastPosts.has(item.key)} room={store.room} {navigate} onmedia={position => openMedia(item.key, position)} row={item} belowNew={item.key === belowNew} author={item.discordAuthor ?? (item.source ? sourceLabel(item.source) : author(item.from))} to={home.kind === "dm" ? undefined : item.target ?? recipients(item)}
+      {#if item.kind === "post"}<div class:ring={item.key === `p${ring}`}><PostRow receipts={receipts.get(Number(item.key.slice(1))) ?? []} linked={!item.source || hasRoom(item.source.room)} last={lastPosts.has(item.key)} room={store.room} {navigate} onmedia={position => openMedia(item.key, position)} row={item} belowNew={item.key === belowNew} author={item.discordAuthor ?? (item.source ? sourceLabel(item.source) : author(item.from))} to={home.kind === "dm" || item.aside ? undefined : item.target ?? recipients(item)} aside={item.aside && (!item.aside.dm ? "commentary" : item.from.session === item.aside.dm ? "in your DM" : `in your DM with ${name(item.aside.dm)}`)}
         onretry={id => void view.retry(id)} ondiscard={id => view.discard(id)} swipeDisabled={waiting?.at === item.at && waiting.author === author(item.from)} onforward={operate ? () => onforward({ author: item.source ? sourceLabel(item.source) : author(item.from), at: item.at, text: item.text, data: item.data, attachments: visibleAttachments(item.attachments, item.dataAttachment).map(({ file }) => file) }) : undefined} /></div>
       {:else if item.kind === "notice" && item.event.type === "hook.digest"}<details class="digest"><summary class="divider"><span>{notice(item.event, { name })?.line} · <time datetime={item.event.at}>{formatTime(item.event.at)}</time></span></summary>{#each item.event.body.events ?? [] as text}<pre>{text}</pre>{/each}{#if item.event.body.more}<pre>and {item.event.body.more} more</pre>{/if}</details>
       {:else if item.kind === "notice" && (item.event.type === "vote.asked" || item.event.type === "vote.closed")}<details class="digest"><summary class="divider vote"><span><b>{notice(item.event, { name })?.line}</b> · <time datetime={item.event.at}>{formatTime(item.event.at)}</time></span><span class="failure-chevron"><Icon name="chevron" size={12} /></span></summary>

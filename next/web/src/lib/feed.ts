@@ -7,7 +7,7 @@ import type { Request } from "./room.svelte.ts";
 import { causes, notice, subject, summaryOrder, wake, type Notice } from "./notices.ts";
 
 export type Row =
-  | { kind: "post"; discordAuthor?: string; key: string; from: Principal; at: string; text: string; data?: JSONData; dataAttachment?: number | null; attachments: Attachment[]; first: boolean; to: Principal[]; rooms?: string[]; source?: PostSource | null; target?: string; pending?: Pending; via?: WorkflowVia }
+  | { kind: "post"; discordAuthor?: string; key: string; from: Principal; at: string; text: string; data?: JSONData; dataAttachment?: number | null; attachments: Attachment[]; first: boolean; to: Principal[]; rooms?: string[]; source?: PostSource | null; target?: string; pending?: Pending; via?: WorkflowVia; aside?: Aside }
   // A plain line for what the owner did to a session or the room; notice gives its words.
   | { kind: "notice"; key: string; event: Event; resumedAt?: string }
   | { kind: "failed"; key: string; seq: number; session: string; at: string; label: "Turn failed" | "Failed" | "Could not start" | "Could not close" | "Stopped unexpectedly"; cause: string; wrap?: true }
@@ -22,6 +22,11 @@ export type Row =
 // An owner's post the engine has not confirmed yet, with its mentions as sessions.
 // seq confirms server acceptance even while its live post event is still in flight.
 export type Pending = { id: number; at: string; text: string; data?: JSONData; attachments: Attachment[]; to: Principal[]; rooms?: string[]; failed: boolean; seq?: number };
+
+// What "Include commentary" adds to the feed: a DM with the session dm, or without it an agent's words while it worked.
+export type Aside = { dm?: string };
+// An agent's text between its tools. seq is the room event right before it.
+export type Comment = { id: string; session: string; at: string; seq: number; text: string };
 
 type Name = (session: string) => string;
 // Rows hold events and word them when drawn, so building rows needs no session names.
@@ -71,7 +76,7 @@ const sameAuthor = (a: Principal, b: Principal) => a.kind === b.kind && a.sessio
 // A day row comes before the first row of each local day, so a new day also starts a new name line.
 // With the owner's read position (since), a New row comes before the first later post or failed row by someone else.
 // Structured workflow data is separate from text; JSON-looking text remains a normal post.
-export function feedRows(events: Event[], home: Conversation, pending: Pending[] = [], since = 0, retainedRequests: ReadonlySet<string> = new Set(), depth?: FeedDepthFilter): Row[] {
+export function feedRows(events: Event[], home: Conversation, pending: Pending[] = [], since = 0, retainedRequests: ReadonlySet<string> = new Set(), depth?: FeedDepthFilter, comments: Comment[] = []): Row[] {
   const rows: Row[] = [];
   let work: Event[] = [];
   let deferred: Row[] = [];
@@ -115,16 +120,18 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     deferred = [];
   };
   // A post to other people, its mentions or a final reply's target, starts a new run with its own name line.
-  const post = (key: string, seq: number, from: Principal, at: string, text: string, attachments: Attachment[], to: Principal[] = [], pending?: Pending, source?: PostSource | null, target?: string, data?: JSONData, dataAttachment?: number | null, via?: WorkflowVia | null, rooms: string[] = []) => {
+  const post = (key: string, seq: number, from: Principal, at: string, text: string, attachments: Attachment[], to: Principal[] = [], pending?: Pending, source?: PostSource | null, target?: string, data?: JSONData, dataAttachment?: number | null, via?: WorkflowVia | null, rooms: string[] = [], aside?: Aside) => {
     // Filter only posts, before grouping and dividers. Activity and other non-post rows always remain.
-    if (home.kind === "feed" && !showsPost(from, to, depth)) return;
+    // A DM is always the owner's own conversation, so every audience includes it.
+    if (home.kind === "feed" && !aside?.dm && !showsPost(from, to, depth)) return;
     flush();
     dated(at);
-    fresh(seq, from);
+    // The feed's read position says nothing about a DM or a comment.
+    if (!aside) fresh(seq, from);
     const previous = rows.at(-1);
     const first = previous?.kind !== "post" || !sameAuthor(previous.from, from) ||
-      previous.source?.room !== source?.room || previous.target !== target || previous.via?.run !== via?.run || previous.via?.node !== via?.node || previous.via?.label !== via?.label || previous.to.length !== to.length || (previous.rooms ?? []).join() !== rooms.join() || previous.to.some((target, i) => !sameAuthor(target, to[i]));
-    rows.push({ kind: "post", key, from, at, text, data, dataAttachment, attachments, first, to, source, target, ...pending && { pending }, ...via && { via }, ...rooms.length && { rooms } });
+      !previous.aside !== !aside || previous.aside?.dm !== aside?.dm || previous.source?.room !== source?.room || previous.target !== target || previous.via?.run !== via?.run || previous.via?.node !== via?.node || previous.via?.label !== via?.label || previous.to.length !== to.length || (previous.rooms ?? []).join() !== rooms.join() || previous.to.some((target, i) => !sameAuthor(target, to[i]));
+    rows.push({ kind: "post", key, from, at, text, data, dataAttachment, attachments, first, to, source, target, ...pending && { pending }, ...via && { via }, ...rooms.length && { rooms }, ...aside && { aside } });
   };
   // A post that carried a final reply goes to that reply's target too. The engine records this at the turn's end, later
   // than the post, so the targets are gathered first.
@@ -135,7 +142,10 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       if (posted && reply.target) carried.set(posted, [...carried.get(posted) ?? [], reply.target]);
     }
   }
+  const waiting = [...comments].sort((a, b) => a.seq - b.seq || Date.parse(a.at) - Date.parse(b.at));
+  const comment = ({ id, session, at, seq, text }: Comment) => post(`c${id}`, seq, { kind: "session", session }, at, text, [], [], undefined, undefined, undefined, undefined, undefined, undefined, [], {});
   for (const event of events) {
+    while (waiting.length && waiting[0].seq < event.seq) comment(waiting.shift()!);
     // A question to the owner stands in the feed where it was asked, and its answer updates that row. The DM draws its own.
     if (home.kind === "feed" && event.type === "question.asked") {
       flush();
@@ -175,6 +185,8 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       if (sameHome(event.body.home, home)) {
         for (const turn of turns.values()) if (turn.session === event.from.session) turn.posted = true;
         post(`p${event.seq}`, event.seq, event.from, event.at, event.body.text, event.body.attachments ?? [], [...mentions, ...replied], undefined, event.body.source, undefined, event.body.data, event.body.dataAttachment, event.body.via, event.body.rooms ?? []);
+      } else if (home.kind === "feed" && depth?.commentary && event.body.home.kind === "dm") {
+        post(`p${event.seq}`, event.seq, event.from, event.at, event.body.text, event.body.attachments ?? [], [], undefined, event.body.source, undefined, event.body.data, event.body.dataAttachment, event.body.via, [], { dm: event.body.home.session });
       }
       continue;
     }
@@ -235,6 +247,14 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       if (event.body.final && answer) {
         post(`a${event.seq}`, event.seq, { kind: "session", session: event.body.session }, event.at, event.body.final, event.body.attachments ?? [], answers.flatMap(({ reply }) => reply.target ? [reply.target] : []), undefined, undefined, undefined, event.body.data, event.body.dataAttachment);
       }
+      // The answer to a DM shows unless a post already carried it there, or the same words just showed as the feed's answer.
+      // A completed answer that no reply took anywhere shows as commentary too; a failed or stopped turn may have only part of one.
+      const from: Principal = { kind: "session", session: event.body.session };
+      const shown = answer && showsPost(from, answers.flatMap(({ reply }) => reply.target ? [reply.target] : []), depth);
+      const dm = event.body.replies?.find(({ reply, posted }) => reply.kind === "final" && !posted && reply.home?.kind === "dm")?.reply.home?.session;
+      if (home.kind === "feed" && depth?.commentary && event.body.final && !shown && (dm || event.body.outcome === "completed" && !answer && !event.body.replies?.some(({ posted }) => posted))) {
+        post(`a${event.seq}`, event.seq, { kind: "session", session: event.body.session }, event.at, event.body.final, event.body.attachments ?? [], [], undefined, undefined, undefined, event.body.data, event.body.dataAttachment, undefined, [], { dm });
+      }
       // A failed turn always gets its own row, even after its answer; it never folds into a work row. Its error is the
       // harness's raw text (r8), so the row shows only the owner words for its typed cause.
       if (event.body.outcome === "failed") {
@@ -253,6 +273,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     }
     work.push(event);
   }
+  for (const last of waiting) comment(last);
   for (const sent of pending) post(`n${sent.id}`, 0, { kind: "owner" }, sent.at, sent.text, sent.attachments, sent.to, sent, undefined, undefined, sent.data, undefined, undefined, sent.rooms);
   flush();
   return rows;

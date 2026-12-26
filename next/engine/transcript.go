@@ -53,6 +53,10 @@ func (s *Service) TranscriptAppend(ctx context.Context, caller contract.Principa
 		if err := s.store.ResetTranscriptOffset(ctx, caller.Session, req.Path); err != nil {
 			return contract.TranscriptAppendResponse{}, failure(err)
 		}
+		// Replayed input must not flush the held final as commentary.
+		if held := s.unsent[caller.Session]; held != nil && held.path == req.Path {
+			delete(s.unsent, caller.Session)
+		}
 		return contract.TranscriptAppendResponse{}, nil
 	}
 	end := req.Offset + int64(len(req.Bytes))

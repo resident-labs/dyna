@@ -266,3 +266,76 @@ func TestAMessageToTheUserDoesNotReplaceTheAnswer(t *testing.T) {
 		t.Fatalf("last post %+v", last)
 	}
 }
+
+func TestTranscriptCommentaryIsOnlyUnpostedAssistantText(t *testing.T) {
+	k, helper := workerTalk(t)
+	read := func(req contract.TranscriptCommentaryRequest) []contract.CommentaryItem {
+		t.Helper()
+		page, p := k.s.TranscriptCommentary(k.ctx, ownerCaller, req)
+		if p != nil || page.Next != 0 {
+			t.Fatalf("page: %+v %v", page, p)
+		}
+		return page.Items
+	}
+	req := contract.TranscriptCommentaryRequest{Room: k.room}
+	k.say("tool-only", "", "toolUse", true)
+	k.say("partial", "incomplete", "length", true)
+	k.write(`{"type":"message","id":"m1","message":{"role":"assistant","content":[{"type":"thinking","text":"private"},{"type":"text","text":"Checking"},{"type":"toolCall","id":"cmd","name":"bash","arguments":{"command":"pwd"}}]}}`)
+	k.say("m2", "Checking", "toolUse", true)
+	k.wants(helper)
+	first := read(req)
+	if len(first) != 2 || first[0].Text != "Checking" || first[0].Session != k.caller.Session || first[0].Turn != k.turn || first[0].Seq == 0 || first[0].ID == first[1].ID {
+		t.Fatalf("live: %+v", first)
+	}
+	k.say("m3", "@helper check", "toolUse", true)
+	k.say("m4", "@user one update", "toolUse", true)
+	k.say("m5", "after a tool", "stop", false)
+	if got := read(req); len(got) != 2 {
+		t.Fatalf("addressed posts or pending final leaked: %+v", got)
+	}
+	k.read()
+	k.say("m6", "Done.", "stop", false)
+	k.s.unsent = nil
+	k.end(contract.TurnCompleted, "Done.")
+	k.wants(helper, "@helper check")
+	got := read(req)
+	if len(got) != 3 || got[0] != first[0] || got[1] != first[1] || got[2].Text != "after a tool" {
+		t.Fatalf("after replay: %+v", got)
+	}
+	req.FromSeq, req.ThroughSeq = got[2].Seq, got[2].Seq
+	if got := read(req); len(got) != 1 || got[0].Text != "after a tool" {
+		t.Fatalf("inclusive range: %+v", got)
+	}
+	other, p := k.s.RoomCreate(k.ctx, ownerCaller, contract.RoomCreateRequest{Name: "another", RootProfile: "test"})
+	if p != nil {
+		t.Fatal(p)
+	}
+	if got := read(contract.TranscriptCommentaryRequest{Room: other.Room}); len(got) != 0 {
+		t.Fatalf("another room: %+v", got)
+	}
+}
+
+func TestTranscriptCommentaryKeepsItsPlaceAcrossPages(t *testing.T) {
+	k, _ := workerTalk(t)
+	session, err := k.s.store.Session(k.ctx, k.caller.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 101 {
+		if err := k.s.store.RecordCommentary(k.ctx, session, k.turn, fmt.Sprint(i), "same", k.s.now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := contract.TranscriptCommentaryRequest{Room: k.room}
+	page, p := k.s.TranscriptCommentary(k.ctx, ownerCaller, req)
+	if p != nil || len(page.Items) != 100 || page.Next == 0 {
+		t.Fatalf("first: %d %d %v", len(page.Items), page.Next, p)
+	}
+	req.After = page.Next
+	req.FromSeq = page.Items[0].Seq
+	req.ThroughSeq = req.FromSeq
+	tail, p := k.s.TranscriptCommentary(k.ctx, ownerCaller, req)
+	if p != nil || len(tail.Items) != 1 || tail.Next != 0 || !strings.HasSuffix(tail.Items[0].ID, ":100") {
+		t.Fatalf("tail: %+v %v", tail, p)
+	}
+}
