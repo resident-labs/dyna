@@ -113,3 +113,8 @@ test("an agent here is offered before a room, unless the room's whole name is ty
   assert.deepEqual(matchMentions(items, "a").map(item => item.name), ["Aiden", "Maine", "ai"]);
   assert.equal(matchMentions(items, "ai")[0].name, "ai");
 });
+
+test("a name that goes on as a path, an address or a longer word is no mention", () => {
+  for (const text of ["@ai/src", "@ai\\\\src", "@ai+x", "@ai@host", "@ai=1", "@ai-tools"]) assert.deepEqual(parseMentions(text, [{ name: "Ada" }], [], ["ai"]).mentions, [], text);
+  for (const text of ["@ai", "@ai.", "(@ai)", "@ai's", "@ai, look"]) assert.deepEqual(parseMentions(text, [{ name: "Ada" }], [], ["ai"]).mentions, ["ai"], text);
+});

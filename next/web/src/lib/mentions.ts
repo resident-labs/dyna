@@ -10,7 +10,8 @@ export const mentionable = ({ name }: { name: string }) => !groups.has(name);
 const opensName = (before: string | undefined) => !before || /[\s(]/.test(before);
 // The name an @ opens, given the character before it and the text after it. Empty when it opens none.
 export function mentionCandidate(before: string | undefined, after: string): string {
-  return opensName(before) ? /^[A-Za-z0-9._:-]+/.exec(after)?.[0] ?? "" : "";
+  // A name that goes on as a path, an address or a longer word is none, as in the engine.
+  return opensName(before) ? /^[A-Za-z0-9._:-]+(?![A-Za-z0-9._:/\\@+~=#%$-])/.exec(after)?.[0] ?? "" : "";
 }
 // A final dot can belong to the session itself. Never turn an exact name like
 // "everyone." into a broadcast by treating its dot as sentence punctuation.
