@@ -174,10 +174,13 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	if text := addonNotice(problems); text != "" {
 		notice(text)
 	}
-	jobs := shell.New(shell.Config{After: time.After, Report: func(r contract.ShellJobEndedRequest) error { return client.ShellJobEnded(ctx, r) }, Running: func(r contract.ShellJobRunningRequest) error { return client.ShellJobRunning(ctx, r) }, Host: client.HostRun, HostStop: client.HostStop})
+	jobs := shell.New(shell.Config{After: time.After, Report: func(r contract.ShellJobEndedRequest) error { return client.ShellJobEnded(ctx, r) }, Running: func(r contract.ShellJobRunningRequest) error { return client.ShellJobRunning(ctx, r) }, Host: client.HostRun, HostStop: client.HostStop, Keep: filepath.Join(b.Home, "state/jobs")})
 	defer jobs.Close()
 	client.shellJobs = jobs.Running
 	jobs.RestoreHostJobs(hello.HostJobs)
+	if err := jobs.RestoreFinished(); err != nil {
+		log.Printf("finished jobs from before the restart: %v", err)
+	}
 	// Every harness runs read, write, edit, bash and job through the executor. The session's calls belong to the runner's turn.
 	tools := compute.New(jobs)
 	completed := &taskCompletedTracker{}
@@ -289,6 +292,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		}
 
 		agentTools := sessionTools(tools.Bind(contract.ToolScope{Dir: workdir}), client, hello.Codemode)
+		reads := retryMissingReads(agentTools)
 		toolServer, err := servePigTools(ctx, agentTools, turn)
 		if err != nil {
 			return err
@@ -307,6 +311,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			Tools:             compute.Names(agentTools),
 			SkipBuiltinTools:  true,
 			TaskCompleted:     completed.Completed,
+			ReadBatch:         reads,
 			Extensions:        []extension.InlineExtension{dynaext.Images(nil)},
 			Servers:           []acp.MCPServer{sandboxServer(toolServer)},
 			Notice:            func(text string) { go notice(text) },

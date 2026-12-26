@@ -335,6 +335,8 @@ type Config struct {
 	Host func(context.Context, Run, io.Writer) (code int, notified bool, problem *contract.Error)
 	// HostStop asks the engine to stop the run that Host started with that client ID.
 	HostStop func(ctx context.Context, clientID string) error
+	// Keep is the folder for finished background jobs, which a restarted box lists again. Without it none are kept.
+	Keep string
 
 	newID       func() contract.ShellJobID
 	start       func(command, cwd, callID string, out io.Writer) (process, error)
@@ -351,6 +353,7 @@ type Server struct {
 	mu       sync.Mutex
 	jobs     []*job
 	viewNext int
+	keeping  sync.Mutex // one write to Keep at a time
 }
 
 func New(cfg Config) *Server {
@@ -642,6 +645,9 @@ func (s *Server) wait(j *job, onExit func()) {
 	close(j.done)
 	j.sending.Wait()
 	if report {
+		if s.cfg.Keep != "" {
+			s.keepEnded(j) // before the engine hears of the end, which lets a box update start
+		}
 		s.report(j)
 		j.mu.Lock()
 		j.reporting = false

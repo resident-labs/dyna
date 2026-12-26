@@ -41,7 +41,10 @@ func (e *Executor) mutate(ctx context.Context, dir string, tool extension.ToolDe
 	}
 	defer close(done)
 	defer e.mutations.Delete(key)
-	if req.Tool == "edit" || !diffable(input.Content) {
+	if req.Tool == "edit" {
+		return hint(tool, dir, args, execute(ctx, tool, req, args))
+	}
+	if !diffable(input.Content) {
 		return execute(ctx, tool, req, args)
 	}
 	before, ok := writeSnapshot(path)

@@ -77,6 +77,7 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, workspace []compute.Tool, github *http.Client, schema *jsonschema.Schema, toolCall func(), post sendAgentPost) (agentSession, error) {
 	tools, posting := workflowTools(ctx, workspace, turn, github, schema, post)
 	c.Workflow = true
+	c.ReadBatch = retryMissingReads(tools)
 	server, err := servePigTools(ctx, tools, func() contract.TurnID { return contract.TurnID(turn.ID) })
 	if err != nil {
 		return nil, err

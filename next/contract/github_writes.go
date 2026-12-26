@@ -82,6 +82,7 @@ const (
 	GitHubWriteGraphQLUnresolved   GitHubWriteReason = "graphql_unresolved"           // a node ID GitHub did not resolve to a repository
 	GitHubWriteIDUnresolved        GitHubWriteReason = "id_unresolved"                // a REST id (a comment, a project item) GitHub did not resolve to an allowed repository
 	GitHubWriteReviewEvent         GitHubWriteReason = "review_event_not_allowed"     // a review event other than COMMENT or REQUEST_CHANGES, such as APPROVE
+	GitHubWriteMerge               GitHubWriteReason = "merge_not_from_box"           // a merge, which no setting allows from a box
 )
 
 // GitHubWritesRefused is the cause of a call that the githubWrites setting refused.
