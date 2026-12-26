@@ -256,7 +256,6 @@ func TestAnAgentThatStopsTooEarlyIsNudgedAndThenItsBossHears(t *testing.T) {
 	r.restart()
 	r.todo(r.child, "done Fix it", "doing Run all tests", "open Open the PR") // the same list is no change
 	r.turn(r.child, "still here")
-	r.turn(r.lead, "hm")
 	r.advance(room.TodoSettle)
 	r.pass()
 	r.pass()
