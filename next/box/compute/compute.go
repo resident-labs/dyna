@@ -47,8 +47,8 @@ type Executor struct {
 	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so task completion and tool call
 	// attribution are bound outside the shell environment and stdout.
 	SessionShell func(turn contract.TurnID, call, root string) (*SessionCallSocket, error)
-	// Exec runs a session's exec call. Nil runs none.
-	Exec func(context.Context, contract.ToolRequest) contract.ToolResult
+	// Script runs a session's exec call. Nil runs none.
+	Script func(context.Context, contract.ToolRequest) contract.ToolResult
 
 	shell *shell.Server
 
@@ -95,7 +95,7 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 	if granted == nil {
 		granted = contract.CoreTools
 	}
-	exec := req.Tool == contract.ExecTool && scope.Tools == nil && e.Exec != nil
+	exec := req.Tool == contract.ExecTool && scope.Tools == nil && e.Script != nil
 	if !exec && !slices.Contains(granted, req.Tool) {
 		return contract.ToolResult{Error: UnknownTool + " Valid tools: " + strings.Join(granted, ", ")}
 	}
@@ -112,7 +112,7 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 	}
 	switch req.Tool {
 	case contract.ExecTool:
-		return e.Exec(ctx, req)
+		return e.Script(ctx, req)
 	case "bash":
 		// An agent's bash is PiG's own, as an agent in the box runs it: it waits for the command, which runs no host and
 		// leaves no job, with the agent's socket and shims ahead of it.

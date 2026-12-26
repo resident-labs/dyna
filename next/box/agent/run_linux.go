@@ -179,7 +179,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	tools := compute.New(jobs)
 	completed := &taskCompletedTracker{}
 	tools.SessionShell = client.sessionShell(filepath.Join(b.RunDir, "calls"), completed.Record)
-	tools.Exec = (&codemodeTool{files: tools.Bind(contract.ToolScope{Dir: workdir}), jobs: jobs, socket: tools.SessionShell, computer: computer.NewAgent(computerSocket), dir: workdir, storePath: filepath.Join(b.Home, "state/script-store.json")}).Call
+	tools.Script = (&codemodeTool{files: tools.Bind(contract.ToolScope{Dir: workdir}), jobs: jobs, socket: tools.SessionShell, computer: computer.NewAgent(computerSocket), dir: workdir, storePath: filepath.Join(b.Home, "state/script-store.json")}).Call
 	// A workflow agent's commands take turns at builds through the build lock's shims, and post through their own socket.
 	shims := filepath.Join(piDir, "build-lock")
 	builds, err := newBuildLock(shims, buildLockHold)

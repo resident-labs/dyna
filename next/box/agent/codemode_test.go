@@ -70,7 +70,7 @@ func newScriptBox(t *testing.T) *scriptBox {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(calls) })
-	b.exec.Exec = b.codemode(client.sessionShell(calls, nil)).Call
+	b.exec.Script = b.codemode(client.sessionShell(calls, nil)).Call
 	return b
 }
 
@@ -140,7 +140,7 @@ func TestScriptStore(t *testing.T) {
 	b := newScriptBox(t)
 	b.want(`store("seen", { ids: [1, 2] }); store("gone", 1); store("gone", undefined); text(load("seen").ids.length)`, "2\n")
 	// Another box start reads the same file.
-	b.exec.Exec = b.codemode(func(contract.TurnID, string, string) (*compute.SessionCallSocket, error) {
+	b.exec.Script = b.codemode(func(contract.TurnID, string, string) (*compute.SessionCallSocket, error) {
 		return &compute.SessionCallSocket{Socket: "/nowhere", Seal: func() contract.TurnID { return "" }, Close: func() {}}, nil
 	}).Call
 	b.want(`text(load("seen"), load("gone"))`, `{"ids":[1,2]} undefined`)
