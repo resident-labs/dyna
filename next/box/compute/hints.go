@@ -69,7 +69,7 @@ func hint(tool extension.ToolDefinition, dir string, args json.RawMessage, resul
 		times, _ := strconv.Atoi(failed[1])
 		piece, _ := strconv.Atoi(failed[2])
 		if text, ok := hintFile(path); ok && piece < len(input.Edits) && len(input.Edits[piece].OldText) <= hintFileBytes {
-			old := strings.ReplaceAll(input.Edits[piece].OldText, "\r\n", "\n")
+			old := lineEnds.Replace(input.Edits[piece].OldText)
 			if times > 0 {
 				more = repeatedHint(text, old, times)
 			} else {
@@ -99,8 +99,11 @@ func hintFile(path string) (string, bool) {
 		return "", false
 	}
 	data, err := io.ReadAll(io.LimitReader(file, hintFileBytes+1))
-	return strings.ReplaceAll(string(data), "\r\n", "\n"), err == nil && len(data) <= hintFileBytes
+	return lineEnds.Replace(string(data)), err == nil && len(data) <= hintFileBytes
 }
+
+// lineEnds gives a text the line ends that PiG's edit compares.
+var lineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
 // matched is the text as PiG's edit compares it: without spaces at the ends of lines, and with typographic quotes, dashes and
 // spaces as plain ones. It has the same lines.
@@ -232,15 +235,15 @@ func closest(file, want []string, until time.Time) (start int, like, done bool) 
 		}
 	}
 	votes, agree := map[int]float64{}, map[int]int{}
-	total, longest := 0, 0
+	total, longest, length := 0, 0, 0
 	for i, line := range want {
 		if late(i) {
 			return 0, false, false
 		}
 		line = bare(line)
 		total += len(line)
-		if len(line) > len(bare(want[longest])) {
-			longest = i
+		if len(line) > length {
+			longest, length = i, len(line)
 		}
 		for _, place := range at[line] {
 			votes[place-i] += float64(min(len(line), 80)) / float64(len(at[line]))

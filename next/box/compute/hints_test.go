@@ -48,7 +48,7 @@ func hintBox(t *testing.T, files map[string]string) (Dispatcher, string) {
 }
 
 func TestAFailedEditShowsTheTextThatIsThere(t *testing.T) {
-	d, dir := hintBox(t, map[string]string{"pool.go": source, "win.txt": "one\r\ntwo\r\nthree\r\n",
+	d, dir := hintBox(t, map[string]string{"pool.go": source, "mac.txt": "one\rtwo\rthree\r", "win.txt": "one\r\ntwo\r\nthree\r\n",
 		"main.go": "package main\n\nfunc main() {}\n", "say.txt": "a\nsay(\"ok\")\nb\nsay(“ok”)\nc\nsay(\"ok\")\n", "quote.txt": "title = “Lamps”\nwatts = 40\ncolour = warm\n"})
 	for name, c := range map[string]struct {
 		path  string
@@ -80,6 +80,8 @@ func TestAFailedEditShowsTheTextThatIsThere(t *testing.T) {
 			[]string{"Line 2 is the first that differs. oldText has:\nwatts = 60\n", "title = “Lamps”\nwatts = 40"}, "Line 1 is"},
 		"found with other quotes": {"say.txt", edits{{"oldText": "say(\"ok\")", "newText": "x"}},
 			[]string{"Found 3 occurrences", "It starts at:\nline 2, after: a\nline 4, after: b\nline 6, after: c"}, ""},
+		"old line ends": {"mac.txt", edits{{"oldText": "one\ntwoo\nthree", "newText": "x"}},
+			[]string{"The closest place is line 1. Line 2 is the first that differs. oldText has:\ntwoo\nThe file's lines 1 to 3:\none\ntwo\nthree"}, "\r"},
 		"found twice": {"pool.go", edits{{"oldText": "\t\treturn errEmpty", "newText": "x"}},
 			[]string{"Found 2 occurrences", "It starts at:\nline 5, after: \tif name == \"\" {\nline 12, after: \tif name == \"\" {"}, "None of"},
 	} {
