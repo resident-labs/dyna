@@ -8,6 +8,18 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
+// The names in the text of a turn that reads Discord reach nobody, so the input says so, unless the turn may only answer there.
+func TestDiscordFrameSaysNamesReachNobody(t *testing.T) {
+	f := discordFixture(t)
+	for _, confined := range []bool{false, true} {
+		event := contract.Event{Room: f.room, Body: contract.DiscordMessage{Channel: "200", Message: "300", ChannelName: "general", GuildName: "server", Confined: confined}}
+		frame, _, err := f.s.inputFrame(f.ctx, f.root, event, contract.Delivery{Reply: contract.ReplyChannel{Kind: contract.ReplyFinal}})
+		if err != nil || strings.Contains(frame, "@user included: use dyna post") == confined {
+			t.Fatalf("confined %v: %s %v", confined, frame, err)
+		}
+	}
+}
+
 // A session answering Discord is told to acknowledge first, except one whose mapping carries the owner's instructions.
 func TestDiscordFrameAsksForQuickAcknowledgement(t *testing.T) {
 	f := discordFixture(t)
