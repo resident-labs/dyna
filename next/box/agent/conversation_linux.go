@@ -256,7 +256,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		}
 		cfg := w.agyConfig(hello, home, cwd, sessions, resume, servers)
 		cfg.SessionPrefix = hello.SessionPrefix
-		cfg.Notice, cfg.ReadFiles, cfg.SearchWeb = notice, remote.ReadFiles, hello.SearchWeb
+		cfg.Notice, cfg.ReadFiles, cfg.SearchWeb, cfg.Codemode = notice, remote.ReadFiles, hello.SearchWeb, hello.Codemode
 		cfg.RestoreSkills = client.restoreSkills
 		session, err := startAgySession(startup, cfg, activity)
 		if err == agy.ErrStateLost {

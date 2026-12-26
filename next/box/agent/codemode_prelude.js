@@ -58,7 +58,7 @@
   const stop = {};
   let failure = null;
   try {
-    await script({
+    const returned = await script({
       tools: guarded(roots.tools, "tools"), dyna: guarded(roots.dyna, "dyna"), mcp: guarded(roots.mcp, "mcp"),
       ALL_TOOLS: names, text, store, load,
       image: value => send({ kind: "image", image: value }),
@@ -67,6 +67,7 @@
       console: { log: text, info: text, warn: text, error: text, debug: text },
       exit: () => { throw stop; },
     });
+    if (returned !== undefined) text(returned);
   } catch (error) {
     if (error !== stop) {
       const line = error instanceof Error && /script[^\n]*?:(\d+)/.exec(error.stack ?? "");

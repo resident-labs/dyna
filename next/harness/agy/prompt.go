@@ -25,6 +25,16 @@ var slashCommand = regexp.MustCompile(`^\s*/[^\s/]+(?:\s|$)`)
 // session manual in the shared preamble, not in the transport note.
 const transportNote = "Use mcp_sandbox_read, mcp_sandbox_write, mcp_sandbox_edit, mcp_sandbox_bash and mcp_sandbox_job. Native file, shell, orchestration and question tools are disabled. Ask through `dyna question ask` in mcp_sandbox_bash."
 
+// execTransportNote is transportNote for a session with exec, which has no bash or job.
+const execTransportNote = "Use mcp_sandbox_read, mcp_sandbox_write, mcp_sandbox_edit, mcp_sandbox_todo and mcp_sandbox_exec. Native file, shell, orchestration and question tools are disabled. Ask through `dyna.question.ask` in mcp_sandbox_exec."
+
+func (h *Harness) transportNote() string {
+	if h.cfg.Codemode {
+		return execTransportNote
+	}
+	return transportNote
+}
+
 // told is what this native conversation acknowledged since its last compaction (T3 adapter.ts
 // promptInstructionStates, promptRuntimeInstructions, deliveredAppContext, compactionMarkers). gen changes on a reset, so a
 // prompt that was written before it does not mark what it carried as told.
@@ -41,7 +51,7 @@ func (h *Harness) preamble(p *process) string {
 	}
 	text := h.cfg.Instructions
 	if p.prefix == "" {
-		text += "\n\n" + transportNote
+		text += "\n\n" + h.transportNote()
 	}
 	return text
 }

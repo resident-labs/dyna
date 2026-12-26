@@ -57,7 +57,7 @@ func execTool(workspace compute.Dispatcher) compute.Tool {
 		Name:          contract.ExecTool,
 		Label:         contract.ExecTool,
 		PromptSnippet: "Run JavaScript that calls any Dyna tool",
-		Description: "Runs JavaScript in your box. Everything Dyna can do is an async function here, and only what you pass to `text()` or `image()` comes back to you.\n\n" +
+		Description: "Runs JavaScript in your box. Everything Dyna can do is an async function here, and only what you return or pass to `text()` or `image()` comes back to you.\n\n" +
 			"```\ntools    bash  job  read  write  edit\ndyna     every dyna command, such as dyna.pr.open({...})\nmcp      your room's MCP tools, as mcp.SERVER.TOOL({...})\nclock    now  sleep\n```\n\n" +
 			"- `ALL_TOOLS` lists every function with its description, arguments and what it returns. Filter it, because it's long.\n" +
 			"- Each function takes one object and returns one. A failed call throws, but a command's exit code doesn't.\n" +

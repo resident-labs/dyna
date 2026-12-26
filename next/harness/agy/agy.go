@@ -53,6 +53,7 @@ type Config struct {
 	RestoreSkills acp.RestoreSkills
 	MCPServers    []MCPServer
 	SearchWeb     bool // explicit native search_web grant for ordinary sessions only
+	Codemode      bool // the sandbox server has exec in place of bash and job
 	LegacyBox     bool // old box handoff and CLI compatibility; never set in a runtime
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every
 	// other proxy variable of the host dropped, and never left out by the caller that runs agy in a box.
@@ -657,7 +658,7 @@ func (h *Harness) openSession(ctx context.Context, p *process, resume string) er
 	params := map[string]any{"cwd": h.cfg.Dir, "mcpServers": p.client.Servers}
 	meta := map[string]any{}
 	if p.prefix != "" {
-		meta["systemPrompt"] = map[string]string{"append": p.prefix + "\n\n" + transportNote}
+		meta["systemPrompt"] = map[string]string{"append": p.prefix + "\n\n" + h.transportNote()}
 	}
 	// The runtime pins 1.5.26, the first release supporting eagerMcpServers.
 	// A legacy box can run an older version.
