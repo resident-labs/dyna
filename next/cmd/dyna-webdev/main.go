@@ -738,10 +738,11 @@ func (b *boxes) run(ctx context.Context, id contract.BoxID) {
 	}
 	lose := func() {
 		b.mu.Lock()
-		cancel := b.cancel[id]
-		delete(b.cancel, id)
-		b.mu.Unlock()
-		cancel()
+		defer b.mu.Unlock()
+		if ctx.Err() == nil { // The box can be stopped or removed before its loss.
+			b.cancel[id]()
+			delete(b.cancel, id)
+		}
 	}
 	// The fake harness reads no files, so a turn with an attachment has nothing to fetch.
 	attach := func(_ context.Context, input contract.TurnInput) (contract.TurnInput, error) { return input, nil }
@@ -758,7 +759,16 @@ func (b *boxes) run(ctx context.Context, id contract.BoxID) {
 		}
 		// A message that meets a turn just as it ends is refused. A new channel brings it again, as for a real box.
 		for m := range channel {
-			if runner.Handle(ctx, m) != nil {
+			if _, ok := m.Body.(contract.SaveDiff); ok { // A closing box has no checkout to save.
+				if _, problem := b.svc.DiffSaved(ctx, caller, contract.DiffSavedRequest{}); problem != nil {
+					log.Printf("save diff: %s", problem.Message)
+				}
+				continue
+			}
+			if err := runner.Handle(ctx, m); err != nil {
+				if ctx.Err() == nil {
+					log.Printf("box channel: %v", err)
+				}
 				break
 			}
 		}

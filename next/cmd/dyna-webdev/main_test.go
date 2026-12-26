@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -127,24 +128,43 @@ func TestAScriptedAgentTakesItsTurn(t *testing.T) {
 	if _, problem := svc.Post(ctx, owner, contract.PostRequest{Room: room.Room, Text: "[busy] Why is the upload slow?"}); problem != nil {
 		t.Fatal(problem)
 	}
-	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		page, problem := svc.EventsList(ctx, owner, contract.EventsListRequest{Room: room.Room, Limit: 100})
-		if problem != nil {
-			t.Fatal(problem)
-		}
-		for _, event := range page.Events {
-			ended, ok := event.Body.(contract.TurnEnded)
-			if !ok {
-				continue
+	await := func(what string, match func(contract.EventBody) bool) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			page, problem := svc.EventsList(ctx, owner, contract.EventsListRequest{Room: room.Room, Limit: 200})
+			if problem != nil {
+				t.Fatal(problem)
 			}
-			said, problem := svc.TranscriptCommentary(ctx, owner, contract.TranscriptCommentaryRequest{Room: room.Room})
-			if problem != nil || ended.Outcome != contract.TurnCompleted || len(said.Items) != 5 {
-				t.Fatalf("turn %+v with comments %+v, %v", ended, said.Items, problem)
+			if slices.ContainsFunc(page.Events, func(e contract.Event) bool { return match(e.Body) }) {
+				return
 			}
-			return
 		}
+		t.Fatalf("never saw %s", what)
 	}
-	t.Fatal("no turn ended")
+	await("a completed turn", func(body contract.EventBody) bool {
+		ended, ok := body.(contract.TurnEnded)
+		return ok && ended.Outcome == contract.TurnCompleted
+	})
+	said, problem := svc.TranscriptCommentary(ctx, owner, contract.TranscriptCommentaryRequest{Room: room.Room})
+	if problem != nil || len(said.Items) != 5 {
+		t.Fatalf("comments %+v, %v", said.Items, problem)
+	}
+	// A closing box is asked to save its work first, and must answer for the close to finish.
+	helper, problem := svc.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room.Room, Profile: "fake", Brief: "Say hello."})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	await("the helper's turn", func(body contract.EventBody) bool {
+		ended, ok := body.(contract.TurnEnded)
+		return ok && ended.Session == helper.Session
+	})
+	if _, problem := svc.SessionClose(ctx, owner, contract.SessionCloseRequest{Session: helper.Session}); problem != nil {
+		t.Fatal(problem)
+	}
+	await("the helper closed", func(body contract.EventBody) bool {
+		closed, ok := body.(contract.SessionClosed)
+		return ok && closed.Session == helper.Session
+	})
 }
 
 func TestInspectStoppedBox(t *testing.T) {
