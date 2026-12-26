@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -27,11 +28,35 @@ type Remote struct {
 // NewRemote returns the compute reached over link, the conversation's client to the engine.
 func NewRemote(link *http.Client) *Remote { return &Remote{link: link} }
 
-// Call runs a workspace tool call in the box. A call whose answer did not come back says its outcome is unknown; sending
-// it again with the same turn and call is safe, as the box runs it once.
+// Only a missing reply can be recovered. An HTTP refusal is an answer.
+type lostAnswer struct{ error }
+
+// Call pins the first attempt to its connection so a replacement that arrives
+// while we read the response also wakes us. The box joins the same turn and
+// call ID. A workflow post may run in the engine instead, so never replay it.
 func (r *Remote) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+	client := *r.link
+	var replaced <-chan struct{}
+	if links, ok := client.Transport.(interface {
+		CurrentLink() (http.RoundTripper, <-chan struct{})
+	}); ok && (contract.ToolScope{}).Allows(req.Tool) {
+		client.Transport, replaced = links.CurrentLink()
+	}
 	var result contract.ToolResult
-	respHeaders, err := r.postWithHeaders(ctx, "/v1/tool.call", req.Turn, req, &result)
+	respHeaders, err := postWithHeaders(ctx, &client, "/v1/tool.call", req.Turn, req, &result)
+	if _, lost := err.(lostAnswer); lost && replaced != nil {
+		select {
+		case <-ctx.Done():
+			return contract.ToolResult{Error: ctx.Err().Error()}
+		case <-time.After(2 * time.Minute):
+		case <-replaced:
+			if ctx.Err() != nil {
+				return contract.ToolResult{Error: ctx.Err().Error()}
+			}
+			result = contract.ToolResult{}
+			respHeaders, err = postWithHeaders(ctx, r.link, "/v1/tool.call", req.Turn, req, &result)
+		}
+	}
 	if err != nil {
 		return contract.ToolResult{Error: err.Error()}
 	}
@@ -75,11 +100,11 @@ func (r *Remote) Context(ctx context.Context, turn contract.TurnID) ([]contract.
 // post sends one call pinned to the turn and decodes its answer. A refusal comes back as its message, a lost answer as an
 // unknown outcome.
 func (r *Remote) post(ctx context.Context, path string, turn contract.TurnID, body, answer any) error {
-	_, err := r.postWithHeaders(ctx, path, turn, body, answer)
+	_, err := postWithHeaders(ctx, r.link, path, turn, body, answer)
 	return err
 }
 
-func (r *Remote) postWithHeaders(ctx context.Context, path string, turn contract.TurnID, body any, answer any) (http.Header, error) {
+func postWithHeaders(ctx context.Context, client *http.Client, path string, turn contract.TurnID, body any, answer any) (http.Header, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -90,12 +115,12 @@ func (r *Remote) postWithHeaders(ctx context.Context, path string, turn contract
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(contract.TurnHeader, string(turn))
-	resp, err := r.link.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("the engine connection failed during this call, so its outcome is unknown: %w", err)
+		return nil, lostAnswer{fmt.Errorf("the engine connection failed during this call, so its outcome is unknown: %w", err)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -105,8 +130,19 @@ func (r *Remote) postWithHeaders(ctx context.Context, path string, turn contract
 		}
 		return nil, errors.New(problem.Message)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, remoteAnswerLimit)).Decode(answer); err != nil {
-		return nil, fmt.Errorf("the answer to this call was cut off, so its outcome is unknown: %w", err)
+	bodyLimit := &io.LimitedReader{R: resp.Body, N: remoteAnswerLimit}
+	if err := json.NewDecoder(bodyLimit).Decode(answer); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if bodyLimit.N == 0 {
+			return nil, errors.New("the answer exceeded the size limit, so its outcome is unknown")
+		}
+		switch err.(type) {
+		case *json.SyntaxError, *json.UnmarshalTypeError:
+			return nil, err
+		}
+		return nil, lostAnswer{fmt.Errorf("the answer to this call was cut off, so its outcome is unknown: %w", err)}
 	}
 	return resp.Header, nil
 }
