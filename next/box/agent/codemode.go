@@ -103,16 +103,18 @@ func execTool(workspace compute.Dispatcher, agent bool) compute.Tool {
 			result.Error = oldBox
 		}
 		// A box that started before exec took a command asks for code, so it gets the command as a script.
-		if command, ok := contract.ExecCommand(req.Args); ok && strings.HasPrefix(result.Error, "code is required") {
-			if agent {
-				// An agent's tools.bash takes no description and no folder.
-				delete(command, "description")
-				delete(command, "cwd")
-				if args.Cwd != "" {
-					command["command"] = "cd -- '" + strings.ReplaceAll(args.Cwd, "'", `'\''`) + "' || exit\n" + args.Command
-				}
+		if args.Command != "" && strings.HasPrefix(result.Error, "code is required") {
+			bash := map[string]any{"command": args.Command}
+			if args.Timeout != 0 {
+				bash["timeout"] = args.Timeout
 			}
-			call, err := json.Marshal(command)
+			switch {
+			case !agent:
+				bash["description"], bash["host"], bash["cwd"] = args.Title, args.Host, args.Cwd
+			case args.Cwd != "": // an agent's tools.bash takes no folder
+				bash["command"] = "cd -- '" + strings.ReplaceAll(args.Cwd, "'", `'\''`) + "' || exit\n" + args.Command
+			}
+			call, err := json.Marshal(bash)
 			if err != nil {
 				return contract.ToolResult{Error: err.Error()}
 			}

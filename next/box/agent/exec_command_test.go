@@ -197,6 +197,15 @@ func TestExecCommandInAnOlderBox(t *testing.T) {
 		if text, failed := sendTo(t, older, agent, map[string]any{"cmd": "basename \"$PWD\"", "cwd": "it's"}); failed || !strings.HasPrefix(text, "it's\n") {
 			t.Errorf("agent %v, in a folder: %v %s", agent, failed, text)
 		}
+		// Names in another case mean the same, as everywhere else.
+		text, failed = sendTo(t, older, agent, map[string]any{"Command": "touch here; sleep 60", "Cwd": "it's", "Timeout": 1})
+		if _, err := os.Stat(filepath.Join(b.scope.Dir, "it's", "here")); failed || err != nil || !strings.Contains(text, "timeout") {
+			t.Errorf("agent %v, other case: %v %v %s", agent, err, failed, text)
+		}
+		text, failed = sendTo(t, older, agent, map[string]any{"Command": "touch ran", "Host": "desktop", "Cwd": "src", "title": "Elsewhere"})
+		if agent != failed || !agent && (!strings.Contains(text, "from desktop") || b.hosted.Command != "touch ran" || b.hosted.Cwd != "src" || b.hosted.Description != "Elsewhere") {
+			t.Errorf("agent %v, on a host: %v %s %+v", agent, failed, text, b.hosted)
+		}
 		// It would ignore these fields and run the rest.
 		for _, args := range []map[string]any{
 			{"command": "touch ran", "workdir": "/elsewhere"},

@@ -146,8 +146,7 @@ func joinReply(kept, text string) string {
 func ActivityLabel(tool string, raw json.RawMessage) string {
 	if tool == contract.ExecTool {
 		if command, ok := contract.ExecCommand(raw); ok {
-			tool = "bash"
-			raw, _ = json.Marshal(command)
+			tool, raw = "bash", command
 		}
 	}
 	label := tool

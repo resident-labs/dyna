@@ -286,8 +286,7 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 					if b.Name == contract.ExecTool {
 						item.Tool = "codemode" // the app's name for a script's row
 						if command, ok := contract.ExecCommand(b.Arguments); ok {
-							data, _ := json.Marshal(command)
-							item.Tool, item.Arguments = "bash", harness.Mask(string(data))
+							item.Tool, item.Arguments = "bash", harness.Mask(string(command))
 						}
 					}
 					if item.Tool == "codemode" {

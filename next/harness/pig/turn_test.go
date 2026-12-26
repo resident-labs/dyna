@@ -119,6 +119,7 @@ func TestActivityLabel(t *testing.T) {
 		{"bash", `{"command":"uptime","description":" "}`, "bash uptime"},
 		{"exec", `{"command":"uptime","host":"hermeslab","title":"Check the load"}`, "bash on hermeslab: Check the load"},
 		{"exec", `{"cmd":"uptime"}`, "bash uptime"},
+		{"exec", `{"Command":"uptime","Host":"hermeslab"}`, "bash on hermeslab: uptime"},
 		{"exec", `{"code":"text(1)","title":"Count"}`, "exec Count"},
 		{"read", `{"path":"/a/spec.md","description":"notes"}`, "read spec.md"},
 		{"job", `{"action":"output","job":"job_1"}`, "job job_1"},

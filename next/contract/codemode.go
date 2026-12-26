@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"cmp"
 	"encoding/json"
 	"strings"
 )
@@ -8,22 +9,23 @@ import (
 // ExecTool is codemode's tool, which takes the place of bash and job for a profile with codemode on. A workflow agent has no job.
 const ExecTool = "exec"
 
-// ExecCommand gives an exec call of a shell command as the bash call it runs as. A script gives none.
-func ExecCommand(raw json.RawMessage) (map[string]any, bool) {
-	var args map[string]any
-	if json.Unmarshal(raw, &args) != nil {
+// ExecCommand gives an exec call of a shell command as the arguments of the bash call it runs as. A script gives none.
+func ExecCommand(raw json.RawMessage) (json.RawMessage, bool) {
+	var args struct {
+		Command, Cmd, Title, Description, Host, Cwd string
+		Timeout                                     int
+	}
+	if json.Unmarshal(raw, &args) != nil || strings.TrimSpace(args.Command+args.Cmd) == "" {
 		return nil, false
 	}
-	bash := map[string]any{}
-	for to, names := range map[string][]string{"command": {"command", "cmd"}, "description": {"title", "description"}, "host": {"host"}, "cwd": {"cwd"}, "timeout": {"timeout"}} {
-		for _, name := range names {
-			if value := args[name]; value != nil && value != "" {
-				bash[to] = value
-				break
-			}
-		}
-	}
-	return bash, bash["command"] != nil
+	bash, err := json.Marshal(struct {
+		Command     string `json:"command"`
+		Description string `json:"description,omitempty"`
+		Host        string `json:"host,omitempty"`
+		Cwd         string `json:"cwd,omitempty"`
+		Timeout     int    `json:"timeout,omitempty"`
+	}{cmp.Or(args.Command, args.Cmd), cmp.Or(args.Title, args.Description), args.Host, args.Cwd, args.Timeout})
+	return bash, err == nil
 }
 
 const execTools = `Your main tools are read, write, edit, todo and exec. Give exec ` + "`command`" + ` for one shell command. Everything else is a function in its ` + "`code`" + `.
