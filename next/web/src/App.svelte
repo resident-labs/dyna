@@ -956,16 +956,17 @@
       {:else if about && session && store}<AboutPanel {store} room={room} {session} switchable={attention.can("operate")} shown={panelShown} navigate={openSession} onclosed={() => openLocation(room!)} />
       {:else if store?.ready}
       {#if !tree.length}<p class="hint">No sessions yet.</p>{/if}
+      {#snippet lines(guides: boolean[], stem = false)}{#each guides as on, level (level)}<span class="guide" class:on class:turn={level === guides.length - 1} style:left="{48 + level * 24}px"></span>{/each}{#if stem}<span class="guide stem" style:left="{48 + guides.length * 24}px"></span>{/if}{/snippet}
       <div class="tree"><VirtualList bind:this={sessionList} items={sessionRows} key={treeKey}
         label="Session list" role="group" align="top" estimate={48}>
         {#snippet row(entry: SessionListRow)}
         {#if entry.kind === "new-session"}<button type="button" class="new-session" data-key={treeKey(entry)} onkeydown={walkTree}
           onclick={() => openNew("session")}><Icon name="plus" size={14} />New session</button>
         {:else if entry.kind === "heading"}<p class="group">{entry.label}{#if entry.note}<span>{entry.note}</span>{/if}</p>
-        {:else if entry.kind === "idle"}<button type="button" class="idle" data-key={treeKey(entry)} aria-expanded={entry.open} style:--depth={entry.depth} style:padding-left="{6 + entry.depth * 20}px" onkeydown={walkTree}
-          onclick={() => { if (!openIdle.delete(entry.key)) openIdle.add(entry.key); }}><Icon name="chevron" size={12} />{entry.key === "crew" ? `${entry.count} resting` : count(entry.count, "idle session")}</button>
-        {:else}{@const { session: item, depth, parent, hidden, state, dot, mark, helpers } = entry}
-        <div class="row" style:--depth={depth}>{#if parent}<button type="button" class="fold" aria-expanded={!hidden} style:left="{6 + depth * 20}px"
+        {:else if entry.kind === "idle"}<button type="button" class="idle" data-key={treeKey(entry)} aria-expanded={entry.open} style:padding-left="{6 + entry.depth * 24}px" onkeydown={walkTree}
+          onclick={() => { if (!openIdle.delete(entry.key)) openIdle.add(entry.key); }}>{@render lines(entry.guides)}<Icon name="chevron" size={12} />{entry.key === "crew" ? `${entry.count} resting` : count(entry.count, "idle session")}</button>
+        {:else}{@const { session: item, depth, parent, hidden, state, dot, mark, guides, stem } = entry}
+        <div class="row">{@render lines(guides, stem)}{#if parent}<button type="button" class="fold" aria-expanded={!hidden} style:left="{6 + depth * 24}px"
           aria-label={hidden ? `Show ${count(hidden, "session")} under ${item.name}` : `Hide the sessions under ${item.name}`}
           title={hidden ? `${count(hidden, "session")} folded` : "Fold"} onclick={() => { if (!folded.delete(item.session)) folded.add(item.session); }}
           onkeydown={event => fold(event, item.session)}><Icon name="chevron" size={12} />{#if hidden}<span>{hidden}</span>{/if}</button>{/if}
@@ -973,8 +974,8 @@
         <a class="member" data-key={item.session} href={`/r/${encodeURIComponent(room)}/s/${encodeURIComponent(item.session)}`}
           onclick={openSession} oncontextmenu={event => act(event, item.session, item.parent, new DOMRect(event.clientX, event.clientY), "start")}
           onkeydown={event => { void walkTree(event); if (parent) fold(event, item.session); }}
-          aria-current={session === item.session ? "page" : undefined} title={item.profile} style:padding-left="{34 + depth * 20 + (hidden ? String(hidden).length * 7 : 0)}px">
-          <SessionRow name={item.name} root={!item.parent} {state} {dot} line={[helpers ? count(helpers, "helper") : "", rowLine(item.session)].filter(Boolean).join(" · ")} {mark} progress={progress(store?.todos.get(item.session))} /></a>
+          aria-current={session === item.session ? "page" : undefined} title={item.profile} style:padding-left="{34 + depth * 24 + (hidden ? String(hidden).length * 7 : 0)}px">
+          <SessionRow name={item.name} root={!item.parent} {state} {dot} line={rowLine(item.session)} {mark} progress={progress(store?.todos.get(item.session))} /></a>
           {#if jobs(item.session)}<button type="button" class="watch" aria-label={`${item.name}'s background jobs, ${jobs(item.session)} running`}
             title={`${item.name}'s background jobs, ${jobs(item.session)} running`} onclick={async event => { if (!wide.current) await showPanel(false, event.detail > 0); void jobsTool?.show(item.session); }}><Icon name="terminal" /></button>{/if}
           {#if attention.can("computers") && store?.computers.has(item.session)}<button type="button" class="watch" class:open={watching === item.session} data-watch={item.session} aria-label={`Watch ${item.name}'s computer`}
@@ -1120,10 +1121,13 @@
   @media (hover: hover) { .new-session:hover { background: var(--hover); color: var(--text); } }
   .new-session:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   .row { position: relative; display: flex; align-items: center; }
-  /* Each level indents 20 px, and a guide drops from each owner's avatar center (48 px plus 20 per level) through the
-     rows under it, idle folds included, so a deep row shows whose it is. It draws over hover and selection. */
-  .row::before, .idle::before { content: ""; position: absolute; z-index: 1; top: 0; bottom: 0; left: 40px; width: calc(var(--depth) * 20px);
-    background: repeating-linear-gradient(to right, transparent 0 7.5px, var(--line) 7.5px 8.5px, transparent 8.5px 20px); pointer-events: none; }
+  /* Each level indents 24 px. A line leaves the parent's avatar at its center (48 px plus 24 per level) and turns into each
+     child's avatar, and goes on while more children follow. It draws over hover and selection. */
+  .guide { position: absolute; z-index: 1; top: 0; bottom: 0; width: 9px; pointer-events: none; }
+  .guide.on::before, .guide.turn::after, .guide.stem { border-left: 1px solid var(--muted); opacity: 0.55; }
+  .guide.on::before { content: ""; position: absolute; inset: 0 auto 0 0; }
+  .guide.turn::after { content: ""; position: absolute; box-sizing: border-box; inset: 0 0 50% 0; border-bottom: 1px solid var(--muted); border-bottom-left-radius: 6px; }
+  .guide.stem { top: calc(50% + 15px); }
   /* The chevron sits in the gutter left of the avatar. As in v1, a folded row's hidden count is part of the same
      button, but it sits on the row line beside the chevron. */
   .fold { all: unset; position: absolute; z-index: 1; top: 50%; transform: translateY(-50%); min-width: 16px; min-height: 24px; display: flex; align-items: center; justify-content: center;
