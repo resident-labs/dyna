@@ -11,6 +11,8 @@
   ];
   const comments = { key: "commentary" as const, label: "Include commentary", about: "What agents write while they work, and your direct messages" };
   let open = $state(false);
+  // A phone's keyboard changes only the height, and it goes away as the menu opens.
+  let width = window.innerWidth;
   let root: HTMLDivElement;
   let button: HTMLButtonElement | undefined = $state();
   function close(refocus: boolean) { open = false; if (refocus) button?.focus(); }
@@ -21,7 +23,7 @@
   }
 </script>
 
-<svelte:window onresize={() => close(false)} onpointerdown={event => { if (open && event.target instanceof Node && !root.contains(event.target)) close(false); }} />
+<svelte:window onresize={() => { if (window.innerWidth !== width) { width = window.innerWidth; close(false); } }} onpointerdown={event => { if (open && event.target instanceof Node && !root.contains(event.target)) close(false); }} />
 <div class="show" bind:this={root}>
   <button type="button" class="quiet open" bind:this={button} aria-haspopup="menu" aria-expanded={open} aria-label="Show: {depths.find(item => item.key === value)?.label}{phone && commentary ? ", with commentary" : ""}" title="Whose posts show"
     onclick={() => { open = !open; }} onkeydown={event => { if (event.key === "ArrowDown") { event.preventDefault(); open = true; } }}>

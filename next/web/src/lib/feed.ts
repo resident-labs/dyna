@@ -121,7 +121,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     deferred = [];
   };
   // A post to other people, its mentions or a final reply's target, starts a new run with its own name line. The owner's
-  // own posts stay one run, as their text already names whom each goes to.
+  // own posts stay one run when their text already names whom each goes to.
   const post = (key: string, seq: number, from: Principal, at: string, text: string, attachments: Attachment[], to: Principal[] = [], pending?: Pending, source?: PostSource | null, target?: string, data?: JSONData, dataAttachment?: number | null, via?: WorkflowVia | null, rooms: string[] = [], aside?: Aside) => {
     // Filter only posts, before grouping and dividers. Activity and other non-post rows always remain.
     // A DM is always the owner's own conversation, so every audience includes it.
@@ -131,7 +131,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     // The feed's read position says nothing about a DM or a comment.
     if (!aside) fresh(seq, from);
     const previous = rows.at(-1);
-    const moved = from.kind !== "owner" && previous?.kind === "post" && (previous.to.length !== to.length || (previous.rooms ?? []).join() !== rooms.join() || previous.to.some((target, i) => !sameAuthor(target, to[i])));
+    const moved = (from.kind !== "owner" || to.length > 0 && !text.includes("@")) && previous?.kind === "post" && (previous.to.length !== to.length || (previous.rooms ?? []).join() !== rooms.join() || previous.to.some((target, i) => !sameAuthor(target, to[i])));
     const first = previous?.kind !== "post" || !sameAuthor(previous.from, from) ||
       !previous.aside !== !aside || previous.aside?.dm !== aside?.dm || previous.source?.room !== source?.room || previous.target !== target || previous.via?.run !== via?.run || previous.via?.node !== via?.node || previous.via?.label !== via?.label || moved;
     rows.push({ kind: "post", key, from, at, text, data, dataAttachment, attachments, first, to, source, target, ...pending && { pending }, ...via && { via }, ...rooms.length && { rooms }, ...aside && { aside } });

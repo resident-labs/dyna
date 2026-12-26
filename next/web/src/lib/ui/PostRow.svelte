@@ -139,7 +139,7 @@
     {@const workflow = workflowLink(room, row)}
     <Avatar kind={row.from.kind} name={author} size={40} />
     <p class="name">{#if row.from.session && linked}<a href={`/r/${encodeURIComponent(row.source?.room ?? room)}/s/${encodeURIComponent(row.from.session)}`} onclick={navigate} style:--hue={hue(author)}>{author}</a>{:else}<strong class={row.from.kind} style:--hue={hue(author)}>{author}</strong>{/if}
-      <time datetime={row.at} title={fullTime(row.at)}>{formatTime(row.at)}</time>{#if to && row.from.kind !== "owner"}<PostTarget {to} />{/if}{#if aside}<span class="aside">{aside}</span>{/if}{#if workflow}<a class="via" href={workflow.href} onclick={navigate} title={workflow.label}>{workflow.label}</a>{/if}</p>
+      <time datetime={row.at} title={fullTime(row.at)}>{formatTime(row.at)}</time>{#if to && (row.from.kind !== "owner" || !row.text.includes("@"))}<PostTarget {to} />{/if}{#if aside}<span class="aside">{aside}</span>{/if}{#if workflow}<a class="via" href={workflow.href} onclick={navigate} title={workflow.label}>{workflow.label}</a>{/if}</p>
   {:else}
     <time class="follow-time" datetime={row.at} title={fullTime(row.at)}>{clock(row.at)}</time>
   {/if}

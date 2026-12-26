@@ -256,11 +256,11 @@ test("puts a turn's final reply in its home only, followed by its work row", () 
 
 test("keeps the owner's posts in one run, whoever they go to", () => {
   const root: Principal = { kind: "session", session: "r" };
-  const to = (seq: number, mentions: Principal[], from: Principal) => event(seq, { type: "post.created", body: { text: "x", home: { kind: "feed" }, mentions } }, from);
-  const runs = (from: Principal) => feedRows([to(1, [lead], from), to(2, [lead], from), to(3, [root], from), to(4, [], from)], { kind: "feed" })
+  const to = (seq: number, mentions: Principal[], from: Principal, text = mentions.length ? "@name x" : "x") => event(seq, { type: "post.created", body: { text, home: { kind: "feed" }, mentions } }, from);
+  const runs = (from: Principal) => feedRows([to(1, [lead], from), to(2, [lead], from), to(3, [root], from), to(4, [], from), to(5, [lead], from, "x")], { kind: "feed" })
     .map(row => row.kind === "post" && row.first);
-  assert.deepEqual(runs({ kind: "owner" }), [true, false, false, false]);
-  assert.deepEqual(runs({ kind: "session", session: "b" }), [true, false, true, true]);
+  assert.deepEqual(runs({ kind: "owner" }), [true, false, false, false, true]);
+  assert.deepEqual(runs({ kind: "session", session: "b" }), [true, false, true, true, true]);
 });
 
 test("names every mention and starts a new run when the mentions change", () => {
