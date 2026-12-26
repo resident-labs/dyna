@@ -243,10 +243,10 @@ func (s *Store) PostBeyond(ctx context.Context, room contract.RoomID, dm contrac
 	return err == nil, err
 }
 
-// SessionInRoom finds a session of room by ID or name, the newest if a name was used again; closed ones are found.
+// SessionInRoom finds a session of room by ID or name, as written or as mentioned, the newest if a name was used again; closed ones are found.
 // The error is sql.ErrNoRows for none.
 func (s *Store) SessionInRoom(ctx context.Context, room contract.RoomID, ref string) (contract.SessionID, error) {
 	var id contract.SessionID
-	err := s.Read().QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND (id=? OR name=?) ORDER BY id=? DESC,closed_at IS NOT NULL,created_at DESC LIMIT 1", room, ref, ref, ref).Scan(&id)
+	err := s.Read().QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND (id=? OR replace(name,' ','-')=? COLLATE NOCASE) ORDER BY id=? DESC,closed_at IS NOT NULL,created_at DESC LIMIT 1", room, ref, contract.MentionName(ref), ref).Scan(&id)
 	return id, err
 }

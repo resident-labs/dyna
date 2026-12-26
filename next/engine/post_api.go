@@ -53,6 +53,11 @@ func (s *Service) postFile(ctx context.Context, caller contract.Principal, room 
 }
 
 func (s *Service) Post(ctx context.Context, caller contract.Principal, req contract.PostRequest) (contract.PostResponse, *contract.Error) {
+	// A list shows a name with its spaces, and an agent may copy it from there.
+	req.Mentions = slices.Clone(req.Mentions)
+	for i, name := range req.Mentions {
+		req.Mentions[i] = contract.MentionName(name)
+	}
 	var source *contract.PostSource
 	if caller.Kind == contract.PrincipalSession {
 		session, err := s.store.Session(ctx, caller.Session)

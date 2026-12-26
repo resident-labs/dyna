@@ -981,7 +981,7 @@
           title={hidden ? `${count(hidden, "session")} folded` : "Fold"} onclick={() => { if (!folded.delete(item.session)) folded.add(item.session); }}
           onkeydown={event => fold(event, item.session)}><Icon name="chevron" size={12} />{#if hidden}<span>{hidden}</span>{/if}</button>{/if}
         <!-- Reserve about 7 px per hidden-count digit beside the chevron. -->
-        {#if renaming === item.session}<div class="renaming" style:padding-left="{34 + depth * 24}px"><RenameSession session={item.session} name={item.name} root={!item.parent}
+        {#if renaming === item.session}<div class="renaming" style:padding-left="{34 + depth * 24}px"><RenameSession rows={sessionRows} session={item.session} name={item.name} root={!item.parent}
           others={[...store.sessions.values()].filter(other => other.session !== item.session).map(other => other.name)} onclose={refocus => void stopRenaming(refocus)} /></div>
         {:else}<a class="member" data-key={item.session} href={`/r/${encodeURIComponent(room)}/s/${encodeURIComponent(item.session)}`}
           onclick={openSession} oncontextmenu={event => act(event, item.session, item.parent, new DOMRect(event.clientX, event.clientY), "start")}

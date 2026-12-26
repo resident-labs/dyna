@@ -2,10 +2,10 @@
   import { APIError, call } from "../client.ts";
   import { mentionOf, nameProblem } from "../name-problem.ts";
   import SessionFace from "./SessionFace.svelte";
-  // A session's row while the owner renames it. Enter or leaving the field saves, Escape keeps the old name. A name that
+  // A session's row while the owner renames it. Enter, Tab or a press elsewhere saves, Escape keeps the old name. A name that
   // can't be used stays in the field with the reason under it, and the row itself follows the engine's event.
-  let { session, name, root, others, onclose }: {
-    session: string; name: string; root: boolean; others: string[]; onclose: (refocus: boolean) => void;
+  let { session, name, root, others, rows, onclose }: {
+    session: string; name: string; root: boolean; others: string[]; rows: unknown; onclose: (refocus: boolean) => void;
   } = $props();
   // svelte-ignore state_referenced_locally
   const previous = name;
@@ -37,13 +37,24 @@
     event.stopPropagation();
     if (event.key === "Escape") close(true); else void save(true);
   }
-  function start(input: HTMLInputElement) { input.focus(); input.select(); }
+  // A status change can move the row while the owner types, and the browser then takes focus from the field. That is not
+  // leaving it: focus comes back, and nothing is saved. rows changes whenever the list does.
+  let field: HTMLInputElement | undefined, form: HTMLDivElement, moved = -Infinity;
+  $effect.pre(() => { void rows; moved = performance.now(); });
+  function blurred(event: FocusEvent) {
+    if (event.relatedTarget) { void save(false); return; }
+    requestAnimationFrame(() => {
+      if (!over && field?.isConnected && document.activeElement === document.body && performance.now() - moved < 200) field.focus();
+    });
+  }
+  function start(input: HTMLInputElement) { field = input; input.focus(); input.select(); }
 </script>
 
-<div class="rename">
+<svelte:window onpointerdown={event => { if (event.target instanceof Node && !form.contains(event.target)) void save(false); }} />
+<div class="rename" bind:this={form}>
   <SessionFace name={previous} {root} dot="idle" />
   <div class="field">
-    <input {@attach start} bind:value={value} oninput={() => { refused = ""; }} onkeydown={keys} onblur={() => void save(false)} readonly={busy} aria-label="New name for {previous}"
+    <input {@attach start} bind:value={value} oninput={() => { refused = ""; }} onkeydown={keys} onblur={blurred} readonly={busy} aria-label="New name for {previous}"
       aria-invalid={!!shown} aria-describedby={shown ? "rename-problem" : undefined} autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done" maxlength="64" />
     {#if shown}<p id="rename-problem" role="alert">{shown}</p>{/if}
   </div>

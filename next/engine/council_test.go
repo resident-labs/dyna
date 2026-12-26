@@ -440,8 +440,13 @@ func TestANameWithASpaceIsMentionedWithAHyphen(t *testing.T) {
 	if to := r.post(ari, contract.PostRequest{Text: "@Brother-Opus hello", Mentions: []string{"Brother-Opus"}}); to != r.b {
 		t.Fatalf("went to %s", to)
 	}
-	if to := r.post(as(r.c), contract.PostRequest{Text: "Hello", Mentions: []string{"Brother-Opus"}}); to != r.b {
-		t.Fatalf("went to %s", to)
+	for _, mention := range []string{"Brother-Opus", "Brother Opus", "@Brother Opus"} {
+		if to := r.post(as(r.c), contract.PostRequest{Text: "Hello", Mentions: []string{mention}}); to != r.b {
+			t.Fatalf("%q went to %s", mention, to)
+		}
+		if found, err := r.s.store.SessionInRoom(r.ctx, r.room, strings.TrimPrefix(mention, "@")); err != nil || found != r.b {
+			t.Fatalf("history of %q: %s %v", mention, found, err)
+		}
 	}
 	if problem := rename(r.c, "brother-opus"); problem == nil || problem.Code != contract.ErrConflict {
 		t.Fatalf("two agents share a mention: %v", problem)
