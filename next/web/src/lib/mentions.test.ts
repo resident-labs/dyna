@@ -5,7 +5,7 @@ import { draftMentions, matchMentions, mentionTargets, mentionToken, namesUser, 
 
 test("a text names the owner by the engine's rule", () => {
   for (const text of ["@user hi", "done.\n@user, look", "cc (@user), @lead", "> @user said so\n@user yes", "2 > 1, @user", "a `@user` @user."]) assert.ok(namesUser(text), text);
-  for (const text of ["plain text", "me@user.dev", "\\@user", "`@user`", "```\n@user\n```", "> @user said so", "a\n \t> so @user", "**@user**", "a\u00a0@user", "@user/pkg", "@users", "@User"]) assert.ok(!namesUser(text), text);
+  for (const text of ["plain text", "me@user.dev", "\\@user", "`@user`", "```\n@user\n```", "> @user said so", "a\n \t> so @user", "**@user**", "a\u00a0@user", "@user/pkg", "@users", "@User", "> @user\n@User"]) assert.ok(!namesUser(text), text);
 });
 
 test("a draft mentions open sessions by v1's rule, once each, and leaves other @text alone", () => {
