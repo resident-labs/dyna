@@ -76,9 +76,9 @@ type MethodEntry struct {
 
 // PostInput is what a caller names. A desc tag on a request field becomes that field's description in the tool schema.
 type PostInput struct {
-	Room     contract.RoomID       `json:"room" desc:"Room name or ID; defaults to yours. Only root can post plain text to another room's root in its feed."`
+	Room     contract.RoomID       `json:"room" desc:"Room name or ID; defaults to yours. Another room takes plain text from a council member only, and one free member there gets it."`
 	Text     string                `json:"text,omitempty"`
-	Mentions []string              `json:"mentions,omitempty" desc:"Sessions to address, by name or ID, or parent, children, siblings or everyone (all other open sessions in this room, only if you may address them all). You may address your parent, your siblings (your parent's other children) and everyone below them, and your own children and everyone below them; root may address any session in its room, and a workflow only its parent. The engine refuses anyone else, such as your grandparent: post to your parent to pass it on. Only root posts to another room, and only to that room's root. Omit to post to the owner."`
+	Mentions []string              `json:"mentions,omitempty" desc:"Sessions to address, by name or ID, or parent, children, siblings or everyone (all other open sessions in this room, only if you may address them all). You may address your parent, your siblings (your parent's other children) and everyone below them, and your own children and everyone below them; root may address any session in its room, and a workflow only its parent. The engine refuses anyone else, such as your grandparent: post to your parent to pass it on. A council member may also name another room, such as @language, and one free member there gets the whole post. Omit to post to the owner."`
 	Home     contract.Conversation `json:"home,omitempty" desc:"A session may name only its own DM ({kind: dm}). Default: feed with mentions; otherwise this turn's owner conversation, then the last one, then the feed."`
 	ReplyTo  contract.EventID      `json:"replyTo,omitempty"`
 	ClientID string                `json:"clientId,omitempty"`

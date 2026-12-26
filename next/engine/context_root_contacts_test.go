@@ -24,10 +24,10 @@ func TestContextRootContacts(t *testing.T) {
 				return err
 			}
 			if i < 23 {
-				fullNames = append(fullNames, fmt.Sprintf("%s:root (%s)", room, profile))
+				fullNames = append(fullNames, fmt.Sprintf("@%s (%s)", room, profile))
 			}
 			if i < 20 {
-				names = append(names, fmt.Sprintf("%s:root (%s)", room, profile))
+				names = append(names, fmt.Sprintf("@%s (%s)", room, profile))
 			}
 			if i == 23 {
 				if _, err := tx.ExecContext(ctx, `UPDATE sessions SET closed_at=1 WHERE id=?`, room); err != nil {
@@ -104,7 +104,7 @@ func TestRoomWants(t *testing.T) {
 	if problem := set(owner, " complaints about\nthe tools "); problem != nil {
 		t.Fatal(problem)
 	}
-	if got, want := show(r.root, contract.ContextContacts), "you: test\ntools:root wants: complaints about the tools\nsiblings: tools:root (test)"; got != want {
+	if got, want := show(r.root, contract.ContextContacts), "you: test\n@tools wants: complaints about the tools\nsiblings: @tools (test)"; got != want {
 		t.Fatalf("contacts = %q, want %q", got, want)
 	}
 	if got := show(r.worker, contract.ContextContacts); strings.Contains(got, "wants") {

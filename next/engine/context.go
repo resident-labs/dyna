@@ -172,7 +172,7 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 	// These come before the siblings, so a long list never cuts them.
 	for _, sibling := range data.Contacts.Siblings {
 		if sibling.Wants != "" {
-			lines = append(lines, fmt.Sprintf("%s:%s wants: %s", sibling.Room, sibling.Name, sibling.Wants))
+			lines = append(lines, fmt.Sprintf("@%s wants: %s", sibling.Room, sibling.Wants))
 		}
 	}
 	var siblings []string
@@ -184,7 +184,7 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 	for _, sibling := range data.Contacts.Siblings[:siblingLimit] {
 		name := sibling.Name
 		if sibling.Room != "" {
-			name = string(sibling.Room) + ":" + name
+			name = "@" + string(sibling.Room)
 		}
 		siblings = append(siblings, fmt.Sprintf("%s (%s)", name, sibling.Profile))
 	}

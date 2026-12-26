@@ -143,6 +143,7 @@ type PostCreated struct {
 	Data           JSONData     `json:"data,omitempty"`
 	Turn           TurnID       `json:"turn,omitempty"`
 	Mentions       []Principal  `json:"mentions,omitempty"`
+	Rooms          []RoomID     `json:"rooms,omitempty"` // the other rooms the owner named, where one member each got it
 	WorkflowStep   string       `json:"workflowStep,omitempty"`
 	Home           Conversation `json:"home"` // feed or a DM
 	ReplyTo        EventID      `json:"replyTo,omitempty"`
