@@ -3,6 +3,7 @@ package agent
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -118,10 +119,14 @@ func execTool(workspace compute.Dispatcher, agent bool) compute.Tool {
 			if err != nil {
 				return contract.ToolResult{Error: err.Error()}
 			}
-			req.Args, err = json.Marshal(map[string]any{"title": args.Title, "code": "const r = await tools.bash(" + string(call) + "); text(r.output.trimEnd()); text(`[${r.status}]`)"})
+			// Its job shows the title, or else the script, so an untitled command gives its first line.
+			line, _, _ := strings.Cut(strings.TrimSpace(args.Command), "\n")
+			req.Args, err = json.Marshal(map[string]any{"title": cmp.Or(args.Title, line), "code": "const r = await tools.bash(" + string(call) + "); text(r.output.trimEnd()); text(`[${r.status}]`)"})
 			if err != nil {
 				return contract.ToolResult{Error: err.Error()}
 			}
+			// A box answers a call ID it has seen with the first result. Root stays the model's call.
+			req.Call = "exec_" + rand.Text()
 			return workspace.Call(ctx, req)
 		}
 		return result
