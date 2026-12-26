@@ -45,7 +45,7 @@ type AccountActions struct {
 	credentials func(context.Context) ([]model.Credential, error)
 	// runtimes starts and stops governed providers' runtimes; flights counts and ends their model requests.
 	runtimes            ProviderRuntimes
-	legacyFixture       bool // Only tests replaying pre-cutover engine state admit unbound turns.
+	legacyFixture       bool // Only tests and dyna-webdev, which have no provider accounts, admit unbound turns.
 	activationHarnesses []contract.Harness
 	flights             providerFlights
 	// switchMu runs one account switch at a time; switchWait bounds how long it lets running work settle (5 minutes), and

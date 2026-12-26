@@ -4,7 +4,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -374,7 +373,7 @@ func (d devService) HostList(ctx context.Context, p contract.Principal, req cont
 	return list, problem
 }
 
-// A builder types [wait], [jobs], [fail] or [lost] in a post to script the fake turn. Seed posts read like owner messages,
+// A builder types [busy], [wait], [jobs], [fail] or [lost] in a post to script the fake turn. Seed posts read like owner messages,
 // so each seed text acts as its marker instead.
 var seeded = map[string]string{
 	"Build the feed rows.":                          "[fail]",
@@ -520,6 +519,10 @@ func (p profiles) List() []contract.Profile {
 		{Name: "deep", Provider: contract.ModelProviderAnthropic, Model: "claude-opus-5-5", Thinking: contract.ThinkingXHigh},
 		{Name: "fable", Provider: contract.ModelProviderAnthropic, Model: "claude-fable-5", Thinking: contract.ThinkingXHigh},
 		{Name: "quick", Provider: contract.ModelProviderOpenAI, Model: "gpt-6.1-mini", Thinking: contract.ThinkingOff}}
+	codemode := false
+	for i := range list {
+		list[i].Codemode = &codemode
+	}
 	if !p.empty {
 		for i := range list {
 			list[i].Taste = 8
@@ -552,7 +555,7 @@ type scripted struct {
 func (h *scripted) Start(ctx context.Context, id contract.TurnID, inputs []contract.TurnInput, started func()) (contract.TurnEnded, error) {
 	text := inputs[0].Text
 	for _, in := range inputs { // a turn can batch inputs; one with a marker wins, so the marker works in any order
-		if marked(in.Text, "[fail]") || marked(in.Text, "[jobs]") || marked(in.Text, "[wait]") || marked(in.Text, "[lost]") {
+		if marked(in.Text, "[fail]") || marked(in.Text, "[jobs]") || marked(in.Text, "[wait]") || marked(in.Text, "[lost]") || marked(in.Text, "[busy]") {
 			text = in.Text
 		}
 	}
@@ -595,12 +598,47 @@ func (h *scripted) Start(ctx context.Context, id contract.TurnID, inputs []contr
 			}()
 		}
 	}
+	// A [busy] turn writes a transcript as an agent does, so the feed's commentary can be watched arriving.
+	if marked(text, "[busy]") {
+		release := make(chan struct{})
+		h.Turns[0].Release = release
+		begin := started
+		started = func() {
+			begin()
+			go func() {
+				defer close(release)
+				h.write(ctx, id, inputs, result.Final)
+			}()
+		}
+	}
 	return h.Harness.Start(ctx, id, inputs, started)
+}
+
+// write saves a turn's transcript line by line: its inputs, a few comments with a tool each, and its final answer.
+func (h *scripted) write(ctx context.Context, id contract.TurnID, inputs []contract.TurnInput, final string) {
+	var offset int64
+	line := func(entry string, message map[string]any) {
+		data := append(mustJSON(map[string]any{"type": "message", "id": entry, "message": message}), '\n')
+		if _, err := h.box.TranscriptAppend(ctx, contract.TranscriptAppendRequest{Path: "sessions/" + string(id) + ".jsonl", Offset: offset, Bytes: data}); err != nil && ctx.Err() == nil {
+			log.Printf("append transcript: %v", err)
+		}
+		offset += int64(len(data))
+	}
+	for i, in := range inputs {
+		line(fmt.Sprintf("in%d", i), map[string]any{"role": "user", "deliveryId": fmt.Sprint(in.Delivery)})
+	}
+	for i, text := range []string{"I'll read the code first.", "The cache is skipped for large files.", "@user I found the cause: the cache is off.", "Turning it back on.", "Running the tests.", "Everything passes."} {
+		time.Sleep(700 * time.Millisecond)
+		line(fmt.Sprintf("say%d", i), map[string]any{"role": "assistant", "stopReason": "toolUse", "content": []map[string]any{
+			{"type": "text", "text": text}, {"type": "toolCall", "id": fmt.Sprintf("call%d", i), "name": "bash", "arguments": map[string]any{"command": "true"}}}})
+	}
+	line("final", map[string]any{"role": "assistant", "stopReason": "stop", "content": []map[string]any{{"type": "text", "text": final}}})
 }
 
 type boxes struct {
 	ctx     context.Context
 	st      *store.Store
+	svc     *engine.Service
 	sockets *api.Sockets
 	dir     string
 	mu      sync.Mutex
@@ -678,22 +716,66 @@ func (b *boxes) Remove(ctx context.Context, id contract.BoxID) error {
 func (b *boxes) run(ctx context.Context, id contract.BoxID) {
 	c := agent.NewClient(filepath.Join(b.dir, "boxes", string(id)+".sock"))
 	go c.Run(ctx)
-	workspace := rand.Text()
-	for _, err := c.Hello(ctx, workspace); err != nil && ctx.Err() == nil; _, err = c.Hello(ctx, workspace) { // Create returns before the box is starting.
+	current, err := b.st.Box(ctx, id)
+	if err != nil {
+		log.Printf("box %s: %v", id, err)
+		return
+	}
+	// Models run beside the engine now, and a real box only gives them a workspace. This box runs its scripted turns itself,
+	// so it says hello and opens its channel in process, as the engine's tests do.
+	caller := contract.Principal{Kind: contract.PrincipalSession, Session: current.Session}
+	refused := ""
+	for ctx.Err() == nil { // Create returns before the box is starting.
+		_, problem := b.svc.BoxHello(ctx, caller, contract.BoxHelloRequest{})
+		if problem == nil {
+			break
+		}
+		if problem.Message != refused {
+			refused = problem.Message
+			log.Printf("box %s waits: %s", id, refused)
+		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	lose := func() {
 		b.mu.Lock()
-		cancel := b.cancel[id]
-		delete(b.cancel, id)
-		b.mu.Unlock()
-		cancel()
+		defer b.mu.Unlock()
+		if ctx.Err() == nil { // The box can be stopped or removed before its loss.
+			b.cancel[id]()
+			delete(b.cancel, id)
+		}
 	}
 	// The fake harness reads no files, so a turn with an attachment has nothing to fetch.
 	attach := func(_ context.Context, input contract.TurnInput) (contract.TurnInput, error) { return input, nil }
 	runner := &agent.Runner{Harness: &scripted{box: c, lose: lose}, Sink: c, Attach: attach}
-	if err := c.Channel(ctx, "", func(m contract.BoxMessage) error { return runner.Handle(ctx, m) }, func(bool) {}); err != nil && ctx.Err() == nil {
-		log.Printf("box channel: %v", err)
+	for ctx.Err() == nil {
+		link, unlink := context.WithCancel(contract.WithComputeCoreReady(ctx, true))
+		channel, problem := b.svc.BoxChannel(link, caller, "")
+		if problem != nil {
+			unlink()
+			if ctx.Err() == nil {
+				log.Printf("box channel: %s", problem.Message)
+			}
+			return
+		}
+		// A message that meets a turn just as it ends is refused. A new channel brings it again, as for a real box.
+		for m := range channel {
+			if _, ok := m.Body.(contract.SaveDiff); ok { // A closing box has no checkout to save.
+				if _, problem := b.svc.DiffSaved(ctx, caller, contract.DiffSavedRequest{}); problem != nil {
+					log.Printf("save diff: %s", problem.Message)
+				}
+				continue
+			}
+			if err := runner.Handle(ctx, m); err != nil {
+				if ctx.Err() == nil {
+					log.Printf("box channel: %v", err)
+				}
+				break
+			}
+		}
+		unlink()
+		for range channel {
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 func fatal(err error) {
@@ -743,6 +825,8 @@ func main() {
 	b := &boxes{ctx: ctx, st: st, dir: runtime, cancel: map[contract.BoxID]context.CancelFunc{}}
 	svc := engine.New(st, b, profiles{empty: *fixture == "empty"}, time.Now)
 	fatal(svc.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"hostexec.grant": svc.HostexecGrant(), "addon.global": svc.AddonGlobal()}, time.Hour))
+	b.svc = svc
+	svc.RunTurnsWithoutAccounts()
 	svc.SetLayout(box.Layout{Data: data})
 	a := api.New(devService{
 		Service: svc, Search: websearch.New(st, time.Now, nil, nil),
