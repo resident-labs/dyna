@@ -161,7 +161,7 @@ func (s *Server) Job(ctx context.Context, call JobCall) (any, error) {
 		s.stop(j)
 		return result(j), nil
 	}
-	return s.awaitOutput(ctx, j), nil
+	return s.awaitOutput(ctx, j, true), nil
 }
 
 // AwaitEnd is a workflow worker's job output. Nothing wakes a worker, so it waits until the job ends or the call is cancelled.
@@ -182,12 +182,14 @@ func (s *Server) AwaitEnd(ctx context.Context, id contract.ShellJobID) (Result, 
 // awaitOutput returns a running job's output after waiting up to outputWait, gathering every line printed meanwhile. It
 // returns early only when the job ends or a message arrives for the session, so reading a job in a loop costs one model call
 // per wait, however much the job prints. A job that ends meanwhile is answered here and sends no notice, unless ctx ended
-// first, since nobody reads the answer then.
-func (s *Server) awaitOutput(ctx context.Context, j *job) Result {
-	j.mu.Lock()
-	j.waiting++
-	j.mu.Unlock()
-	waiting := true
+// first, since nobody reads the answer then. claims is false for a script, whose own end decides about the notice.
+func (s *Server) awaitOutput(ctx context.Context, j *job, claims bool) Result {
+	if claims {
+		j.mu.Lock()
+		j.waiting++
+		j.mu.Unlock()
+	}
+	waiting := claims
 	// leave ends the claim on the job's notice and says whether the job ended before that.
 	leave := func() bool {
 		j.mu.Lock()
@@ -260,6 +262,7 @@ func result(j *job) Result {
 		if j.end.Kind == contract.ShellJobExited {
 			out.ExitCode = &j.exit
 		}
+		out.WakeSkipped = len(j.told) > 0
 	}
 	return out
 }

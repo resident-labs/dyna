@@ -296,8 +296,12 @@ func (s *Service) ComputeAnswer(ctx context.Context, caller contract.Principal, 
 	var end struct {
 		WakeSkipped bool `json:"wake_skipped"`
 	}
-	// Another tool's structured result need not be an object.
-	if json.Unmarshal(req.Tool.Structured, &end) != nil || !end.WakeSkipped {
+	// job says so in its structured result, and a script that read a job's end in its details. Another tool's need not be an object.
+	_ = json.Unmarshal(req.Tool.Structured, &end)
+	if !end.WakeSkipped {
+		_ = json.Unmarshal(req.Tool.Details, &end)
+	}
+	if !end.WakeSkipped {
 		return contract.ComputeAnswerResponse{}, nil
 	}
 	session, err := s.store.Session(ctx, caller.Session)

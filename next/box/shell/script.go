@@ -2,8 +2,10 @@ package shell
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -13,6 +15,9 @@ import (
 
 // notifyEvery is how long a script's notify texts are collected after one was sent.
 const notifyEvery = time.Minute
+
+// followLimit is how long a script's call waits in all while the script waits for another job.
+const followLimit = 5 * time.Minute
 
 // Script is a job that runs in this process. It writes its output to out and returns its exit code; ctx ends when the job
 // is stopped.
@@ -90,6 +95,100 @@ func (s *Server) sendNotes(j *job) {
 			return
 		}
 	}
+}
+
+// ScriptJob is Job for a script, given its out. The job's own notice waits for the script: once the script has read the end,
+// its answer says so, and the job does not wake the agent as well.
+func (s *Server) ScriptJob(ctx context.Context, out io.Writer, call JobCall) (any, error) {
+	script := out.(*job)
+	j, ok := s.find(call.Job)
+	if call.Action != "output" || !ok || j == script {
+		return s.Job(ctx, call)
+	}
+	j.mu.Lock()
+	follows := !j.finished
+	if follows && !slices.Contains(j.followers, script) {
+		j.followers = append(j.followers, script)
+	}
+	j.mu.Unlock()
+	script.mu.Lock()
+	if follows {
+		script.follows = j
+	}
+	script.asking++
+	script.mu.Unlock()
+	answer := s.awaitOutput(ctx, j, false)
+	j.mu.Lock()
+	followed, ends := slices.Contains(j.followers, script), slices.Clone(j.ends)
+	j.mu.Unlock()
+	script.mu.Lock()
+	defer script.mu.Unlock()
+	script.asking--
+	if followed && !answer.Running && !slices.Contains(script.ends, j) {
+		script.ends = append(append(script.ends, j), ends...)
+	}
+	return answer, nil
+}
+
+// waitsFor is the running job that a script asked for last, or nil, and whether all the script does now is wait for it, by
+// reading its output or sleeping.
+func (j *job) waitsFor() (other *job, waits bool) {
+	j.mu.Lock()
+	other, waits = j.follows, j.asking > 0 || j.awake.IsZero()
+	j.mu.Unlock()
+	if other == nil {
+		return nil, false
+	}
+	select {
+	case <-other.done:
+		return nil, false
+	default:
+		return other, waits
+	}
+}
+
+// tellEnds adds the ends the script has read to its output, so they reach the agent whatever the script prints. A read that is
+// still open can bring another end later, which this answer does not name. The agent can read a failed job's output again.
+func (j *job) tellEnds() {
+	j.mu.Lock()
+	j.told = slices.Clone(j.ends)
+	j.mu.Unlock()
+	for _, other := range j.told {
+		again := ""
+		other.mu.Lock()
+		if other.end.Kind != contract.ShellJobExited || other.exit != 0 {
+			other.read, again = 0, ". job output shows its output again"
+		}
+		other.mu.Unlock()
+		_, _ = fmt.Fprintf(j, "[job %s: %s%s]\n", other.id, other.status(), again)
+	}
+}
+
+// told waits a moment for the scripts that asked for the ended job, and says whether one of them brings its end to the agent.
+func (s *Server) told(j *job) bool {
+	j.mu.Lock()
+	followers := slices.Clone(j.followers)
+	j.mu.Unlock()
+	if len(followers) == 0 {
+		return false
+	}
+	limit := s.cfg.After(foregroundLimit)
+	for _, script := range followers {
+		select {
+		case <-script.done:
+		case <-limit:
+			return false
+		case <-s.closed:
+			return false
+		}
+		script.mu.Lock()
+		told := !script.stopped && slices.Contains(script.told, j)
+		script.mu.Unlock()
+		if told {
+			return true
+		}
+	}
+	return false
 }
 
 // Backgrounded says whether the script's call has already been answered, given the script's out.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -233,6 +234,22 @@ func TestNotify(t *testing.T) {
 	<-b.ended
 	if got := strings.Join(b.notes, "|"); got != "one|two\nthree" {
 		t.Fatal(got)
+	}
+}
+
+// The script prints nothing of the job, and its answer still says that the job ended, so the job's own end wakes nobody.
+func TestScriptBringsTheEndOfTheJobItWaitedFor(t *testing.T) {
+	b := newScriptBox(t)
+	b.limit <- time.Time{}
+	b.run("await tools.bash({ command: 'while [ ! -e go ]; do sleep 0.05; done' })")
+	running, _ := b.jobs.Running()
+	time.AfterFunc(100*time.Millisecond, func() { _ = os.WriteFile(filepath.Join(b.dir, "go"), nil, 0o600) })
+	text, result := b.run(fmt.Sprintf("await tools.job({ action: 'output', job: %q })", running[0]))
+	if !strings.Contains(text, fmt.Sprintf("[job %s: exit 0]", running[0])) || !strings.Contains(string(result.Details), `"wake_skipped":true`) {
+		t.Fatalf("%s %s", text, result.Details)
+	}
+	if end := <-b.ended; end.Job != running[0] || !end.Silent {
+		t.Fatalf("%+v", end)
 	}
 }
 
