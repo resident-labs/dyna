@@ -494,3 +494,15 @@ func transcriptChunk(response contract.TranscriptReadResponse, value string, off
 	}
 	return response, nil
 }
+
+// TranscriptCommentary is an owner-only projection, never a way to send a post.
+func (s *Service) TranscriptCommentary(ctx context.Context, _ contract.Principal, req contract.TranscriptCommentaryRequest) (contract.TranscriptCommentaryResponse, *contract.Error) {
+	if req.Room == "" || req.FromSeq < 0 || req.After < 0 || req.ThroughSeq != 0 && req.ThroughSeq < req.FromSeq {
+		return contract.TranscriptCommentaryResponse{}, invalid("invalid room commentary range")
+	}
+	page, err := s.store.Commentary(ctx, req)
+	if err != nil {
+		return contract.TranscriptCommentaryResponse{}, failure(err)
+	}
+	return page, nil
+}

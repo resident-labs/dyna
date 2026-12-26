@@ -51,7 +51,9 @@ func parseSaid(line []byte) (said, bool) {
 		return said{}, false
 	}
 	for _, block := range blocks {
-		m.text = acp.JoinReply(m.text, block.Text)
+		if block.Type == "text" {
+			m.text = acp.JoinReply(m.text, block.Text)
+		}
 		m.working = m.working || block.Type == "toolCall"
 	}
 	return m, m.text != "" || m.working
@@ -121,6 +123,10 @@ func (s *Service) finishSaid(ctx context.Context, session store.Session, turn co
 	if err != nil {
 		return "", err
 	}
+	shown, err := s.store.ShownMessages(ctx, session.ID, turn)
+	if err != nil {
+		return "", err
+	}
 	var held unsent
 	for _, r := range ranges {
 		if strings.HasPrefix(r.Path, agentsFolder) {
@@ -151,7 +157,11 @@ func (s *Service) finishSaid(ctx context.Context, session store.Session, turn co
 				continue
 			}
 			if m, ok := parseSaid(line); ok {
-				held.next(turn, m, func(m said) { s.say(ctx, session, turn, m) })
+				held.next(turn, m, func(m said) {
+					if !shown[m.id] {
+						s.say(ctx, session, turn, m)
+					}
+				})
 			}
 		}
 		file.Close()
@@ -164,12 +174,20 @@ func (s *Service) finishSaid(ctx context.Context, session store.Session, turn co
 
 // say posts a message to the agents it names, as dyna post would. Its place in the transcript is the post's client ID.
 func (s *Service) say(ctx context.Context, session store.Session, turn contract.TurnID, m said) {
+	if m.text == "" {
+		return
+	}
 	mentions, user, err := s.reached(ctx, session, turn, m.text)
 	if err != nil {
 		log.Printf("message %s of %s: %v", m.id, session.ID, err)
 		return
 	}
 	if len(mentions) == 0 && !user {
+		// Only completed intermediate messages get here. The ordinary feed
+		// already has addressed posts and the turn's final reply.
+		if err := s.store.RecordCommentary(ctx, session, turn, m.id, m.text, s.now()); err != nil {
+			log.Printf("commentary %s of %s: %v", m.id, session.ID, err)
+		}
 		return
 	}
 	var names []string
