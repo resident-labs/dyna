@@ -13,6 +13,10 @@ func TestCrossRoomDeliverySurvivesSourceDeletion(t *testing.T) {
 	r, ctx := newDeleteRig(t)
 	r.s.providerGate.legacyFixture = true
 	source, root, _ := r.room(t, ctx, "source")
+	sender, err := r.st.Session(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	target, targetRoot, _ := r.room(t, ctx, "target")
 	sent, problem := r.s.Post(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: root}, contract.PostRequest{Room: target, Text: "hello", Mentions: []string{"root"}})
 	if problem != nil {
@@ -41,7 +45,7 @@ func TestCrossRoomDeliverySurvivesSourceDeletion(t *testing.T) {
 				t.Fatalf("events: %v %v", events, err)
 			}
 			frame, _, err := r.s.inputFrame(ctx, targetRoot, events[0], contract.Delivery{Surface: input.Surface, Reply: input.Reply})
-			if err != nil || !strings.HasPrefix(frame, "[Dyna] 00:16 UTC. From your sibling source:root, in the room feed.") || input.Reply.Kind != contract.ReplyPost {
+			if err != nil || !strings.HasPrefix(frame, "[Dyna] 00:16 UTC. From your sibling source:"+sender.Name+", in the room feed.") || input.Reply.Kind != contract.ReplyPost {
 				t.Fatalf("replay %v: %s %v %+v", replay, frame, err, input)
 			}
 		}

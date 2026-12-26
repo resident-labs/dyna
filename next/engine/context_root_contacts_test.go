@@ -66,7 +66,7 @@ func TestContextRootContacts(t *testing.T) {
 	}
 	// Other rooms' contacts are only exposed to roots, not their workers.
 	res, problem := r.s.ContextSnapshot(ctx, r.worker, contract.ContextSnapshotRequest{Section: contract.ContextContacts})
-	if problem != nil || len(res.Sections) != 1 || res.Sections[0].Text != "you: test\nparent: root (test)" {
+	if problem != nil || len(res.Sections) != 1 || res.Sections[0].Text != "you: test\nparent: "+r.parentName(t)+" (test)" {
 		t.Fatalf("worker contacts = %+v, %v", res, problem)
 	}
 }

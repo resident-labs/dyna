@@ -21,6 +21,7 @@ type navRig struct {
 	s            *Service
 	ctx          context.Context
 	roomA, roomB contract.RoomID
+	bName        string
 	a, b         contract.Principal
 	feedA, feedB contract.EventID
 	dmA, dmB     contract.EventID
@@ -38,7 +39,7 @@ func newNavRig(t *testing.T) navRig {
 	}
 	r.roomB = other.Room
 	var rootB contract.SessionID
-	if err := s.store.Read().QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND parent IS NULL", r.roomB).Scan(&rootB); err != nil {
+	if err := s.store.Read().QueryRowContext(ctx, "SELECT id,name FROM sessions WHERE room=? AND parent IS NULL", r.roomB).Scan(&rootB, &r.bName); err != nil {
 		t.Fatal(err)
 	}
 	r.a = contract.Principal{Kind: contract.PrincipalSession, Session: workerA}
@@ -198,9 +199,9 @@ func TestSearchLimitsPagingAndFrom(t *testing.T) {
 	if e != nil || own.Total != 1 || own.Posts[0].ID != r.dmA || own.Posts[0].From != "owner" {
 		t.Fatalf("from owner: %+v %v", own, e)
 	}
-	b, e := r.s.SearchPosts(r.ctx, r.a, contract.SearchRequest{Query: "zebra", From: "root"})
+	b, e := r.s.SearchPosts(r.ctx, r.a, contract.SearchRequest{Query: "zebra", From: r.bName})
 	if e != nil || b.Total != 1 || b.Posts[0].ID != r.feedB {
-		t.Fatalf("from root: %+v %v", b, e)
+		t.Fatalf("from %s: %+v %v", r.bName, b, e)
 	}
 }
 
@@ -379,7 +380,7 @@ func TestPostForwardQuotesOriginalAndWrapsOutsideText(t *testing.T) {
 	}
 	got, _ := r.s.HistoryRead(r.ctx, r.a, contract.HistoryReadRequest{Post: sent.Event})
 	text := got.Posts[0].Text
-	if !strings.HasPrefix(text, "> **Forwarded from root in other** · ") || !strings.Contains(text, "UTC\n>\n> <outside source=\"room other\" author=\"root\">\n> zebra feed in b\n> </outside>") || !strings.HasSuffix(text, "\n\nmy note") {
+	if !strings.HasPrefix(text, "> **Forwarded from "+r.bName+" in other** · ") || !strings.Contains(text, "UTC\n>\n> <outside source=\"room other\" author=\""+r.bName+"\">\n> zebra feed in b\n> </outside>") || !strings.HasSuffix(text, "\n\nmy note") {
 		t.Fatalf("forwarded text:\n%s", text)
 	}
 	// A post of the sender's own room is not outside text.
@@ -545,7 +546,7 @@ func TestForwardedTextCannotCloseTheOutsideBlock(t *testing.T) {
 
 func TestOtherRoomsTextInSearchAndHistoryIsOutsideText(t *testing.T) {
 	r := newNavRig(t)
-	wantB := `<outside source="room other" author="root">`
+	wantB := `<outside source="room other" author="` + r.bName + `">`
 	search, e := r.s.SearchPosts(r.ctx, r.a, contract.SearchRequest{Query: "zebra"})
 	if e != nil {
 		t.Fatal(e)
