@@ -192,6 +192,19 @@ func TestCLIMutations(t *testing.T) {
 	}
 }
 
+// The query is what gh pr merge sends first, so its refusal is the one an agent reads.
+func TestCLIMergeSaysWhoCanMerge(t *testing.T) {
+	g, _ := newGuard()
+	w := cliCall(g, grantOf("acme/app", everyGroup...), "POST", "/graphql", `{"query":"query{repository(owner:\"acme\",name:\"app\"){pullRequest(number:7){id isInMergeQueue}}}"}`)
+	var refused struct{ Message, Reason string }
+	if err := json.Unmarshal(w.Body.Bytes(), &refused); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 403 || refused.Reason != string(contract.GitHubWriteMerge) || !strings.Contains(refused.Message, "council member") || strings.Contains(refused.Message, "githubWrites") {
+		t.Fatalf("got %d %+v", w.Code, refused)
+	}
+}
+
 func TestCLIUpstreamBoundary(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

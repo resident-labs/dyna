@@ -44,6 +44,9 @@ type Refusal struct {
 }
 
 func (r *Refusal) Error() string {
+	if r.Reason == contract.GitHubWriteMerge {
+		return r.Detail // no setting changes it
+	}
 	return fmt.Sprintf("%s (room setting githubWrites: %s)", r.Detail, r.Reason)
 }
 
