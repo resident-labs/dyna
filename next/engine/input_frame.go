@@ -228,6 +228,19 @@ func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID,
 	switch delivery.Surface {
 	case contract.SurfaceFeed:
 		surface = "in the room feed"
+		if len(post.Rooms) > 0 {
+			reader, err := s.store.Session(ctx, viewer)
+			if err != nil {
+				return "", nil, err
+			}
+			if reader.Room != event.Room {
+				name, err := s.store.RoomNameOf(ctx, event.Room)
+				if err != nil {
+					return "", nil, err
+				}
+				surface = "in the feed of room " + name
+			}
+		}
 	case contract.SurfaceDM:
 		surface = "in your DM"
 	case contract.SurfaceSession:

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
@@ -175,16 +176,20 @@ func (s *Service) say(ctx context.Context, session store.Session, turn contract.
 	for _, to := range mentions {
 		names = append(names, to.name)
 	}
+	if user {
+		names = append(names, "user")
+	}
 	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}
 	if _, problem := s.Post(ctx, caller, contract.PostRequest{Room: session.Room, Text: m.text, Mentions: names, ClientID: store.SaidPrefix + string(turn) + ":" + m.id, Said: true}); problem != nil {
 		log.Printf("message %s of %s: %s", m.id, session.ID, problem.Message)
 	}
 }
 
-// mention is a name in a text and the other sessions it stands for.
+// mention is a name in a text and the other sessions it stands for, or the other room whose council gets the text.
 type mention struct {
 	name     string
 	sessions []contract.SessionID
+	room     contract.RoomID
 }
 
 // named finds whom text names, and whether it names the user. A name nobody has is plain text.
@@ -209,6 +214,7 @@ func (s *Service) named(ctx context.Context, session store.Session, text string)
 				continue
 			}
 			ids := map[string]contract.SessionID{}
+			var other contract.RoomID
 			if address.Kind == room.AddressName {
 				found, err := s.store.SessionByName(ctx, session.Room, name)
 				if errors.Is(err, store.ErrNotFound) {
@@ -219,20 +225,50 @@ func (s *Service) named(ctx context.Context, session store.Session, text string)
 				}
 				if tree.Has(found.ID) {
 					ids[name] = found.ID
+				} else if other, err = s.otherRoom(ctx, session.Room, name); err != nil {
+					return nil, false, err
 				}
 			}
 			sessions, _ := tree.Resolve(session.ID, address, ids)
 			sessions = slices.DeleteFunc(sessions, func(id contract.SessionID) bool { return id == session.ID })
-			if len(sessions) == 0 {
+			if len(sessions) == 0 && other == "" {
 				continue
 			}
-			if !slices.ContainsFunc(mentions, func(m mention) bool { return m.name == name }) {
-				mentions = append(mentions, mention{name, sessions})
+			if !slices.ContainsFunc(mentions, func(m mention) bool { return m.name == name || other != "" && m.room == other }) {
+				mentions = append(mentions, mention{name, sessions, other})
 			}
 			break
 		}
 	}
 	return mentions, user, nil
+}
+
+// otherRoom is the other open room that name means, or nothing. The caller has found no open session here with that name. One
+// that closed within a day still keeps it, so that a message meant for it never leaves the room.
+func (s *Service) otherRoom(ctx context.Context, own contract.RoomID, name string) (contract.RoomID, error) {
+	if had, err := s.store.HadName(ctx, own, name, s.now().Add(-24*time.Hour)); err != nil || had {
+		return "", err
+	}
+	id, err := s.store.RoomByName(ctx, contract.RoomName(name))
+	if errors.Is(err, store.ErrNotFound) || id == own {
+		return "", nil
+	}
+	return id, err
+}
+
+// roomNamed is the other room that a whole mention names, or nothing.
+func (s *Service) roomNamed(ctx context.Context, own contract.RoomID, mention string) (contract.RoomID, error) {
+	address, err := room.ParseAddress("@" + strings.TrimPrefix(mention, "@"))
+	if err != nil || address.Kind != room.AddressName || address.Room != "" {
+		return "", nil
+	}
+	if _, err := s.store.SessionByName(ctx, own, address.Name); !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	if _, err := s.store.Session(ctx, contract.SessionID(address.Name)); !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	return s.otherRoom(ctx, own, address.Name)
 }
 
 // reached is whom a message of a turn goes to. A turn that reads Discord names nobody: its text answers people outside, whose
@@ -248,7 +284,8 @@ func (s *Service) reached(ctx context.Context, session store.Session, turn contr
 	var reached []mention
 	var refused []string
 	for _, to := range mentions {
-		ok := true
+		// Only a member writes to another room.
+		ok := to.room == "" || session.Root
 		for _, id := range to.sessions {
 			reach, err := s.store.Reaches(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}, id)
 			if err != nil {
@@ -280,9 +317,19 @@ func (s *Service) namedReplies(ctx context.Context, session store.Session, turn 
 		return nil, err
 	}
 	var replies []contract.FinalReply
+	var rooms []string
 	for _, to := range mentions {
+		if to.room != "" {
+			rooms = append(rooms, to.name)
+		}
 		for _, id := range to.sessions {
 			replies = append(replies, contract.FinalReply{Reply: contract.ReplyChannel{Kind: contract.ReplyFinal, Target: contract.Principal{Kind: contract.PrincipalSession, Session: id}, Home: contract.Conversation{Kind: contract.ConversationFeed}}})
+		}
+	}
+	if len(rooms) > 0 {
+		caller := contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}
+		if _, problem := s.Post(ctx, caller, contract.PostRequest{Room: session.Room, Text: last, Mentions: rooms, ClientID: store.SaidPrefix + string(turn) + ":last", Said: true}); problem != nil {
+			log.Printf("last message of %s to %v: %s", session.ID, rooms, problem.Message)
 		}
 	}
 	if user {

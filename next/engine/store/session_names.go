@@ -61,7 +61,8 @@ func checkNameFree(ctx context.Context, tx *sql.Tx, room contract.RoomID, name s
 }
 
 // freeName picks a first name for a session. A name the room never used comes first, so an old post's name keeps meaning one
-// agent for as long as possible, then the one that no open session has or had for the longest time.
+// agent for as long as possible, then the one that no open session has or had for the longest time. The name of an open room is
+// never picked, since it would hide that room from this one.
 func freeName(ctx context.Context, tx *sql.Tx, id contract.RoomID) (string, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT name,old_name,closed_at FROM sessions WHERE room=?", id)
 	if err != nil {
@@ -81,6 +82,21 @@ func freeName(ctx context.Context, tx *sql.Tx, id contract.RoomID) (string, erro
 		}
 	}
 	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	taken, err := tx.QueryContext(ctx, "SELECT name FROM rooms WHERE state='open'")
+	if err != nil {
+		return "", err
+	}
+	defer taken.Close()
+	for taken.Next() {
+		var name string
+		if err := taken.Scan(&name); err != nil {
+			return "", err
+		}
+		open[strings.ToLower(name)] = true
+	}
+	if err := taken.Err(); err != nil {
 		return "", err
 	}
 	names := slices.Clone(room.FirstNames)

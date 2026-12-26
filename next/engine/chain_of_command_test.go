@@ -64,7 +64,7 @@ func TestMentionOutsideChainIsRefused(t *testing.T) {
 		{kid, "worker", "@cousin", kidLine},
 		{kid, "worker", string(cousin), kidLine},
 		{kid, "worker", "@elsewhere:root", kidLine},
-		{root, "worker", "@elsewhere:root", "you can message sessions under you, and another room's root with dyna post --room ROOM and no mention; a post here that mentions no session goes to the owner."},
+		{root, "worker", "@elsewhere:root", "you can message any session in this room, and another room by its name, such as @ROOM; a post that names nobody goes to the owner."},
 	} {
 		// The mention in reach beside the refused one is not reached either.
 		_, problem := s.Post(ctx, asSession(c.from), contract.PostRequest{Room: room, Text: "hello", Mentions: []string{"@" + c.beside, c.mention}})
