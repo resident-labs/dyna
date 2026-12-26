@@ -3,6 +3,7 @@
   import DOMPurify from "dompurify";
   import InlineVisual from "./InlineVisual.svelte";
   import { messageBlocks, parse, renderOnce, showMentions, showTextLinks } from "../markdown.ts";
+  import { namesUser } from "../mentions.ts";
   import { withCopyButtons } from "../codeCopy.ts";
   import { highlight } from "../highlight.ts";
   import { hue } from "../identity.ts";
@@ -54,13 +55,15 @@
 
 <script lang="ts">
   // A file preview is not chat, so it disables app-specific autolinks.
-  let { text, rhythm, mentions = true, references = true, source }: { text: string; rhythm?: "thread"; mentions?: boolean; references?: boolean; source?: MessageSource } = $props();
+  let { text, rhythm, mentions = true, references = true, source, elsewhere = false }: { text: string; rhythm?: "thread"; mentions?: boolean; references?: boolean; source?: MessageSource; elsewhere?: boolean } = $props();
   const links = mentionLinks();
   const openPath = pathLinks();
+  // In a post from another room, @user is not for the owner.
+  let toOwner = $derived(source?.from.kind === "session" && !elsewhere && namesUser(text));
   let blocks = $derived((references ? messageBlocks(text) : [{ markdown: text }]).map(block => {
     if (!("markdown" in block)) return block;
     const parts = render(block.markdown);
-    const mentioned = parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : undefined, links().rooms, source?.from.kind === "owner");
+    const mentioned = parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : undefined, links().rooms, toOwner);
     return { prose: showTextLinks(mentioned, { room: source ? links().room : undefined, references }) };
   }));
   let container: HTMLDivElement;

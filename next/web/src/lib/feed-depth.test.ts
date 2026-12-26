@@ -39,9 +39,10 @@ test("an agent's post that names @user is addressed to the owner, so every audie
   const events = [
     said(1, "@user it's fixed"), said(2, "@user @worker it's fixed", [session("worker")]), said(3, "write `@user` for her", [session("worker")]),
     said(4, "@user from elsewhere", [session("worker")], { source: { room: "room-b", roomName: "b" } }), { ...said(5, "@user me"), from: owner },
+    said(6, "> @user quote\n\nOn it", [session("worker")]),
   ];
   const to = (mode: FeedDepth) => feedRows(events, { kind: "feed" }, [], 0, new Set(), { mode, depths }).flatMap(row => row.kind === "post" ? [[row.text.slice(0, 12), row.to]] : []);
-  assert.deepEqual(to("all").map(([, to]) => to), [[owner], [owner, session("worker")], [session("worker")], [session("worker")], []]);
+  assert.deepEqual(to("all").map(([, to]) => to), [[owner], [owner, session("worker")], [session("worker")], [session("worker")], [], [session("worker")]]);
   assert.deepEqual(to("root").map(([text]) => text), ["@user it's f", "@user @worke", "@user me"]);
 });
 
