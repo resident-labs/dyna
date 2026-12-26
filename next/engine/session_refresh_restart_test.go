@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
@@ -12,21 +11,21 @@ import (
 )
 
 // refreshedNotices reads the refresh restart notices stored for a session, each with whether its delivery wakes.
-func refreshedNotices(t *testing.T, s *Service, ctx context.Context, sid contract.SessionID) (wakes []bool, openGoals []bool) {
+func refreshedNotices(t *testing.T, s *Service, ctx context.Context, sid contract.SessionID) (wakes []bool, lists []bool) {
 	t.Helper()
-	rows, err := s.store.Read().QueryContext(ctx, `SELECT d.wake, coalesce(json_extract(CAST(e.body AS TEXT),'$.openGoal'),0) FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_id=? AND e.type='session.restarted' AND json_extract(CAST(e.body AS TEXT),'$.refreshed')=1 ORDER BY d.seq`, sid)
+	rows, err := s.store.Read().QueryContext(ctx, `SELECT d.wake, coalesce(json_extract(CAST(e.body AS TEXT),'$.unfinished'),0) FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_id=? AND e.type='session.restarted' AND json_extract(CAST(e.body AS TEXT),'$.refreshed')=1 ORDER BY d.seq`, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var wake, goal bool
-		if err := rows.Scan(&wake, &goal); err != nil {
+		var wake, unfinished bool
+		if err := rows.Scan(&wake, &unfinished); err != nil {
 			t.Fatal(err)
 		}
-		wakes, openGoals = append(wakes, wake), append(openGoals, goal)
+		wakes, lists = append(wakes, wake), append(lists, unfinished)
 	}
-	return wakes, openGoals
+	return wakes, lists
 }
 
 // StopStale leaves a ready snapshot with want=stop until the lifecycle worker
@@ -72,20 +71,14 @@ func TestRefreshDuringStaleStopObservesUpdate(t *testing.T) {
 }
 
 // A refresh while a turn runs stops the box once the turn ends, and the engine starts it again by itself, whoever asked: one
-// notice for that start, which wakes the session whether or not it holds a goal, and says to continue only with an open goal.
+// notice for that start, which wakes the session whether or not its list has steps left, and says to continue only when it does.
 func TestRefreshRestartsTheBoxAfterItsTurn(t *testing.T) {
 	for _, byOwner := range []bool{true, false} {
-		for _, goal := range []bool{true, false} {
-			t.Run(fmt.Sprintf("owner=%v goal=%v", byOwner, goal), func(t *testing.T) {
+		for _, unfinished := range []bool{true, false} {
+			t.Run(fmt.Sprintf("owner=%v unfinished=%v", byOwner, unfinished), func(t *testing.T) {
 				s, host, room, sid, ctx := staleSession(t)
-				// The session was started with a goal; without one, it has ended.
-				if !goal {
-					if err := s.store.Write(ctx, func(tx *sql.Tx) error {
-						_, err := tx.Exec(`UPDATE goals SET state='done' WHERE session=?`, sid)
-						return err
-					}); err != nil {
-						t.Fatal(err)
-					}
+				if unfinished {
+					sqlExec(t, s.store, `INSERT INTO todos(session,steps) VALUES(?,'[{"text":"a","state":"open"}]')`, sid)
 				}
 				turn := openTurn(t, s, ctx, room, sid, "turn_open")
 				turns, disconnect := connectBox(t, s, ctx, sid, newBinary)
@@ -112,9 +105,9 @@ func TestRefreshRestartsTheBoxAfterItsTurn(t *testing.T) {
 				if host.starts != 1 || stateOf(t, s, ctx, sid) != contract.BoxStarting {
 					t.Fatalf("starts=%d state=%s, want the engine to start the box again", host.starts, stateOf(t, s, ctx, sid))
 				}
-				wakes, openGoals := refreshedNotices(t, s, ctx, sid)
-				if len(wakes) != 1 || !wakes[0] || len(openGoals) != 1 || openGoals[0] != goal {
-					t.Fatalf("wakes=%v open goals=%v, want one waking notice", wakes, openGoals)
+				wakes, lists := refreshedNotices(t, s, ctx, sid)
+				if len(wakes) != 1 || !wakes[0] || len(lists) != 1 || lists[0] != unfinished {
+					t.Fatalf("wakes=%v unfinished=%v, want one waking notice", wakes, lists)
 				}
 				passLifecycle(t, s, ctx)
 				if wakes, _ := refreshedNotices(t, s, ctx, sid); len(wakes) != 1 {

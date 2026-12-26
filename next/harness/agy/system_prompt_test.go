@@ -132,7 +132,7 @@ func TestSilentCheckpointRestoresInstructionsOnAcceptedPrompt(t *testing.T) {
 	}
 	sections := []contract.ContextSection{
 		{Key: contract.ContextSkills, Text: "available: audit"},
-		{Key: contract.ContextGoal, Text: "finish work"},
+		{Key: contract.ContextTodos, Text: "finish work"},
 		{Key: contract.ContextLoadedSkills, Text: "stale skill"},
 	}
 	h.SetPromptSections(ctx, sections)
@@ -148,7 +148,7 @@ func TestSilentCheckpointRestoresInstructionsOnAcceptedPrompt(t *testing.T) {
 		if restores != want || strings.Contains(got, "stale skill") || strings.Contains(got, "[Context update]") || strings.Contains(got, c.SessionPrefix) {
 			t.Fatalf("restores=%d, prompt=%s", restores, got)
 		}
-		for _, part := range []string{"<dyna_instructions>\nYour role: root", "<project_context>", project, "current project rules", "<skills>\navailable: audit", "<loaded_skills>\nfresh skill", "<dyna_goal>\nfinish work", "<user_request>"} {
+		for _, part := range []string{"<dyna_instructions>\nYour role: root", "<project_context>", project, "current project rules", "<skills>\navailable: audit", "<loaded_skills>\nfresh skill", "<dyna_todos>\nfinish work", "<user_request>"} {
 			if strings.Count(got, part) != 1 {
 				t.Fatalf("expected %q once in %s", part, got)
 			}
@@ -178,7 +178,7 @@ func TestSilentCheckpointRestoresInstructionsOnAcceptedPrompt(t *testing.T) {
 	sections[1].Text, sections[2].Text = "next goal", "fresh skill"
 	h.SetPromptSections(ctx, sections)
 	start(t, h, "resumed", input(5, "say resumed"))
-	if got := lastPrompt(t, r); restores != 2 || !strings.Contains(got, "[Context update]\nChanged section dyna_goal:") || strings.Contains(got, "<dyna_instructions>") {
+	if got := lastPrompt(t, r); restores != 2 || !strings.Contains(got, "[Context update]\nChanged section dyna_todos:") || strings.Contains(got, "<dyna_instructions>") {
 		t.Fatal(restores, got)
 	}
 	sections[1].Text = "finish work"
@@ -234,7 +234,7 @@ func TestPiGAndAgySendTheSameHeadAndDelta(t *testing.T) {
 	for i, name := range []string{"first", "second"} {
 		if i == 1 {
 			sections[1].Text = "available: other"
-			sections[3] = contract.ContextSection{Key: contract.ContextGoal, Text: "new goal"}
+			sections[3] = contract.ContextSection{Key: contract.ContextTodos, Text: "new goal"}
 			sections[4].Text = c.SessionPrefix + "\n\nYour role: worker"
 		}
 		in := input(int64(i+1), "say "+name)

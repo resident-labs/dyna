@@ -5,13 +5,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
-	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -20,8 +19,7 @@ import (
 // carries the result instead.
 
 const (
-	pigResultTool = "StructuredOutput"
-	acpResultTool = "dyna.structured_output"
+	resultTool = "StructuredOutput"
 	// schemaAttempts is how many turns an agent with a schema gets if it stops without a result.
 	schemaAttempts = 3
 	// stepResultBytes bounds what one result stores. The rest of a long output belongs in a file in the tree.
@@ -49,7 +47,7 @@ type resultTurns struct {
 
 // runForResult runs the agent's turn, and with a schema further turns until one gives a result that validates, up to
 // schemaAttempts in all; each further turn tells the agent why its result was not accepted. It stops when ctx ends.
-func runForResult(ctx context.Context, schema *jsonschema.Schema, prompt, tool string, start func(text string) (contract.TurnEnded, error)) (out resultTurns) {
+func runForResult(ctx context.Context, schema *jsonschema.Schema, prompt string, start func(text string) (contract.TurnEnded, error)) (out resultTurns) {
 	input := prompt
 	for turns := 1; ; turns++ {
 		out.ended, out.err = start(input)
@@ -64,7 +62,7 @@ func runForResult(ctx context.Context, schema *jsonschema.Schema, prompt, tool s
 		if schema == nil || out.value != nil || out.err != nil || context.Cause(ctx) != nil || (ended.Outcome != contract.TurnCompleted && ended.Outcome != contract.TurnFailed) {
 			return out
 		}
-		out.problem = "the worker ended without a " + tool + " call or a closing message"
+		out.problem = "the worker ended without a " + resultTool + " call or a closing message"
 		// Don't read the combined Final or truncated text. A steer can follow a complete reply, so check those replies
 		// even when the last model request failed or hit its output limit.
 		for i, text := range slices.Backward(ended.ClosingTexts) {
@@ -85,14 +83,14 @@ func runForResult(ctx context.Context, schema *jsonschema.Schema, prompt, tool s
 		}
 		input = "Your result was not accepted: " + out.problem + ".\n\n"
 		if tooLarge {
-			input += "The result is too large to return directly. Write it to a file in your working folder and return its path with " + tool + ", in the shape the schema allows."
+			input += "The result is too large to return directly. Write it to a file in your working folder and return its path with " + resultTool + ", in the shape the schema allows."
 		} else {
-			input += "Call " + tool + " with a result matching the schema."
+			input += "Call " + resultTool + " with a result matching the schema."
 		}
 	}
 }
 
-func structuredOutput(schema *jsonschema.Schema) *extension.ToolDefinition {
+func structuredOutput(schema *jsonschema.Schema) compute.Tool {
 	// Providers don't accept the full JSON Schema dialect that workflow scripts can use,
 	// so keep the wrapper minimal while hinting a single top-level type when present.
 	// Avoid bare {"type":"object"} here: Antigravity's schema cleaner injects a synthetic
@@ -111,12 +109,13 @@ func structuredOutput(schema *jsonschema.Schema) *extension.ToolDefinition {
 			}
 		}
 	}
-	return &extension.ToolDefinition{
-		Name:        pigResultTool,
+	return compute.Tool{ToolDefinition: extension.ToolDefinition{
+		Name:        resultTool,
 		Exposure:    extension.ToolExposureModelOnly, // a nested call can't end the worker's turn
 		Description: "Return your final answer in result, matching the workflow step's schema. A valid call ends the step; if the call reports a validation error, fix it and call again.",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"result":` + resultType + `},"required":["result"],"additionalProperties":false}`),
-		// Unwrap a string-encoded JSON result before PiG validates against Parameters.
+		// Antigravity adds toolSummary to a call's arguments, so unknown fields are allowed.
+		Parameters: json.RawMessage(`{"type":"object","properties":{"result":` + resultType + `},"required":["result"]}`),
+		// Unwrap a string-encoded JSON result before the server validates against Parameters.
 		PrepareArguments: func(raw json.RawMessage) (json.RawMessage, error) {
 			var obj map[string]json.RawMessage
 			if json.Unmarshal(raw, &obj) != nil {
@@ -144,34 +143,22 @@ func structuredOutput(schema *jsonschema.Schema) *extension.ToolDefinition {
 			}
 			return out, nil
 		},
-		Execute: func(_ context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
-			var input struct {
-				Result json.RawMessage `json:"result"`
-			}
-			if err := json.Unmarshal(args, &input); err != nil {
-				return extension.AgentToolResult{}, err
-			}
-			if input.Result == nil {
-				return extension.AgentToolResult{}, errors.New("put your answer in the result argument")
-			}
-			data, err := validateResult(schema, input.Result)
-			if err != nil {
-				var encoded string
-				if json.Unmarshal(input.Result, &encoded) == nil {
-					if decoded, err2 := validateResult(schema, []byte(encoded)); err2 == nil {
-						data, err = decoded, nil
-					}
-				}
-			}
-			if err != nil {
-				return extension.AgentToolResult{}, err
-			}
-			return extension.AgentToolResult{
-				Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "Accepted."}},
-				Details: data,
-			}, nil
-		},
-	}
+	}, Run: func(_ context.Context, req contract.ToolRequest) contract.ToolResult {
+		var input struct {
+			Result json.RawMessage `json:"result"`
+		}
+		if err := json.Unmarshal(req.Args, &input); err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+		if input.Result == nil {
+			return contract.ToolResult{Error: "put your answer in the result argument"}
+		}
+		data, err := validateResult(schema, input.Result)
+		if err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+		return contract.ToolResult{Content: textContent("Accepted."), Details: data}
+	}}
 }
 
 func validateResult(schema *jsonschema.Schema, raw []byte) (json.RawMessage, error) {

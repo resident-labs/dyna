@@ -33,6 +33,8 @@ type Server struct {
 	Workspace string
 	Dir       string // the session's checkout, where a call with no folder of its own runs
 	AgentDir  string // PiG's agent folder, whose AGENTS.md and skills a session's prompt shows
+	// RoomTools names the room's shared MCP tools.
+	RoomTools func() []string
 	// Attach stores an input's files in the box, where the tools read them.
 	Attach func(context.Context, contract.TurnInput) (contract.TurnInput, error)
 	// Post sends a workflow agent's post to its parent, its paths read from dir.
@@ -115,9 +117,7 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 				if call.Tool.Tool == "post" && scope.Agent != "" {
 					result = s.post(runCtx, scope, *call.Tool)
 				} else {
-					toolReq := *call.Tool
-					toolReq.CanEndTurn = call.CanEndTurn
-					result = s.Executor.Call(runCtx, scope, toolReq)
+					result = s.Executor.Call(runCtx, scope, *call.Tool)
 				}
 				data, _ := json.Marshal(result)
 				s.mu.Lock()
@@ -170,6 +170,11 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 			sections, err := promptContext(ctx, s.AgentDir, scope.Dir)
 			if err != nil {
 				answer.Error = &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
+			}
+			if s.RoomTools != nil {
+				if tools := s.RoomTools(); len(tools) > 0 {
+					sections = append(sections, contract.ContextSection{Key: contract.ContextRoomTools, Text: roomToolsText(tools)})
+				}
 			}
 			answer.Context = sections
 			return true

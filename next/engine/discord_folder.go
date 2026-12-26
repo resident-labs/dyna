@@ -38,7 +38,7 @@ func (s *Service) discordFolderRoute(ctx context.Context, caller contract.Princi
 		if err != nil {
 			return store.DiscordRoute{}, "", failure(err)
 		}
-		if tree.Root() != caller.Session {
+		if !tree.IsMember(caller.Session) {
 			return store.DiscordRoute{}, "", forbidden()
 		}
 		roomID = session.Room

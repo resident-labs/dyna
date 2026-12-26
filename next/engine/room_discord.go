@@ -10,6 +10,7 @@ import (
 	"github.com/resident-labs/dyna/engine/credential"
 	"github.com/resident-labs/dyna/engine/discord"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/room"
 	"net/http"
 	"slices"
 	"strings"
@@ -160,11 +161,16 @@ func (s *Service) RoomDiscord(ctx context.Context, caller contract.Principal, re
 				s.discordDirectory.Apply("CHANNEL_CREATE", result.Body)
 			}
 		}
-		name := req.Session
-		if name == "" {
-			name = "root"
+		tree, err := s.store.RoomTree(ctx, room)
+		if err != nil {
+			return contract.RoomDiscordResponse{}, failure(err)
 		}
-		session, err := s.store.SessionByName(ctx, room, name)
+		var session store.Session
+		if req.Session == "" || req.Session == "root" || req.Session == "council" {
+			session, err = s.store.Session(ctx, tree.Root())
+		} else {
+			session, err = s.store.SessionByName(ctx, room, req.Session)
+		}
 		if err != nil {
 			return contract.RoomDiscordResponse{}, invalid("answering session is not open in this room")
 		}
@@ -224,7 +230,7 @@ func (s *Service) DiscordInstructions(ctx context.Context, caller contract.Princ
 	if err != nil {
 		return contract.DiscordInstructionsResponse{}, failure(err)
 	}
-	if tree.Root() != caller.Session {
+	if !tree.IsMember(caller.Session) {
 		return contract.DiscordInstructionsResponse{}, forbidden()
 	}
 	if req.Text != nil && utf8.RuneCountInString(*req.Text) > 4000 {
@@ -238,7 +244,7 @@ func (s *Service) DiscordInstructions(ctx context.Context, caller contract.Princ
 	if err != nil {
 		return contract.DiscordInstructionsResponse{}, failure(err)
 	}
-	routes = slices.DeleteFunc(routes, func(r store.DiscordRoute) bool { return r.Session != answering.ID })
+	routes = slices.DeleteFunc(routes, func(r store.DiscordRoute) bool { return !answersRoute(tree, answering.ID, r) })
 	if len(routes) == 0 {
 		return contract.DiscordInstructionsResponse{}, invalid("that session answers no Discord mapping of this room")
 	}
@@ -257,4 +263,9 @@ func (s *Service) StartDiscord(ctx context.Context, tokens *credential.Files, en
 	s.discordTokens = tokens
 	s.discordEndpoint = endpoint
 	go s.runDiscord(ctx, gateway)
+}
+
+// answersRoute reports whether a session answers a Discord mapping. Any member answers one that goes to a member.
+func answersRoute(tree room.Tree, session contract.SessionID, r store.DiscordRoute) bool {
+	return r.Session == session || tree.IsMember(r.Session) && tree.IsMember(session)
 }

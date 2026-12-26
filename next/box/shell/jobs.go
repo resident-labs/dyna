@@ -167,12 +167,14 @@ type job struct {
 	now         func() time.Time
 	proc        process
 	done        chan struct{}
+	noted       chan struct{} // a script told the agent something while its call still waited
 
 	mu            sync.Mutex
 	output        []byte // the newest output
 	lastOutput    time.Time
-	base          int // bytes dropped before output[0]
-	read          int // bytes already returned, counted from the start of all output
+	awake         time.Time // since when it has run without a pause: its start, or a script's last clock.sleep. Zero while a script sleeps
+	base          int       // bytes dropped before output[0]
+	read          int       // bytes already returned, counted from the start of all output
 	owner         int
 	ownerFinished bool
 	exit          int
@@ -184,13 +186,20 @@ type job struct {
 	answered      bool                // one of them got the end
 	aside         *contract.Interrupt // the sender whose message ended the foreground wait
 	stopped       bool
-	timedOut      int  // the timeout in seconds, when it stopped the job
-	skipping      bool // inside a line that was cut; drop it to its newline
+	timedOut      int            // the timeout in seconds, when it stopped the job
+	notes         []string       // a script's notify texts not sent yet
+	noting        bool           // sendNotes runs
+	sending       sync.WaitGroup // sendNotes
+	skipping      bool           // inside a line that was cut; drop it to its newline
 }
 
 func (j *job) Write(p []byte) (int, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	return j.writeLocked(p)
+}
+
+func (j *job) writeLocked(p []byte) (int, error) {
 	n := len(p)
 	j.lastOutput = j.now()
 	if j.skipping {
@@ -302,6 +311,7 @@ type Run struct {
 	ClientID    string              `json:"-"`       // set by the job server for a host run, which HostStop names
 	Env         []string            `json:"-"`       // extra environment variables injected by compute (never model input)
 	OnExit      func()              `json:"-"`       // called once when the process finishes or fails to start
+	Script      Script              `json:"-"`       // runs in place of Command, which is then the script's code
 }
 
 func timeoutNote(seconds int) string { return fmt.Sprintf("stopped after its %d s timeout", seconds) }
@@ -432,7 +442,7 @@ func (s *Server) newJob(r Run, started time.Time) *job {
 		timeout = defaultHostTimeout
 	}
 	return &job{id: r.Job, command: r.Command, description: r.Description, host: r.Host, timeout: timeout,
-		started: started, now: s.cfg.now, owner: -1, done: make(chan struct{})}
+		started: started, awake: started, now: s.cfg.now, owner: -1, done: make(chan struct{}), noted: make(chan struct{}, 1)}
 }
 
 // RestoreHostJobs rejoins the engine's host runs in the background before the workspace accepts tool calls.
@@ -461,36 +471,14 @@ func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 	s.mu.Lock()
 	aside := s.aside
 	s.mu.Unlock()
-	r.Job = s.cfg.newID()
-	if r.Host != "" {
-		r.Description = hostDescription(r.Description)
-	} else {
-		r.Description = Mask(r.Description)
-	}
-	j := s.newJob(r, s.cfg.now())
-	if r.Host != "" {
-		j.proc = s.startHost(r, j)
-	} else {
-		var err error
-		if len(r.Env) > 0 && s.cfg.customStart == false {
-			j.proc, err = startBashEnv(r.Command, r.Cwd, r.CallID, r.Env, j)
-		} else {
-			j.proc, err = s.cfg.start(r.Command, r.Cwd, r.CallID, j)
-		}
-		if err != nil {
-			if r.OnExit != nil {
-				r.OnExit()
-			}
-			return nil, err
-		}
+	j, err := s.begin(r)
+	if err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	s.jobs = append(s.dropOldFinished(), j)
 	s.mu.Unlock()
-	go s.wait(j, r.OnExit)
-	if r.Host == "" && r.Timeout > 0 {
-		go s.expire(j, r.Timeout) // the engine ends a host run at its timeout
-	}
+	s.follow(j, r)
 	stepped := false
 	select {
 	case <-j.done:
@@ -502,6 +490,7 @@ func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 	case <-s.cfg.After(foregroundLimit):
 	case <-aside.done:
 		stepped = true
+	case <-j.noted:
 	case <-cancel:
 	}
 	j.mu.Lock()
@@ -516,6 +505,67 @@ func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 		go s.watch(j)
 	}
 	return j, nil
+}
+
+// RunToEnd runs a command for a script and returns when it ends. It is no job of its own: ending ctx stops it.
+func (s *Server) RunToEnd(ctx context.Context, r Run) (Result, error) {
+	if err := check(r); err != nil {
+		return Result{}, err
+	}
+	j, err := s.begin(r)
+	if err != nil {
+		return Result{}, err
+	}
+	s.follow(j, r)
+	select {
+	case <-j.done:
+	case <-ctx.Done():
+		s.stop(j)
+		return Result{}, ctx.Err()
+	}
+	if host, ok := j.proc.(*hostProcess); ok && host.refused != nil {
+		return Result{}, refusal{*host.refused}
+	}
+	return result(j), nil
+}
+
+// begin starts a command or a script.
+func (s *Server) begin(r Run) (*job, error) {
+	r.Job = s.cfg.newID()
+	if r.Host != "" {
+		r.Description = hostDescription(r.Description)
+	} else {
+		r.Description = Mask(r.Description)
+	}
+	j := s.newJob(r, s.cfg.now())
+	switch {
+	case r.Script != nil:
+		j.proc = startScript(r.Script, j)
+	case r.Host != "":
+		j.proc = s.startHost(r, j)
+	default:
+		var err error
+		if len(r.Env) > 0 && s.cfg.customStart == false {
+			j.proc, err = startBashEnv(r.Command, r.Cwd, r.CallID, r.Env, j)
+		} else {
+			j.proc, err = s.cfg.start(r.Command, r.Cwd, r.CallID, j)
+		}
+		if err != nil {
+			if r.OnExit != nil {
+				r.OnExit()
+			}
+			return nil, err
+		}
+	}
+	return j, nil
+}
+
+// follow records a started job's end, and stops it at its timeout.
+func (s *Server) follow(j *job, r Run) {
+	go s.wait(j, r.OnExit)
+	if r.Host == "" && r.Timeout > 0 {
+		go s.expire(j, r.Timeout) // the engine ends a host run at its timeout
+	}
 }
 
 func (s *Server) wait(j *job, onExit func()) {
@@ -536,6 +586,7 @@ func (s *Server) wait(j *job, onExit func()) {
 	j.answered = j.waiting > 0
 	j.mu.Unlock()
 	close(j.done)
+	j.sending.Wait()
 	if report {
 		s.report(j)
 	}
@@ -571,12 +622,13 @@ func (s *Server) forget(j *job) {
 // watch samples a background job's processes each tick until it ends or is stopped. It reports the job at each mark of its
 // running time, and once when the job has had no output and its processes no CPU use, reads or writes for idleAfter; after
 // that, only activity followed by another idle stretch reports again. A job on a host has no processes here and is never
-// idle.
+// idle. A script's time counts from its last clock.sleep, and it is not reported while it sleeps.
 func (s *Server) watch(j *job) {
 	group := j.proc.Group()
 	var procs map[int]procSample
 	active, idleSent := j.started, false
-	mark := nextMark(s.cfg.now().Sub(j.started))
+	since := j.started
+	mark := nextMark(s.cfg.now().Sub(since))
 	for {
 		select {
 		case <-s.cfg.After(watchTick):
@@ -599,8 +651,15 @@ func (s *Server) watch(j *job) {
 		if j.lastOutput.After(active) {
 			active, idleSent = j.lastOutput, false
 		}
+		awake := j.awake
 		j.mu.Unlock()
-		ran := now.Sub(j.started)
+		if awake.IsZero() {
+			continue
+		}
+		if !awake.Equal(since) {
+			since, mark = awake, nextMark(0)
+		}
+		ran := now.Sub(since)
 		idle := group > 0 && !idleSent && now.Sub(active) >= idleAfter
 		if !idle && ran < mark {
 			continue

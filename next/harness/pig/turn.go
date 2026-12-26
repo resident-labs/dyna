@@ -12,19 +12,13 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-// EndPost is what a tool records in its result's details when its post ends the turn.
-type EndPost struct {
-	EndPost  contract.EventID   `json:"endPost,omitempty"`
-	EndPosts []contract.EventID `json:"endPosts,omitempty"`
-}
-
 // turn is what a session's events build up while one turn runs.
 type turn struct {
 	id             contract.TurnID
 	activity       func(contract.TurnID, contract.ActivityKind, string)
 	finished       func(contract.TurnID, contract.ToolFinished) // nil when nobody listens
 	result         contract.TurnEnded
-	batch          endBatch
+	calls          int // tool calls in the latest message
 	reply          replyText
 	answered       bool // the latest message is a tool-free stop
 	finishPrompt   context.CancelFunc
@@ -44,7 +38,7 @@ func (t *turn) event(e agent.AgentEvent) {
 	case agent.ToolExecutionEndEvent:
 		// The batch writes its results together once every call has ended, so a call that ends early says so. A single call
 		// has its result at once, and a call another tool made is part of that tool.
-		if t.finished != nil && t.batch.calls > 1 && e.ParentToolCallID == "" {
+		if t.finished != nil && t.calls > 1 && e.ParentToolCallID == "" {
 			finished := contract.ToolFinished{Call: transcriptItemID(e.ToolCallID), Failed: e.IsError}
 			if e.DurationMs != nil {
 				finished.DurationMs = *e.DurationMs
@@ -60,8 +54,6 @@ func (t *turn) event(e agent.AgentEvent) {
 		if e.Aborted {
 			t.result.Outcome, t.result.Error, t.result.Cause = contract.TurnStopped, "", ""
 			t.result.ModelRetryAfterSeconds = 0
-		} else if t.result.Outcome == contract.TurnCompleted {
-			t.batch.apply(&t.result)
 		}
 	}
 }
@@ -70,13 +62,15 @@ func (t *turn) message(m agent.AgentMessage) {
 	t.answered = false
 	switch {
 	case m.User != nil:
-		t.batch = endBatch{}
 		t.reply.steered()
-	case m.ToolResult != nil:
-		t.batch.toolResult(m.ToolResult.Details, m.ToolResult.IsError)
 	case m.Assistant != nil:
 		a := m.Assistant.Observe()
-		t.batch.assistant(a.Content)
+		t.calls = 0
+		for _, block := range a.Content {
+			if _, ok := block.(ai.ToolCall); ok {
+				t.calls++
+			}
+		}
 		final, current, closing := t.reply.assistant(a.Content)
 		t.result.Final = final
 		if current != "" {
@@ -109,49 +103,6 @@ func (t *turn) message(m agent.AgentMessage) {
 			t.result.Outcome, t.result.Error, t.result.Cause = contract.TurnCompleted, "", ""
 		}
 	}
-}
-
-// endBatch finds whether the latest tool batch ended the turn. The agent stops only when every call in the batch ends
-// it, so each call must have reported its post.
-type endBatch struct {
-	calls int
-	ended int
-	posts []contract.EventID
-}
-
-func (b *endBatch) assistant(content []ai.AssistantContentBlock) {
-	*b = endBatch{}
-	for _, block := range content {
-		if _, ok := block.(ai.ToolCall); ok {
-			b.calls++
-		}
-	}
-}
-
-// toolResult reads details through JSON: details belong to each tool and can be any value, and only an end post counts.
-func (b *endBatch) toolResult(details any, failed bool) {
-	data, err := json.Marshal(details)
-	var end EndPost
-	if err != nil || json.Unmarshal(data, &end) != nil || failed {
-		return
-	}
-	if len(end.EndPosts) > 0 {
-		b.ended++
-		b.posts = append(b.posts, end.EndPosts...)
-	} else if end.EndPost != "" {
-		b.ended++
-		b.posts = append(b.posts, end.EndPost)
-	}
-}
-
-// apply makes the posts the turn's reply when the batch ended the turn. Text beside the last tool call was working
-// text, so the turn has no final response.
-func (b *endBatch) apply(result *contract.TurnEnded) bool {
-	if b.calls == 0 || b.ended != b.calls || len(b.posts) == 0 {
-		return false
-	}
-	result.Final, result.EndPosts = "", b.posts
-	return true
 }
 
 // replyText preserves earlier answers in workflow turns and session files that already read a steer after a stop.
@@ -202,7 +153,7 @@ func ActivityLabel(tool string, raw json.RawMessage) string {
 	}
 	// A computer action's status and a command's description are what they are for, which the owner reads before the
 	// command itself.
-	keys := []string{"status", "path", "command", "pattern", "query", "url", "job"}
+	keys := []string{"status", "path", "command", "pattern", "query", "url", "job", "title"}
 	if tool == "bash" {
 		keys = append([]string{"description"}, keys...)
 	}

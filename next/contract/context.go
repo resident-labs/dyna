@@ -22,7 +22,7 @@ type ContextSectionKey string
 
 const (
 	ContextPreamble  ContextSectionKey = "preamble"
-	ContextGoal      ContextSectionKey = "dyna_goal"
+	ContextTodos     ContextSectionKey = "dyna_todos"
 	ContextChildren  ContextSectionKey = "dyna_children"
 	ContextContacts  ContextSectionKey = "dyna_contacts"
 	ContextRequests  ContextSectionKey = "dyna_requests"
@@ -36,6 +36,7 @@ const (
 	ContextProject      ContextSectionKey = "project_context"
 	ContextSkills       ContextSectionKey = "skills"
 	ContextLoadedSkills ContextSectionKey = "loaded_skills"
+	ContextRoomTools    ContextSectionKey = "room_tools" // the room's shared MCP tools
 	ContextCwd          ContextSectionKey = "cwd"
 )
 

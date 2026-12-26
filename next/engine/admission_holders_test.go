@@ -11,7 +11,7 @@ import (
 func TestAdmissionWakeHoldersExcludeRunners(t *testing.T) {
 	for _, reason := range []string{"cpu", "memory"} {
 		t.Run(reason, func(t *testing.T) {
-			r := newGoalRig(t)
+			r := newTreeRig(t)
 			r.exec("UPDATE boxes SET host='host',image='existing' WHERE session=?", r.child)
 			r.exec("UPDATE boxes SET host='host',image='runner' WHERE session=?", r.lead)
 			r.exec("UPDATE boxes SET state='pending',reason=? WHERE session=?", reason, r.child)
@@ -31,7 +31,7 @@ func TestAdmissionWakeHoldersExcludeRunners(t *testing.T) {
 }
 
 func TestAdmissionRoomLimitNumbersAndHolders(t *testing.T) {
-	r := newGoalRig(t)
+	r := newTreeRig(t)
 	r.exec("UPDATE boxes SET host='host' WHERE session=?", r.lead)
 	r.exec("UPDATE boxes SET state='pending',reason='room-limit' WHERE session=?", r.child)
 	r.exec("UPDATE rooms SET cpus=1,mem_bytes=? WHERE id=?", int64(1<<30), r.room)

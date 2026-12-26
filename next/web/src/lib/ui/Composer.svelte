@@ -190,7 +190,7 @@
     <div class="mentions" class:profiles={commandMatches.length > 0} id="{id}-list" role="listbox" aria-label={commandMatches.length ? "Profiles" : "Sessions"}>
       <p class="head" aria-hidden="true">{commandMatches.length ? "Profiles" : "Sessions"}</p>
       {#each matches as session, i (session.name)}
-        {@const everyone = !commandMatches.length && session.name === "everyone"}
+        {@const everyone = !commandMatches.length && (session.name === "everyone" || session.name === "council")}
         <button type="button" id="{id}-{i}" class="option" class:active={i === pick} role="option" aria-selected={i === pick} tabindex="-1"
           onmousedown={event => event.preventDefault()} onmousemove={() => { pick = i; }} onclick={() => void complete(session.name)}>
           {#if everyone}<span class="group"><Icon name="people" size={18} /></span>

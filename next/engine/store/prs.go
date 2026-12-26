@@ -362,7 +362,7 @@ func (s *Store) moveRepoHead(ctx context.Context, tx *sql.Tx, head RepoHead, at 
 	if err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT s.id FROM room_repos r JOIN sessions s ON s.room=r.room WHERE r.repo=? AND r.room<>? AND s.parent IS NULL AND s.closed_at IS NULL", head.Repo, room)
+	rows, err := tx.QueryContext(ctx, "SELECT s.id FROM room_repos r JOIN sessions s ON s.id="+pickMember("r.room")+" WHERE r.repo=? AND r.room<>?", head.Repo, room)
 	if err != nil {
 		return err
 	}

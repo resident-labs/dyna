@@ -8,9 +8,10 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/room"
 )
 
-// CompletedTaskTurn checks the lead's immutable goal receipt, not the
+// CompletedTaskTurn checks the lead's immutable receipt, not the
 // current cycle, so a replay after rearming has the same answer.
 func (s *Store) CompletedTaskTurn(ctx context.Context, room contract.RoomID, session contract.SessionID, turn contract.TurnID) (bool, error) {
 	var completed bool
@@ -23,11 +24,11 @@ func (s *Store) CompletedTaskTurn(ctx context.Context, room contract.RoomID, ses
 // taskAuthority runs in the creation or cancellation write, even when a
 // request was already checked by the API. New leads are direct root children.
 func taskAuthority(ctx context.Context, q sqlQuery, room contract.RoomID, caller contract.Principal, parent contract.SessionID) error {
-	var root contract.SessionID
-	if err := q.QueryRowContext(ctx, `SELECT id FROM sessions WHERE room=? AND parent IS NULL AND state='open' AND closed_at IS NULL`, room).Scan(&root); err != nil {
+	tree, err := loadTree(ctx, q, room)
+	if err != nil {
 		return err
 	}
-	if parent != "" && parent != root || caller.Kind != contract.PrincipalOwner && (caller.Kind != contract.PrincipalSession || caller.Session != root) {
+	if parent != "" && !tree.IsMember(parent) || caller.Kind != contract.PrincipalOwner && (caller.Kind != contract.PrincipalSession || !tree.IsMember(caller.Session)) {
 		return ErrTreeForbidden
 	}
 	return nil
@@ -122,14 +123,14 @@ func (s *Store) ExpireTasks(ctx context.Context, at time.Time) error {
 }
 
 // finishTask closes admission, requests cooperative stops, preserves the
-// goal journal and sends one report in the same transaction. It does not
+// result and sends one report in the same transaction. It does not
 // close sessions, kill processes or depend on a final model call.
 func (s *Store) finishTask(ctx context.Context, tx *sql.Tx, lead contract.SessionID, state contract.TaskState, summary string, now time.Time) error {
-	var room contract.RoomID
+	var id contract.RoomID
 	var root contract.SessionID
 	var goal, deadline int64
 	var name string
-	err := tx.QueryRowContext(ctx, `SELECT c.room,c.goal,c.deadline,s.name,s.parent FROM task_cycles c JOIN sessions s ON s.id=c.lead WHERE c.lead=? AND c.state='running'`, lead).Scan(&room, &goal, &deadline, &name, &root)
+	err := tx.QueryRowContext(ctx, `SELECT c.room,c.goal,c.deadline,s.name,s.parent FROM task_cycles c JOIN sessions s ON s.id=c.lead WHERE c.lead=? AND c.state='running'`, lead).Scan(&id, &goal, &deadline, &name, &root)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -146,11 +147,11 @@ func (s *Store) finishTask(ctx context.Context, tx *sql.Tx, lead contract.Sessio
 	}
 	if state == contract.TaskDone {
 		var busy bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM task_sessions m JOIN sessions c ON c.id=m.session WHERE m.lead=?1 AND c.id!=?1 AND ((`+childAtWork+`) OR EXISTS(SELECT 1 FROM goals g WHERE g.session=c.id AND g.state='active')))`, lead).Scan(&busy); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM task_sessions m JOIN sessions c ON c.id=m.session WHERE m.lead=?1 AND c.id!=?1 AND (`+childAtWork+`))`, lead).Scan(&busy); err != nil {
 			return err
 		}
 		if busy {
-			return &GoalRefusal{Message: "task children still have work; settle their work before completing the task"}
+			return &TaskRefusal{Message: "task children still have work; settle their work before completing the task"}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE task_cycles SET state=?,ended_at=? WHERE lead=?", state, at, lead); err != nil {
@@ -170,13 +171,13 @@ func (s *Store) finishTask(ctx context.Context, tx *sql.Tx, lead contract.Sessio
 		var number int64
 		err := tx.QueryRowContext(ctx, "UPDATE goals SET state='dropped',summary=?,updated_at=? WHERE session=? AND state='active' RETURNING number", summary, at, member).Scan(&number)
 		if err == nil {
-			if _, err := s.appendEngineEvent(tx, room, now, contract.GoalEnded{Goal: goalID(number), Session: member, State: contract.GoalDropped, Summary: summary}); err != nil {
+			if _, err := s.appendEngineEvent(tx, id, now, contract.GoalEnded{Goal: goalID(number), Session: member, State: contract.GoalDropped, Summary: summary}); err != nil {
 				return err
 			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		// Even goal.done closes admission: the summary is already durable.
+		// Even task.done closes admission: the summary is already durable.
 		// A denied final model call must not schedule a retry after completion.
 		if _, err := tx.ExecContext(ctx, `UPDATE turns SET stop_requested_at=COALESCE(stop_requested_at,?) WHERE session=? AND ended_at IS NULL`, at, member); err != nil {
 			return err
@@ -216,24 +217,25 @@ func (s *Store) finishTask(ctx context.Context, tx *sql.Tx, lead contract.Sessio
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	var journal string
-	var open, jobs int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT text FROM goal_journal WHERE room=?1 AND goal=?2 ORDER BY number DESC LIMIT 1),''),
- (SELECT COUNT(*) FROM goal_items WHERE room=?1 AND goal=?2 AND state='open'),
- (SELECT SUM(s.shell_jobs) FROM task_sessions m JOIN sessions s ON s.id=m.session WHERE m.lead=?3)`, room, goal, lead).Scan(&journal, &open, &jobs); err != nil {
+	steps, err := readTodo(ctx, tx, lead)
+	if err != nil {
 		return err
 	}
-	text := fmt.Sprintf("Task %s (%s, %s) %s. %s", name, lead, goalID(goal), state, summary)
+	var jobs int
+	if err := tx.QueryRowContext(ctx, `SELECT SUM(s.shell_jobs) FROM task_sessions m JOIN sessions s ON s.id=m.session WHERE m.lead=?`, lead).Scan(&jobs); err != nil {
+		return err
+	}
+	text := fmt.Sprintf("Task %s (%s) %s. %s", name, lead, state, summary)
 	if cycle > 0 && state != contract.TaskCancelled {
 		text += fmt.Sprintf(" Cycle %d suspended; resume this exact cycle only after checking the result.", cycle)
 	}
 	if state != contract.TaskDone {
-		text += fmt.Sprintf(" %d open items, %d reported jobs. Already-running processes may continue.", open, jobs)
-		if journal != "" {
-			text += "\nLast journal entry: " + journal
+		text += fmt.Sprintf(" %d reported jobs. Already-running processes may continue.", jobs)
+		if left := room.Unfinished(steps); len(left) > 0 {
+			text += " Its list still has " + room.StepList(left) + "."
 		}
 	}
-	return s.taskNotice(ctx, tx, room, now, contract.SessionNotice{Session: root, Text: text})
+	return s.taskNotice(ctx, tx, id, now, contract.SessionNotice{Session: root, Text: text})
 }
 
 // checkTaskWait runs after turn settlement and the usual job/child checks.
@@ -250,5 +252,46 @@ func (s *Store) checkTaskWait(ctx context.Context, tx *sql.Tx, session contract.
  ))`, session).Scan(&idle); err != nil || !idle {
 		return err
 	}
-	return s.finishTask(ctx, tx, session, contract.TaskBlocked, fmt.Sprintf("Lead turn %s with an unfinished goal and no remaining wake.", outcome), time.Now())
+	return s.finishTask(ctx, tx, session, contract.TaskBlocked, fmt.Sprintf("Lead turn %s with an unfinished task and no remaining wake.", outcome), time.Now())
+}
+
+// TaskRefusal is a task that can't end yet, with what to do first.
+type TaskRefusal struct{ Message string }
+
+func (e *TaskRefusal) Error() string { return e.Message }
+
+func goalID(number int64) contract.GoalID { return contract.GoalID(fmt.Sprintf("g%d", number)) }
+
+// EndTask ends the caller's own running task as done. The response names the turn it was called in, which finishTask stops.
+func (s *Store) EndTask(ctx context.Context, summary string, event contract.Event) (contract.TaskDoneResponse, error) {
+	var response contract.TaskDoneResponse
+	lead := event.From.Session
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		if err := checkTaskAdmission(ctx, tx, lead); err != nil {
+			return err
+		}
+		var goal int64
+		err := tx.QueryRowContext(ctx, `UPDATE goals SET state='done',summary=?1,updated_at=?2 WHERE (room,number)=(SELECT room,goal FROM task_cycles WHERE lead=?3 AND state='running') RETURNING number`,
+			summary, event.Time.UnixMilli(), lead).Scan(&goal)
+		if errors.Is(err, sql.ErrNoRows) {
+			return &TaskRefusal{Message: "you lead no running task, so there is nothing to end"}
+		}
+		if err != nil {
+			return err
+		}
+		// Read the turn before finishTask asks it to stop. A refusal, such as a deadline reached meanwhile, undoes all of this.
+		err = tx.QueryRowContext(ctx, "SELECT id FROM turns WHERE session=? AND ended_at IS NULL AND stop_requested_at IS NULL", lead).Scan(&response.CompletedTurn)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		event.Body = contract.GoalEnded{Goal: goalID(goal), Session: lead, State: contract.GoalDone, Summary: summary, CompletedTurn: response.CompletedTurn}
+		if _, err := s.AppendEvent(tx, event); err != nil {
+			return err
+		}
+		return s.finishTask(ctx, tx, lead, contract.TaskDone, summary, time.Now())
+	})
+	if err != nil {
+		return contract.TaskDoneResponse{}, err
+	}
+	return response, nil
 }

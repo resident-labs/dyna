@@ -445,11 +445,10 @@ func TestComputeAnswerReadsSideHeaderSignals(t *testing.T) {
 	h := New(f, nil).handler(boxCaller())
 	req := httptest.NewRequest("POST", "/v1/compute.answer", strings.NewReader(`{"id":"c1","workspace":"ws","tool":{"content":[{"type":"text","text":"ok"}]}}`))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(contract.EndPostsHeader, "ev_1,ev_2")
 	req.Header.Set(contract.TaskCompletedHeader, "turn_9")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || got.Tool == nil || len(got.Tool.EndPosts) != 2 || got.Tool.EndPosts[0] != "ev_1" || got.Tool.EndPosts[1] != "ev_2" || got.Tool.TaskCompleted != "turn_9" {
+	if w.Code != http.StatusOK || got.Tool == nil || got.Tool.TaskCompleted != "turn_9" {
 		t.Fatalf("compute.answer side headers: status=%d got=%+v body=%s", w.Code, got, w.Body.String())
 	}
 }
@@ -462,36 +461,6 @@ type computeAnswerService struct {
 func (s *computeAnswerService) ComputeAnswer(_ context.Context, _ contract.Principal, req contract.ComputeAnswerRequest) (contract.ComputeAnswerResponse, *contract.Error) {
 	s.onAnswer(req)
 	return contract.ComputeAnswerResponse{}, nil
-}
-
-func TestPostEndTurnRequiresCallSocketHeader(t *testing.T) {
-	called := false
-	f := &postStubService{onPost: func() { called = true }}
-	h := New(f, nil).handler(boxCaller())
-	// Without the callsocket header (e.g. an older compute box without callsocket), endTurn is refused before posting.
-	w := request(h, "/v1/post", `{"room":"room-a","text":"done","endTurn":true}`)
-	if w.Code != http.StatusForbidden || called {
-		t.Fatalf("without header: status=%d called=%v body=%s", w.Code, called, w.Body.String())
-	}
-	// With the callsocket header, the request reaches Service.Post.
-	req := httptest.NewRequest("POST", "/v1/post", strings.NewReader(`{"room":"room-a","text":"done","endTurn":true}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(contract.CanEndTurnHeader, "1")
-	w2 := httptest.NewRecorder()
-	h.ServeHTTP(w2, req)
-	if w2.Code != http.StatusOK || !called {
-		t.Fatalf("with header: status=%d called=%v body=%s", w2.Code, called, w2.Body.String())
-	}
-}
-
-type postStubService struct {
-	fakeService
-	onPost func()
-}
-
-func (s *postStubService) Post(_ context.Context, _ contract.Principal, _ contract.PostRequest) (contract.PostResponse, *contract.Error) {
-	s.onPost()
-	return contract.PostResponse{Event: "ev_1"}, nil
 }
 
 func TestBoxCanStartChild(t *testing.T) {

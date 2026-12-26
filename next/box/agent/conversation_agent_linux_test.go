@@ -219,7 +219,7 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 						t.Errorf("writer did not get synchronous bash: %v", p)
 					}
 				}
-				want := turn.Tools
+				want := append(slices.Clone(turn.Tools), "post")
 				if !slices.Equal(names, want) {
 					t.Errorf("writer saw %v, granted %v", names, want)
 				}
@@ -288,14 +288,17 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			}
 			sessions[report.Session] = true
 			want := []string{"read"}
+			counted := 2 // the read and github_read, which goes past compute
 			if tc.writer {
 				want = append(want, "write", "bash")
-			}
-			if result.ToolCalls != len(want) {
-				t.Errorf("counted %d calls for sandbox tools %v", result.ToolCalls, want)
+				counted = 3
 			}
 			if tc.post {
 				want = append(want, "post")
+				counted++
+			}
+			if result.ToolCalls != counted {
+				t.Errorf("counted %d calls, want %d for %v", result.ToolCalls, counted, want)
 			}
 			if !slices.Equal(calls, want) {
 				t.Fatalf("compute got %v, want %v", calls, want)

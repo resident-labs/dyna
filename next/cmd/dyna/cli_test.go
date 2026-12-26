@@ -46,27 +46,7 @@ func (f *fakeClient) ContextSnapshot(context.Context, contract.ContextSnapshotRe
 	return contract.ContextSnapshotResponse{}, nil
 }
 
-func (f *fakeClient) GoalSet(_ context.Context, q contract.GoalSetRequest) (contract.GoalSetResponse, error) {
-	f.goalSet = q
-	return contract.GoalSetResponse{Goal: "g1"}, nil
-}
-func (f *fakeClient) GoalList(context.Context, contract.GoalListRequest) (contract.GoalListResponse, error) {
-	return contract.GoalListResponse{}, nil
-}
-func (f *fakeClient) GoalItem(context.Context, contract.GoalItemRequest) (contract.GoalItemResponse, error) {
-	return contract.GoalItemResponse{}, nil
-}
-func (f *fakeClient) GoalDone(_ context.Context, q contract.GoalDoneRequest) (contract.GoalDoneResponse, error) {
-	f.goalDone = q
-	return contract.GoalDoneResponse{}, nil
-}
-func (f *fakeClient) GoalJournal(context.Context, contract.GoalJournalRequest) (contract.GoalJournalResponse, error) {
-	return contract.GoalJournalResponse{}, nil
-}
-
 type fakeClient struct {
-	goalSet        contract.GoalSetRequest
-	goalDone       contract.GoalDoneRequest
 	host           contract.HostAddRequest
 	hostLimit      *contract.HostSetLimitsRequest
 	agyImport      *contract.AgyImportRequest
@@ -88,6 +68,8 @@ type fakeClient struct {
 	close          contract.SessionCloseRequest
 	closed         contract.SessionCloseResponse
 	setProfile     contract.SessionSetProfileRequest
+	rename         contract.SessionRenameRequest
+	soul           contract.SessionSoulRequest
 	setSize        contract.SessionSetSizeRequest
 	setBranch      contract.SessionSetBranchRequest
 	clear          contract.SessionClearRequest
@@ -291,6 +273,15 @@ func (f *fakeClient) SessionClear(_ context.Context, q contract.SessionClearRequ
 func (f *fakeClient) SessionSetProfile(_ context.Context, q contract.SessionSetProfileRequest) (contract.SessionSetProfileResponse, error) {
 	f.setProfile = q
 	return contract.SessionSetProfileResponse{}, nil
+}
+func (f *fakeClient) SessionSoul(_ context.Context, q contract.SessionSoulRequest) (contract.SessionSoulResponse, error) {
+	f.soul = q
+	return contract.SessionSoulResponse{}, nil
+}
+
+func (f *fakeClient) SessionRename(_ context.Context, q contract.SessionRenameRequest) (contract.SessionRenameResponse, error) {
+	f.rename = q
+	return contract.SessionRenameResponse{Name: "Maeve"}, nil
 }
 func (f *fakeClient) SessionSetSize(_ context.Context, q contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, error) {
 	f.setSize = q
@@ -501,30 +492,16 @@ func TestRoomRepos(t *testing.T) {
 		t.Fatalf("%+v: %q", f.repoList, out)
 	}
 }
-func TestGoalCommandsMapFlags(t *testing.T) {
-	f := &fakeClient{}
-	if out := runCLI(t, f, "goal", "set", "--room", "r", "--session", "s", "--text", "ship", "--done-when", "merged", "--client-id", "retry"); strings.TrimSpace(out) != "g1" {
-		t.Fatalf("output %q", out)
-	}
-	if want := (contract.GoalSetRequest{ClientID: "retry", Room: "r", Session: "s", Text: "ship", DoneWhen: "merged"}); f.goalSet != want {
-		t.Fatalf("request %+v", f.goalSet)
-	}
-	runCLI(t, f, "goal", "done", "g1", "moot", "--drop")
-	if want := (contract.GoalDoneRequest{Goal: "g1", Summary: "moot", Drop: true}); f.goalDone != want {
-		t.Fatalf("request %+v", f.goalDone)
-	}
-}
-
 func TestSessionStartMapsFlags(t *testing.T) {
 	f := &fakeClient{}
-	runCLI(t, f, "session", "start", "--room", "r", "--name", "n", "--profile", "p", "--goal", "g", "--brief", "b", "--repo", "owner/name", "--parent", "s", "--size", "large")
-	if f.start.Size != "large" || f.start.Room != "r" || f.start.Name != "n" || f.start.Profile != "p" || f.start.Goal != "g" || f.start.Brief != "b" || f.start.Repo != "owner/name" || f.start.Parent != "s" {
+	runCLI(t, f, "session", "start", "--room", "r", "--profile", "p", "--goal", "g", "--brief", "b", "--repo", "owner/name", "--parent", "s", "--size", "large")
+	if f.start.Size != "large" || f.start.Room != "r" || f.start.Profile != "p" || f.start.Goal != "g" || f.start.Brief != "b" || f.start.Repo != "owner/name" || f.start.Parent != "s" {
 		t.Fatalf("%+v", f.start)
 	}
 }
 func TestSessionStartPassesAComposeName(t *testing.T) {
 	f := &fakeClient{}
-	runCLI(t, f, "session", "start", "--room", "r", "--name", "n", "--profile", "p", "--compose", "ci")
+	runCLI(t, f, "session", "start", "--room", "r", "--profile", "p", "--compose", "ci")
 	if f.start.Compose != "ci" {
 		t.Fatalf("%+v", f.start)
 	}
@@ -541,6 +518,21 @@ func TestSessionSetProfileMapsArgs(t *testing.T) {
 	runCLI(t, f, "session", "set-profile", "ses_1", "gpt")
 	if f.setProfile.Session != "ses_1" || f.setProfile.Profile != "gpt" {
 		t.Fatalf("%+v", f.setProfile)
+	}
+}
+func TestSessionSoulMapsArgs(t *testing.T) {
+	f := &fakeClient{}
+	runCLI(t, f, "session", "soul", "Maeve", "You test.")
+	if f.soul != (contract.SessionSoulRequest{Session: "Maeve", Soul: "You test."}) {
+		t.Fatalf("%+v", f.soul)
+	}
+}
+
+func TestSessionRenameMapsArgsAndPrintsTheName(t *testing.T) {
+	f := &fakeClient{}
+	out := runCLI(t, f, "session", "rename", "fix-ci-2", "--name", "Maeve")
+	if f.rename != (contract.SessionRenameRequest{Session: "fix-ci-2", Name: "Maeve"}) || out != "Maeve\n" {
+		t.Fatalf("%+v %q", f.rename, out)
 	}
 }
 func TestSessionSetSizeMapsArgs(t *testing.T) {
@@ -622,8 +614,8 @@ func TestSessionRefreshMapsSessionOrRoom(t *testing.T) {
 	}
 }
 func TestSessionCloseSaysWhatItHandedOver(t *testing.T) {
-	f := &fakeClient{closed: contract.SessionCloseResponse{To: "ses_lead", Handed: []contract.Responsibility{{Kind: contract.ResponsibilityGoal, ID: "g1"}, {Kind: contract.ResponsibilityPR, ID: "o/r#7"}}}}
-	if out := runCLI(t, f, "session", "close", "s"); !strings.Contains(out, "Handed to ses_lead: goal g1, PR o/r#7") {
+	f := &fakeClient{closed: contract.SessionCloseResponse{To: "ses_lead", Handed: []contract.Responsibility{{Kind: contract.ResponsibilityIssue, ID: "o/r#1"}, {Kind: contract.ResponsibilityPR, ID: "o/r#7"}}}}
+	if out := runCLI(t, f, "session", "close", "s"); !strings.Contains(out, "Handed to ses_lead: issue o/r#1, PR o/r#7") {
 		t.Fatalf("%q", out)
 	}
 }
@@ -962,7 +954,7 @@ func TestDeviceSetHostMapsFlag(t *testing.T) {
 
 func TestSessionStartPassesGPUGiB(t *testing.T) {
 	f := &fakeClient{}
-	runCLI(t, f, "session", "start", "--room", "r", "--name", "n", "--profile", "p", "--gpu", "8")
+	runCLI(t, f, "session", "start", "--room", "r", "--profile", "p", "--gpu", "8")
 	if f.start.GPU != 8 {
 		t.Fatalf("%+v", f.start)
 	}

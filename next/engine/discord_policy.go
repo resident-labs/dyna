@@ -37,7 +37,7 @@ func (s *Service) DiscordPolicy(ctx context.Context, caller contract.Principal, 
 		if err != nil {
 			return contract.DiscordPolicyResponse{}, failure(err)
 		}
-		root = tree.Root() == caller.Session
+		root = tree.IsMember(caller.Session)
 		if !root {
 			if _, resolvedPolicy := s.discordClient(ctx, caller); resolvedPolicy != nil {
 				return contract.DiscordPolicyResponse{}, resolvedPolicy
@@ -206,7 +206,7 @@ func (s *Service) discordPrepare(ctx context.Context, caller contract.Principal,
 	if err != nil {
 		return nil, failure(err)
 	}
-	if tree.Root() == caller.Session && !moderating {
+	if tree.IsMember(caller.Session) && !moderating {
 		return body, nil
 	}
 	guild := ""

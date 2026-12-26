@@ -54,7 +54,6 @@ func (s *Service) postFile(ctx context.Context, caller contract.Principal, room 
 
 func (s *Service) Post(ctx context.Context, caller contract.Principal, req contract.PostRequest) (contract.PostResponse, *contract.Error) {
 	var source *contract.PostSource
-	var activeEndTurn contract.TurnID
 	if caller.Kind == contract.PrincipalSession {
 		session, err := s.store.Session(ctx, caller.Session)
 		if err != nil {
@@ -76,14 +75,11 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			}
 		}
 		if session.Room != req.Room {
-			if req.EndTurn {
-				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "cross-room posts cannot end a turn"}
-			}
 			tree, err := s.store.RoomTree(ctx, session.Room)
 			if err != nil {
 				return contract.PostResponse{}, failure(err)
 			}
-			if tree.Root() != caller.Session {
+			if !tree.IsMember(caller.Session) {
 				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "only your room's root can post to another room; report it up with dyna post --mention parent"}
 			}
 			if len(req.Attachments) != 0 || len(req.Data) != 0 {
@@ -96,22 +92,6 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "a post to another room takes text and mentions [\"root\"] only: no home, reply or forward"}
 			}
 			source = &contract.PostSource{Room: session.Room}
-		} else if req.EndTurn {
-			if session.Turn == "" {
-				return contract.PostResponse{}, invalid("no active turn to end")
-			}
-			served, err := s.store.TurnHarness(ctx, caller.Session, session.Turn)
-			if err != nil {
-				return contract.PostResponse{}, failure(err)
-			}
-			if served == "" && s.profiles != nil {
-				served = s.profiles.Harness(session.Profile)
-			}
-			// Only PiG enforces turn termination on a CLI post result; refuse before posting on harnesses that cannot.
-			if served != contract.HarnessPig {
-				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "post --end-turn is only supported on PiG turns; send a normal post without --end-turn"}
-			}
-			activeEndTurn = session.Turn
 		}
 	} else if e := s.roomAccess(ctx, caller, req.Room); e != nil {
 		return contract.PostResponse{}, e
@@ -122,11 +102,26 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	} else if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}
+	if caller.Kind == contract.PrincipalSession && source == nil {
+		// An @name in the text works like a mention, but a DM names no one.
+		if !req.Said && req.Home.Kind != contract.ConversationDM {
+			session, err := s.store.Session(ctx, caller.Session)
+			if err != nil {
+				return contract.PostResponse{}, failure(err)
+			}
+			mentions, _, err := s.named(ctx, session, req.Text)
+			if err != nil {
+				return contract.PostResponse{}, failure(err)
+			}
+			for _, to := range mentions {
+				req.Mentions = append(req.Mentions, to.name)
+			}
+		}
+		// A post that names no session goes to the user.
+		req.Mentions = slices.DeleteFunc(req.Mentions, func(name string) bool { return strings.TrimPrefix(name, "@") == "user" })
+	}
 	if len(req.ToolCallID) > 4096 || (req.ToolCallID != "" && caller.Kind != contract.PrincipalSession) {
 		return contract.PostResponse{}, invalid("invalid tool call ID")
-	}
-	if req.EndTurn && caller.Kind != contract.PrincipalSession {
-		return contract.PostResponse{}, invalid("only a session can end a turn")
 	}
 	if len(req.ClientID) > 64 {
 		return contract.PostResponse{}, invalid("clientId is longer than 64 characters")
@@ -138,11 +133,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			return contract.PostResponse{}, failure(err)
 		}
 		if found {
-			resp := contract.PostResponse{Event: id, Seq: seq}
-			if activeEndTurn != "" {
-				resp.EndedTurn = activeEndTurn
-			}
-			return resp, nil
+			return contract.PostResponse{Event: id, Seq: seq}, nil
 		}
 	}
 	if req.Forward != "" {
@@ -274,10 +265,23 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			}
 		}
 	}
+	if caller.Kind == contract.PrincipalOwner && surface == contract.SurfaceFeed && len(req.Mentions) == 0 && tree.Council() {
+		to, err := s.councilReader(ctx, tree, req)
+		if err != nil {
+			return contract.PostResponse{}, failure(err)
+		}
+		recipients = append(recipients, room.Recipient{Session: to, Explicit: true})
+	}
+	council := ""
+	if caller.Kind == contract.PrincipalOwner && len(recipients) == 1 && tree.Council() && tree.IsMember(recipients[0].Session) {
+		if council, err = s.store.CouncilHistory(ctx, req.Room, recipients[0].Session); err != nil {
+			return contract.PostResponse{}, failure(err)
+		}
+	}
 	if surface == contract.SurfaceDM {
 		recipients = append(recipients, room.Recipient{Session: req.Home.Session, Explicit: true})
 	}
-	event, err := s.event(req.Room, caller, contract.PostCreated{Spoken: req.Spoken, Source: source, Text: req.Text, Data: req.Data, DataAttachment: req.DataAttachment, Mentions: mentions, Home: req.Home, ReplyTo: req.ReplyTo, Attachments: req.Attachments, ClientID: req.ClientID, ToolCallID: req.ToolCallID, Context: req.Context})
+	event, err := s.event(req.Room, caller, contract.PostCreated{Spoken: req.Spoken, Source: source, Text: req.Text, Data: req.Data, DataAttachment: req.DataAttachment, Mentions: mentions, Home: req.Home, ReplyTo: req.ReplyTo, Attachments: req.Attachments, ClientID: req.ClientID, ToolCallID: req.ToolCallID, Context: req.Context, Council: council})
 	if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}
@@ -292,11 +296,26 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}
-	resp := contract.PostResponse{Event: id, Seq: seq}
-	if activeEndTurn != "" {
-		resp.EndedTurn = activeEndTurn
+	return contract.PostResponse{Event: id, Seq: seq}, nil
+}
+
+// councilReader is who gets the owner's feed post that names nobody, in a room with several members: the author of the post
+// it replies to, else the member that got the owner's last request, else the one the picker gives.
+func (s *Service) councilReader(ctx context.Context, tree room.Tree, req contract.PostRequest) (contract.SessionID, error) {
+	if req.ReplyTo != "" {
+		author, err := s.store.EventAuthor(ctx, req.Room, req.ReplyTo)
+		if err != nil {
+			return "", err
+		}
+		if tree.Has(author) {
+			return author, nil
+		}
 	}
-	return resp, nil
+	last, err := s.store.FollowUp(ctx, req.Room)
+	if last == "" {
+		last = tree.Root()
+	}
+	return last, err
 }
 
 // chainProblem answers a refusal from the store's chain of command, and is nil for any other error.

@@ -112,7 +112,7 @@ func (s *Store) EnqueueServiceOutbox(
 // RoomRootSession returns the open root session ID of room, or "" if none exists.
 func (s *Store) RoomRootSession(ctx context.Context, room contract.RoomID) (contract.SessionID, error) {
 	var id contract.SessionID
-	err := s.Read().QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND parent IS NULL AND closed_at IS NULL LIMIT 1", room).Scan(&id)
+	err := s.Read().QueryRowContext(ctx, "SELECT COALESCE("+pickMember("?")+",'')", room).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

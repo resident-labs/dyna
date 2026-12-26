@@ -36,6 +36,11 @@ func (s *conversationService) record(c contract.Principal) {
 	s.callers = append(s.callers, c)
 }
 
+func (s *conversationService) TodoSet(_ context.Context, c contract.Principal, _ contract.TodoSetRequest) (contract.TodoSetResponse, *contract.Error) {
+	s.record(c)
+	return contract.TodoSetResponse{}, nil
+}
+
 func (s *conversationService) TurnActivity(_ context.Context, c contract.Principal, _ contract.TurnActivityRequest) (contract.TurnActivityResponse, *contract.Error) {
 	s.record(c)
 	return contract.TurnActivityResponse{}, nil
@@ -73,6 +78,7 @@ func (s *conversationService) GitHubTools() http.Handler {
 
 // conversationEngine answers the binding checks: stale refuses every one, and turn is the only live turn.
 type conversationEngine struct {
+	codemode  bool // what the runtime said about itself
 	mu        sync.Mutex
 	stale     bool
 	endedTask bool
@@ -107,7 +113,8 @@ func (e *conversationEngine) CheckConversation(_ context.Context, c Conversation
 	return nil
 }
 
-func (e *conversationEngine) WorkspaceReady(contract.SessionID) bool { return true }
+func (e *conversationEngine) WorkspaceReady(contract.SessionID) bool        { return true }
+func (e *conversationEngine) RuntimeCodemode(_ contract.SessionID, on bool) { e.codemode = on }
 
 func (e *conversationEngine) CheckRuntimeStart(ctx context.Context, c Conversation, turn contract.TurnID) *contract.Error {
 	return e.CheckConversation(ctx, c, Pin{Turn: turn})
@@ -284,6 +291,44 @@ func TestConversationHello(t *testing.T) {
 	}
 }
 
+// A box says on its channel that it can run exec, and one from before codemode says nothing. A runtime says what it has and
+// learns what a new one would have.
+func TestChannelsSayWhetherExecRuns(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		service := &codemodeChannel{}
+		r := httptest.NewRequest("GET", "/v1/box/channel", nil)
+		if on {
+			r.Header.Set(contract.CodemodeHeader, "on")
+		}
+		New(service, nil).handler(boxCaller()).ServeHTTP(httptest.NewRecorder(), r)
+		if service.can != on {
+			t.Fatalf("box: got %v, want %v", service.can, on)
+		}
+		a, _, engine := conversationAPI(t)
+		messages := make(chan contract.BoxMessage)
+		close(messages)
+		binding := testConversation
+		binding.Codemode = !on
+		w := httptest.NewRecorder()
+		a.Conversation(binding, messages, keep(t)).ServeHTTP(w, r)
+		if engine.codemode != on || w.Header().Get(contract.CodemodeHeader) != map[bool]string{true: "on", false: "off"}[!on] {
+			t.Fatalf("runtime: said %v, answered %q", engine.codemode, w.Header().Get(contract.CodemodeHeader))
+		}
+	}
+}
+
+type codemodeChannel struct {
+	Service
+	can bool
+}
+
+func (s *codemodeChannel) BoxChannel(ctx context.Context, _ contract.Principal, _ string) (<-chan contract.BoxMessage, *contract.Error) {
+	s.can = contract.Codemode(ctx)
+	ch := make(chan contract.BoxMessage)
+	close(ch)
+	return ch, nil
+}
+
 func TestConversationCallsArePinnedToTheBinding(t *testing.T) {
 	a, service, engine := conversationAPI(t)
 	messages := make(chan contract.BoxMessage)
@@ -298,6 +343,7 @@ func TestConversationCallsArePinnedToTheBinding(t *testing.T) {
 		{"/v1/turn.activity", `{"turn":"turn-1","label":"read"}`, nil, Pin{Turn: "turn-1"}},
 		{"/v1/delivery.done", `{"delivery":7}`, map[string]string{contract.TurnHeader: "turn-1"}, Pin{Turn: "turn-1", Delivery: 7}},
 		{"/v1/box.notice", `{"text":"no add-on"}`, nil, Pin{}},
+		{"/v1/todo.set", `{"steps":[]}`, nil, Pin{}},
 		{"/v1/transcript.append", `{"path":"a.jsonl","offset":0,"bytes":"eA=="}`, nil, Pin{}},
 		{"/v1/turn.output", `{"turn":"turn-1","outcome":"completed","model":"m","usage":{}}`, nil, Pin{Output: "turn-1"}},
 		// The runtime lost the answer to a turn's output and sends it again after the turn ended.
@@ -649,7 +695,7 @@ func TestAgentConversationNeverInheritsSessionRights(t *testing.T) {
 			agent.Agent = key
 			h := a.Conversation(agent, nil, keep(t))
 			pin := map[string]string{contract.TurnHeader: "turn-1"}
-			for _, path := range []string{"/v1/turn.output", "/v1/delivery.done", "/v1/turn.activity", "/v1/box.notice", "/v1/agent.post", "/v1/agent.dispatch", "/v1/compute.files", "/v1/compute.attach", "/v1/tool.step_aside", "/github/", contract.GitHubAgyPath} {
+			for _, path := range []string{"/v1/turn.output", "/v1/delivery.done", "/v1/turn.activity", "/v1/box.notice", "/v1/todo.set", "/v1/agent.post", "/v1/agent.dispatch", "/v1/compute.files", "/v1/compute.attach", "/v1/tool.step_aside", "/github/", contract.GitHubAgyPath} {
 				if w := send(h, "POST", path, pin, `{}`); w.Code != http.StatusNotFound {
 					t.Fatalf("served %s: %d", path, w.Code)
 				}

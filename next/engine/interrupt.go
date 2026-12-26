@@ -22,7 +22,7 @@ func (s *Service) inputInterrupt(ctx context.Context, viewer contract.SessionID,
 		if err != nil {
 			return nil, err
 		}
-		if !tree.Above(event.From.Session, viewer) {
+		if !tree.Manages(event.From.Session, viewer) {
 			return nil, nil
 		}
 		name, _, _, err := s.store.FrameSession(ctx, viewer, event.From.Session)

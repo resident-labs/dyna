@@ -21,13 +21,13 @@ const (
 
 // wf2Rig is a goal rig whose child session owns workflows v2 runs, with a box channel standing in for the child's box.
 type wf2Rig struct {
-	*goalRig
+	*treeRig
 	channel *live.Channel
 	owner   contract.Principal
 }
 
 func newWF2Rig(t *testing.T) *wf2Rig {
-	r := &wf2Rig{goalRig: newGoalRig(t)}
+	r := &wf2Rig{treeRig: newTreeRig(t)}
 	r.s.profiles = crewProfiles{}
 	r.s.SetLayout(box.Layout{Data: t.TempDir(), HostData: t.TempDir()}) // transcripts a test syncs stay out of the repository
 	r.owner = asSession(r.child)

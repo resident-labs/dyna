@@ -235,7 +235,7 @@ type MCPAuthorizeRequest struct {
 	Turn       TurnID  `json:"turn,omitempty"`
 	ToolCallID string  `json:"toolCallId,omitempty"`
 	Agent      AgentID `json:"agent,omitempty"`
-	// SharedOnly authorizes a shared /box/mcp FUSE resource read (non-root-only servers only).
+	// SharedOnly is sent by older boxes for shared resource reads.
 	SharedOnly bool `json:"sharedOnly,omitempty"`
 	// Action is "invoke", "read", or "catalog".
 	Action  string `json:"action"`
@@ -255,7 +255,7 @@ type MCPAuthorizeResponse struct {
 }
 
 // MCPInvokeRequest asks the box's local MCP gateway to call one tool on an authorized room MCP server.
-// Binding is optionally carried from a mounted /box/mcp tool script so a lagged catalog cannot execute on a replacement server.
+// Binding can pin a call to a particular server incarnation.
 type MCPInvokeRequest struct {
 	Server    string          `json:"server"`
 	Tool      string          `json:"tool"`
@@ -286,13 +286,13 @@ type MCPCatalogRequest struct {
 	Server string `json:"server,omitempty"`
 }
 
-// MCPCatalogResponse returns the JSON-encoded []mcpfs.Server entries authorized for this caller.
+// MCPCatalogResponse returns the JSON-encoded []mcpcatalog.Server entries authorized for this caller.
 type MCPCatalogResponse struct {
 	Servers json.RawMessage `json:"servers"`
 }
 
 // MCPRefresh tells a running box that its mounted add-on bundles changed and its local
-// room MCP server set and /box/mcp catalog should refresh without restarting the box.
+// room MCP server set and catalog should refresh without restarting the box.
 type MCPRefresh struct {
 	Version uint64 `json:"version,omitempty"`
 }

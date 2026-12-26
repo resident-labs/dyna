@@ -20,6 +20,8 @@ const remoteAnswerLimit = 80 << 20
 // the engine adds them.
 type Remote struct {
 	link *http.Client
+	// OnTaskCompleted hears an engine-verified task.done that a tool call's answer carries.
+	OnTaskCompleted func(contract.TurnID)
 }
 
 // NewRemote returns the compute reached over link, the conversation's client to the engine.
@@ -29,17 +31,15 @@ func NewRemote(link *http.Client) *Remote { return &Remote{link: link} }
 // it again with the same turn and call is safe, as the box runs it once.
 func (r *Remote) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
 	var result contract.ToolResult
-	var headers map[string]string
-	if req.CanEndTurn {
-		headers = map[string]string{contract.CanEndTurnHeader: "1"}
-	}
-	respHeaders, err := r.postWithHeaders(ctx, "/v1/tool.call", req.Turn, req, headers, &result)
+	respHeaders, err := r.postWithHeaders(ctx, "/v1/tool.call", req.Turn, req, &result)
 	if err != nil {
 		return contract.ToolResult{Error: err.Error()}
 	}
 	if respHeaders != nil {
-		result.EndPosts = contract.ParseEndPosts(respHeaders.Get(contract.EndPostsHeader))
 		result.TaskCompleted = contract.TurnID(respHeaders.Get(contract.TaskCompletedHeader))
+		if r.OnTaskCompleted != nil && result.TaskCompleted != "" {
+			r.OnTaskCompleted(result.TaskCompleted)
+		}
 	}
 	return result
 }
@@ -75,11 +75,11 @@ func (r *Remote) Context(ctx context.Context, turn contract.TurnID) ([]contract.
 // post sends one call pinned to the turn and decodes its answer. A refusal comes back as its message, a lost answer as an
 // unknown outcome.
 func (r *Remote) post(ctx context.Context, path string, turn contract.TurnID, body, answer any) error {
-	_, err := r.postWithHeaders(ctx, path, turn, body, nil, answer)
+	_, err := r.postWithHeaders(ctx, path, turn, body, answer)
 	return err
 }
 
-func (r *Remote) postWithHeaders(ctx context.Context, path string, turn contract.TurnID, body any, extra map[string]string, answer any) (http.Header, error) {
+func (r *Remote) postWithHeaders(ctx context.Context, path string, turn contract.TurnID, body any, answer any) (http.Header, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -90,9 +90,6 @@ func (r *Remote) postWithHeaders(ctx context.Context, path string, turn contract
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(contract.TurnHeader, string(turn))
-	for k, v := range extra {
-		req.Header.Set(k, v)
-	}
 	resp, err := r.link.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

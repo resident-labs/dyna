@@ -2,6 +2,7 @@ package compute
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/MichaelKinsy/PiG/coding"
@@ -39,4 +40,16 @@ func promptContext(ctx context.Context, agentDir, dir string) ([]contract.Contex
 		skills = strings.Join(append([]string{"The following skills provide specialized instructions for specific tasks.", "Use the read tool to load a skill's file when the task matches its description.", "Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.", "", "<available_skills>"}, append(listed, "</available_skills>")...), "\n")
 	}
 	return []contract.ContextSection{{Key: contract.ContextProject, Text: project}, {Key: contract.ContextSkills, Text: skills}, {Key: contract.ContextCwd, Text: dir}}, nil
+}
+
+// roomToolsShown keeps the list to a few lines.
+const roomToolsShown = 30
+
+// roomToolsText is a section of its own, so a tool added later changes only it and never the start of the prompt.
+func roomToolsText(tools []string) string {
+	more := ""
+	if n := len(tools) - roomToolsShown; n > 0 {
+		tools, more = tools[:roomToolsShown], fmt.Sprintf(", and %d more", n)
+	}
+	return "Use `dyna mcp invoke --server SERVER --tool TOOL '{}'` for these SERVER/TOOL pairs: " + strings.Join(tools, ", ") + more + "."
 }

@@ -85,7 +85,6 @@ type PostInput struct {
 	Forward  contract.EventID      `json:"forward,omitempty" desc:"Forward a feed post or your room's DM by ID, with optional text. Cross-room forwards omit files."`
 	Paths    []string              `json:"paths,omitempty" desc:"Individual files to attach. Put folders and patterns in the message text instead."`
 	HTML     string                `json:"html,omitempty"`
-	EndTurn  bool                  `json:"endTurn,omitempty" desc:"End the turn on this post; unavailable for cross-room posts."` // read by the box's Pi extension, which alone can end a turn
 }
 
 // SkillSaveInput is what a caller names. A box reads a local path itself, so the engine gets the folder.

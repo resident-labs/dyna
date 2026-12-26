@@ -45,7 +45,7 @@ const ownerSocketHint = "dyna-owner-socket"
 // Not every command omitted from the box tool bindings needs the owner socket.
 func outsideOwnerCLI(path string) bool {
 	switch strings.TrimPrefix(path, "dyna ") {
-	case "box-agent", "agy-hook", "engine", "proxy", "provider", "mcpfs", "build-cache", "stage-binary", "stage-host-binaries", "runtime-upgrade", "ci-egress", "share", "web",
+	case "box-agent", "agy-hook", "engine", "proxy", "provider", "build-cache", "stage-binary", "stage-host-binaries", "runtime-upgrade", "ci-egress", "share", "web",
 		"computer start", "computer stream", "host relocate-engine", "subscription events":
 		return true
 	case "workflow node", "op list": // UserAccess methods without CLI bindings
@@ -133,11 +133,6 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 			}
 		}
 	}
-	// Hide web (owner login + hidden compatibility web search) in box and agent help:
-	// /box/mcp/dyna/tools/web_search is the canonical web search tool for boxes and workflow agents.
-	if cmd, rest, err := root.Find([]string{"web"}); err == nil && len(rest) == 0 && cmd != root {
-		delete(allowed, cmd)
-	}
 	var walk func(cmd *cobra.Command)
 	walk = func(cmd *cobra.Command) {
 		hidOwnerChild := false
@@ -171,7 +166,7 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 		hiddenFlags = append(hiddenFlags, struct {
 			path  []string
 			flags []string
-		}{[]string{"post"}, []string{"end-turn", "client-id", "mention", "home", "reply-to", "forward", "room"}})
+		}{[]string{"post"}, []string{"client-id", "mention", "home", "reply-to", "forward", "room"}})
 	}
 	for _, spec := range hiddenFlags {
 		cmd, rest, err := root.Find(spec.path)
@@ -182,14 +177,14 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 		}
 	}
 	// Replace MCP-only parameter names in shared tool descriptions with CLI flag wording for box/agent help.
-	postShort := "Post text or attach files (--file, --html). Use --mention NAME to notify a session; --end-turn ends a PiG turn."
+	postShort := "Post text or attach files (--file, --html). Write @name or use --mention NAME to notify a session."
 	if cmd, rest, err := root.Find([]string{"post"}); err == nil && len(rest) == 0 && cmd != root {
 		if scope == scopeAgent {
 			postShort = "Post text or attach files (--file, --html) to your parent session."
 			cmd.Long = "Post text or attach files to your parent session. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted."
 			cmd.Example = `  dyna post "Need input before continuing"`
 		} else {
-			cmd.Long = "Post text or attach files. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted. Pass --mention NAME to deliver to a session; writing @name in TEXT only links the name and does not notify a session. Without --mention, a post in your room goes to the owner."
+			cmd.Long = "Post text or attach files. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted. An @name in TEXT or --mention NAME delivers it to that session. A post in your room that names no session goes to the user."
 			cmd.Example = `  dyna post --mention reviewer "Please review this branch"`
 		}
 	}

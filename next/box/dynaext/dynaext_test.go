@@ -3,6 +3,7 @@ package dynaext
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,8 +16,10 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension"
 
 	"github.com/resident-labs/dyna/box/compute"
+	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
@@ -61,6 +64,13 @@ func (b *session) turnID() contract.TurnID {
 	return contract.TurnID(fmt.Sprintf("turn_%d", b.turns.Load()))
 }
 
+// serve runs the MCP server of the tools.
+func serve(t *testing.T, tools []compute.Tool, turn func() contract.TurnID) []acp.MCPServer {
+	server := httptest.NewServer(sandboxmcp.New(tools, turn))
+	t.Cleanup(server.Close)
+	return []acp.MCPServer{{Name: "sandbox", URL: server.URL}}
+}
+
 func newSession(t *testing.T, script ...[]pigtest.Block) *session {
 	t.Helper()
 	return newSessionShell(t, shell.Config{After: time.After}, script...)
@@ -80,7 +90,7 @@ func newSessionShell(t *testing.T, config shell.Config, script ...[]pigtest.Bloc
 		SessionDir: filepath.Join(agentDir, "sessions"),
 		Model:      contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow},
 		Bare:       true, SkipBuiltinTools: true, Tools: contract.CoreTools,
-		Extensions: []extension.InlineExtension{Workspace(Config{Tools: b.tools, Turn: b.turnID})},
+		Extensions: []extension.InlineExtension{Images(nil)}, Servers: serve(t, compute.Tools(b.tools, false, nil), b.turnID),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +164,7 @@ func TestReadCapsLeaveContinuation(t *testing.T) {
 				t.Fatalf("missing %q at end of result: %s", tc.notice, got[max(0, len(got)-160):])
 			}
 			for _, tool := range b.model.Requests()[0].Tools {
-				if strings.Contains(string(tool), `"name":"read"`) && !strings.Contains(string(tool), "1000 lines or 25.0KB") {
+				if strings.Contains(string(tool), `"name":"read"`) && !strings.Contains(string(tool), "1,000 lines or 25 KB") {
 					t.Fatalf("incorrect read description: %s", tool)
 				}
 			}

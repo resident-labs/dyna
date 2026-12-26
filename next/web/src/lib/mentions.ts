@@ -5,7 +5,7 @@
 // Each name counts once. The engine resolves a bare name in the post's room. It reads @parent, @children
 // @siblings and @everyone as groups and @root as the room's root, so a session with a group name, or a session
 // named root that is not the room's root, gets no mention.
-const groups = new Set(["parent", "children", "siblings", "everyone"]);
+const groups = new Set(["council", "parent", "children", "siblings", "everyone"]);
 export const mentionable = ({ name, parent }: { name: string; parent?: string }) => !groups.has(name) && !(name === "root" && parent);
 const opensName = (before: string | undefined) => !before || /[\s(]/.test(before);
 // The name an @ opens, given the character before it and the text after it. Empty when it opens none.
@@ -14,8 +14,14 @@ export function mentionCandidate(before: string | undefined, after: string): str
 }
 // A final dot can belong to the session itself. Never turn an exact name like
 // "everyone." into a broadcast by treating its dot as sentence punctuation.
-export function mentionName(candidate: string, names: { has(name: string): boolean }): string {
-  return names.has(candidate) ? candidate : candidate.replace(/(?<=.)[.,;:!?]+$/, "");
+export function mentionName(candidate: string, names: { has(name: string): boolean; keys(): Iterable<string> }): string {
+  if (names.has(candidate)) return candidate;
+  const bare = candidate.replace(/(?<=.)[.,;:!?]+$/, "");
+  if (names.has(bare)) return bare;
+  // A person types @maeve for Maeve, as the engine reads it.
+  const lower = bare.toLowerCase();
+  for (const name of names.keys()) if (name.toLowerCase() === lower) return name;
+  return bare;
 }
 // Where the first @ that can open a name stands in the text, or -1.
 export function mentionStart(text: string): number {
@@ -24,8 +30,9 @@ export function mentionStart(text: string): number {
 }
 // The session each @name shown in a post opens, as id by name. Names outlive closed sessions, so a closed session still
 // opens, unless an open session has its name now.
-export function mentionTargets(names: Iterable<[string, string]>, sessions: ReadonlyMap<string, { name: string; parent?: string }>): Map<string, string> {
+export function mentionTargets(names: Iterable<[string, string]>, sessions: ReadonlyMap<string, { name: string; parent?: string }>, oldNames: Iterable<[string, string]> = []): Map<string, string> {
   const targets = new Map<string, string>();
+  for (const [id, name] of oldNames) if (mentionable({ name })) targets.set(name, id);
   for (const [id, name] of names) if (!sessions.has(id) && mentionable({ name })) targets.set(name, id);
   for (const [id, session] of sessions) if (mentionable(session)) targets.set(session.name, id);
   return targets;
@@ -56,10 +63,11 @@ export function draftMentions(text: string, names: ReadonlySet<string>) {
   return { text: out, hits };
 }
 
-export function parseMentions(draft: string, sessions: Iterable<{ name: string; parent?: string }>): { text: string; mentions: string[] } {
+export function parseMentions(draft: string, sessions: Iterable<{ name: string; parent?: string }>, oldNames: Iterable<string> = []): { text: string; mentions: string[] } {
   const open = [...sessions];
-  const names = new Set(open.filter(mentionable).map(({ name }) => name));
+  const names = new Set([...oldNames, ...open.filter(mentionable).map(({ name }) => name)]);
   if (open.length) names.add("everyone");
+  if (open.filter(({ parent }) => !parent).length > 1) names.add("council").add("root");
   const { text, hits } = draftMentions(draft, names);
   return { text: text.trim(), mentions: [...new Set(hits.map(hit => hit.name))] };
 }

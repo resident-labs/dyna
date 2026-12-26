@@ -97,6 +97,16 @@ type SessionSizeChanged struct {
 func (SessionSizeChanged) EventType() EventType { return "session.size_changed" }
 func (SessionSizeChanged) isEventBody()         {}
 
+// SessionRenamed records a session's new name.
+type SessionRenamed struct {
+	Session  SessionID `json:"session"`
+	Name     string    `json:"name"`
+	Previous string    `json:"previous"`
+}
+
+func (SessionRenamed) EventType() EventType { return "session.renamed" }
+func (SessionRenamed) isEventBody()         {}
+
 // SessionAccountChanged records a session moving to another account of its provider: the model proxy served its request from
 // another account than its last one, or an Antigravity switch moved every agy session. The labels are the accounts' when it moved;
 // Previous is empty when that account was removed meanwhile.
@@ -141,6 +151,8 @@ type PostCreated struct {
 	ToolCallID     string       `json:"toolCallId,omitempty"`
 	// Context is read before Text by the recipient and not shown in the feed.
 	Context string `json:"context,omitempty"`
+	// Council is what the council and the owner said in the feed before this post, for a member that wasn't part of it.
+	Council string `json:"council,omitempty"`
 	// Hook names the subscription whose Run wrote this post. The engine sends it, but the text is the script's.
 	Hook SubscriptionID `json:"hook,omitempty"`
 	// Via names the workflow run, and its node, that an owner's post to itself carries: a run's result, a script's post(), an
@@ -165,6 +177,7 @@ type SessionStarted struct {
 	DoneWhen string      `json:"doneWhen,omitempty"`
 	Brief    string      `json:"brief,omitempty"`
 	Workflow bool        `json:"workflow,omitempty"`
+	Soul     string      `json:"soul,omitempty"`
 }
 
 // SessionRestarted is a session's box being replaced, updated or started again.
@@ -180,9 +193,8 @@ type SessionRestarted struct {
 	Stopped bool `json:"stopped,omitempty"`
 	// Refreshed marks a box the session asked to restart on the current binary. That notice always wakes.
 	Refreshed bool `json:"refreshed,omitempty"`
-	// OpenGoal is whether the session held an open goal when the engine wrote the notice. The notice then tells it to continue,
-	// and wakes it.
-	OpenGoal bool `json:"openGoal,omitempty"`
+	// Unfinished is whether the session's list had steps left to do. The notice then tells it to continue, and wakes it.
+	Unfinished bool `json:"unfinished,omitempty"`
 	// ClientID names one box start, so the same restart told twice reaches the session once.
 	ClientID string `json:"clientId,omitempty"`
 }
@@ -208,18 +220,10 @@ const (
 type SessionClosed struct {
 	Reason  SessionCloseReason `json:"reason,omitempty"`
 	Session SessionID          `json:"session"`
-	Unheld  []GoalID           `json:"unheld,omitempty"` // open goals left with no holder, because the parent is root (7.4)
 	// Handed is the owed work that moved to the parent.
 	Handed []Responsibility `json:"handed,omitempty"`
-	// Folded is the goal whose work became an item of an ancestor's goal, since a session holds one goal.
-	Folded []GoalFold `json:"folded,omitempty"`
-}
-
-// GoalFold is a closed session's goal that became item Item of goal Into, with its open items as that item's subtasks.
-type GoalFold struct {
-	Goal GoalID `json:"goal"`
-	Into GoalID `json:"into"`
-	Item int    `json:"item"`
+	// Unfinished is what was left of its list.
+	Unfinished []TodoStep `json:"unfinished,omitempty"`
 }
 
 // SessionCompacted records one compaction of a quiet box before its stop, or a failed try. Pi writes the compaction itself
@@ -261,8 +265,6 @@ type TurnEnded struct {
 	// Jobs names the jobs ShellJobs counts. A box agent too old to name them sends only the count.
 	Jobs     []ShellJobID `json:"jobs,omitempty"`
 	HostJobs []ShellJobID `json:"hostJobs,omitempty"` // the subset of Jobs that run outside the box
-	// EndPosts carries the harness's result to TurnOutputRequest.EndPosts. The event records the same fact in Replies.
-	EndPosts []EventID `json:"-"`
 	// Workflow worker outputs are local to the box. Only schema steps collect the tool result and closing messages.
 	ToolResult   json.RawMessage `json:"-"` // JSON validated by the return tool
 	ClosingTexts []string        `json:"-"` // whole closing messages in transcript order
@@ -391,6 +393,7 @@ type ShellJobRunning struct {
 	Tail         string     `json:"tail"`
 	IdleMinutes  *int       `json:"idleMinutes,omitempty"` // set once the job has had no output, CPU use, reads or writes for this long
 	Processes    string     `json:"processes,omitempty"`   // its processes, busiest first, one a line, masked; empty for a job on a host
+	Text         string     `json:"text,omitempty"`        // what a script told the agent with notify; the event is then only this
 }
 
 type ComputerState string

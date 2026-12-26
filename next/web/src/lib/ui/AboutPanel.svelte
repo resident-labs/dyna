@@ -6,11 +6,12 @@
   import Modal from "./Modal.svelte";
   import ProfileMenu from "./ProfileMenu.svelte";
   import ServicesList from "./ServicesList.svelte";
+  import SoulEditor from "./SoulEditor.svelte";
   import StatusPill from "./StatusPill.svelte";
   import SubscriptionsList from "./SubscriptionsList.svelte";
   import WrapText from "./WrapText.svelte";
   import { fromNow, fullTime } from "../feed.ts";
-  import { goalTree, openLeaves } from "../goals.ts";
+  import { forUser, waitingFor } from "../todos.ts";
   import { call } from "../client.ts";
   import { confirmClear, confirmClose } from "../session-confirms.ts";
   import { serviceSummary } from "../services.ts";
@@ -18,8 +19,8 @@
   import { sessionSubscriptions, subscriptionSummary } from "../subscriptions.ts";
   import type { RoomStore } from "../room.svelte.ts";
   import type { DiscordRoute, Responsibility, ResponsibilityKind, Service, SessionAccountResponse, SubscriptionInfo } from "../contract.gen.ts";
-  // What a DM's session is, in the order the owner asks: who it is, the box it runs in, then what it holds. The goal folds to
-  // a line or two, its todo list is one line, and each kind of hold is one line that opens its whole list in a modal, so the first two never leave
+  // What a DM's session is, in the order the owner asks: who it is, the box it runs in, then what it holds. Its list of steps is short enough to
+  // show whole, and each kind of hold is one line that opens its whole list in a modal, so the first two never leave
   // the screen and nothing pushes the panel sideways. A row without a value does not show, and a session holding nothing
   // simply ends after the box. The header and the composer already show the turn, its stop and the jobs.
   // `shown` is false while the panel is closed, and stops the box's figures.
@@ -27,12 +28,8 @@
     store: RoomStore; room: string; session: string; switchable: boolean; shown: boolean; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; onclosed: () => void;
   } = $props();
   let open = $derived(store.sessions.get(session));
-  // A session holds one goal; its todo list nests one level of subtasks.
-  let goals = $derived(store.goals.get(session) ?? []);
-  let goal = $derived(goals[0]);
-  // The goal's todo list is its own row under the goal, and opens whole in a modal.
-  let todo = $derived(goal?.items ?? []);
-  let left = $derived(openLeaves(todo));
+  const marks = { open: "Open", doing: "In progress", done: "Done", waiting: "Waiting" };
+  let steps = $derived(store.todos.get(session) ?? []);
   let parent = $derived(open?.parent && store.names.get(open.parent));
   // The relative time stays roughly true while the panel stays open.
   let now = $state(Date.now());
@@ -91,7 +88,7 @@
     const asked = session;
     void call("session.responsibilities", { session: asked }).then(answer => { if (asked === session) holds = answer.items ?? []; }, () => { if (asked === session) holds = []; });
   }
-  $effect(() => { void store.boxes.get(session); void open?.lastTurnAt; void goals.length; void store.running(session); loadHolds(); });
+  $effect(() => { void store.boxes.get(session); void open?.lastTurnAt; void steps.length; void store.running(session); loadHolds(); });
   const childOf = (name: string) => [...store.sessions.values()].find(item => item.name === name && item.parent === session);
   let held = $derived(holdRows(holds, name => {
     const child = childOf(name);
@@ -116,6 +113,9 @@
   async function askClear(event: MouseEvent & { currentTarget: HTMLButtonElement }): Promise<void> {
     await confirmClear(session, open?.name ?? "this session", event.currentTarget);
   }
+  // An agent without a SOUL.md of its own has the default, which takes one quiet row.
+  let editingSoul = $state(false);
+  $effect(() => { void session; editingSoul = false; });
   let canClear = $derived(switchable && open !== undefined && !store.running(session) && !store.starting(session));
 </script>
 
@@ -127,20 +127,20 @@
     {#if account}<dt>Account</dt><dd><AccountMenu {session} {account} {switchable} onchanged={loadAccount} /></dd>{/if}
   </dl>
   {#key session}<BoxFacts {store} {session} {shown} />{/key}
-  {#if goal}
+  {#snippet editSoul()}{#if switchable}<button type="button" class="action-link edit" aria-haspopup="dialog" aria-label="Edit SOUL.md" onclick={() => { editingSoul = true; }}>Edit</button>{/if}{/snippet}
+  {#if open?.soul}
     <section>
-      <h3>Goal</h3>
-      <FoldRow more={Boolean(goal.doneWhen)}>
-        {#snippet head()}<WrapText text={goal.text} />{/snippet}
-        {#if goal.doneWhen}<p class="when">Done when: <WrapText text={goal.doneWhen} /></p>{/if}
-      </FoldRow>
+      <h3>SOUL.md{@render editSoul()}</h3>
+      {#key session}<FoldRow>{#snippet head()}<WrapText text={open?.soul ?? ""} />{/snippet}</FoldRow>{/key}
     </section>
-    {#if todo.length}
-      <section>
-        <h3>Todo</h3>
-        <button type="button" class="hold" aria-haspopup="dialog" onclick={() => { showing = "todo"; }}><Icon name="check" size={14} /><span class="hold-label">{left ? `${left} open` : "All settled"}<span class="hold-count">{todo.length} items</span></span><span></span><span class="go"><Icon name="forwardChevron" size={12} /></span></button>
-      </section>
-    {/if}
+  {:else if open}
+    <dl class="facts"><dt>SOUL.md</dt><dd class="soul">Default{@render editSoul()}</dd></dl>
+  {/if}
+  {#if steps.length}
+    <section>
+      <h3>Todos<span class="hold-count">{steps.filter(step => step.state === "done").length}/{steps.length}</span></h3>
+      <ul class="todo">{#each steps as step, index (index)}<li class:quiet={step.state === "done"} class:asks={forUser(step)}><span class="mark {step.state}" role="img" aria-label={marks[step.state]}>{#if step.state === "done"}<Icon name="check" size={14} />{/if}</span><div><WrapText text={step.text} />{#if step.state === "waiting"}<p class="when"><WrapText text={waitingFor(step)} /></p>{/if}</div></li>{/each}</ul>
+    </section>
   {/if}
   {#if held.length || subs.count || svcs.count}
     <section>
@@ -170,6 +170,7 @@
   </div>
 </div>
 
+{#if editingSoul && open}<SoulEditor {session} name={open.name} soul={open.soul ?? ""} onclose={() => { editingSoul = false; }} />{/if}
 {#if shownHold}
   <Modal title={shownHold.label} count={shownHold.count} onclose={() => { showing = undefined; }}>
     <ul class="hold-items">
@@ -186,11 +187,6 @@
         </li>
       {/each}
     </ul>
-  </Modal>
-{:else if showing === "todo" && todo.length}
-  {#snippet mark(state: string)}<span class="mark" class:ring={state === "open"} aria-label={state}>{#if state === "done"}<Icon name="check" size={14} />{:else if state === "dropped"}–{/if}</span>{/snippet}
-  <Modal title="Todo" count={left ? `${left} open` : undefined} onclose={() => { showing = undefined; }}>
-    <ul class="todo">{#each goalTree(todo) as item (item.number)}<li class:quiet={item.state !== "open"} class:dropped={item.state === "dropped"}>{@render mark(item.state)}<WrapText text={item.text} />{#if item.subtasks.length}<ul>{#each item.subtasks as sub (sub.number)}<li class:quiet={sub.state !== "open"} class:dropped={sub.state === "dropped"}>{@render mark(sub.state)}<WrapText text={sub.text} /></li>{/each}</ul>{/if}</li>{/each}</ul>
   </Modal>
 {:else if showing === "subscriptions" && subs.count}
   <Modal title="Subscriptions" count={subs.count} onclose={() => { showing = undefined; }}>
@@ -219,18 +215,21 @@
   .times { display: flex; flex-wrap: wrap; gap: 0 12px; }
   ul { display: grid; gap: 4px; margin: 0; padding: 0 0 0 16px; line-height: 1.45; overflow-wrap: break-word; }
   .quiet { color: var(--muted); }
-  .dropped { text-decoration: line-through; }
-  .todo, .todo ul { list-style: none; padding-left: 0; }
-  .todo { gap: 8px; }
-  .todo ul { margin-top: 4px; padding-left: 16px; }
+  .todo { gap: 6px; padding: 0; list-style: none; }
   .todo li { display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; line-height: 20px; }
-  .todo li > ul { grid-column: 2; }
-  .mark { display: grid; place-items: center; height: 20px; color: var(--muted); text-decoration: none; }
-  .ring::before { content: ""; width: 9px; height: 9px; border: 1.5px solid var(--muted); border-radius: 50%; }
+  .mark { display: grid; place-items: center; height: 20px; color: var(--muted); }
+  .mark:not(.done)::before { content: ""; box-sizing: border-box; width: 11px; height: 11px; border: 1.5px solid currentColor; border-radius: 50%; }
+  .mark.doing { color: var(--focus); }
+  .mark.doing::before { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+  .mark.waiting::before { border-style: dashed; }
+  /* A step that waits for the user is the one thing here they have to do. */
+  .asks .mark, .asks .when { color: var(--attention); }
   a, button { padding: 0; border: 0; border-radius: 4px; background: none; color: var(--focus); font: inherit; text-decoration: none; cursor: pointer; }
   .endnote { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 12px; }
   .end-actions { display: flex; flex-wrap: wrap; gap: 4px 12px; }
   .action-link, .close-link { flex: none; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+  .soul { display: flex; align-items: baseline; gap: 6px; }
+  .edit { margin-left: auto; font-weight: 400; }
   .action-link:hover { color: var(--text); text-decoration: underline; }
   .close-link:hover { color: var(--danger); text-decoration: none; }
   a:hover, .close-link:hover { text-decoration: underline; }

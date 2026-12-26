@@ -3,17 +3,13 @@ package agent
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"sync"
 
-	"github.com/MichaelKinsy/PiG/ai"
-	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/resident-labs/dyna/box/compute"
-	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/contract"
@@ -28,14 +24,13 @@ type acpHarness interface {
 	conversations
 	SetPromptSections(context.Context, []contract.ContextSection) error
 	StateLost() bool
+	MirrorSandbox() func() acp.Sandbox
 }
 
-// Each workflow turn gets its own native CLI, engine pin and
-// listener. Only the engine-approved workspace tools and, where granted,
-// parent post and structured output are registered. No general Dyna server.
+// Each workflow turn gets its own native CLI, engine pin and listener. Its one
+// MCP server serves exactly the agent's tool list. No general Dyna server.
 type acpAgent struct {
 	acpHarness
-	remote compute.Dispatcher
 	id     contract.TurnID
 	mu     sync.Mutex
 	finish context.CancelFunc // cancels only the current prompt, not the workflow attempt
@@ -45,37 +40,18 @@ type acpAgent struct {
 func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeHello, home, cwd string) openBoundAgent {
 	return func(ctx context.Context, turn contract.AgentTurn, dir, resume string, schema *jsonschema.Schema, toolCall func()) (_ agentSession, err error) {
 		remote := compute.NewRemote(client.http)
-		a := &acpAgent{remote: remote, id: contract.TurnID(turn.ID)}
+		a := &acpAgent{id: contract.TurnID(turn.ID)}
 		mux := http.NewServeMux()
-		sandbox := sandboxmcp.New(a, a.turn, turn.Tools)
-		mux.Handle(agySandboxPath, sandbox)
-		var session agentSession = a
-		var tools []extension.ToolDefinition
-		instructions := "Use only your configured MCP tools. The sandbox server grants: " + strings.Join(turn.Tools, ", ") + ". No native tools or subagents."
+		var github *http.Client
 		if hello.GitHub {
-			if read := githubRead(client.http, turn); read != nil {
-				tools = append(tools, *read)
-				instructions += " Use dyna.github_read for GitHub reads."
-			}
+			github = client.http
 		}
-		if turn.Post {
-			posting := &postingAgent{agentSession: a, next: make(chan struct{})}
-			session = posting
-			tools = append(tools, posting.postTool(ctx, remoteAgentPost(remote, turn.ID)))
-			instructions += " dyna.post sends a message only to your parent."
-		}
+		tools, posting := workflowTools(ctx, compute.Tools(remote, true, turn.Tools), turn, github, schema, remoteAgentPost(remote, turn.ID))
+		sandbox := sandboxmcp.New(tools, a.turn)
+		mux.Handle(agySandboxPath, sandbox)
+		instructions := "Use only your configured MCP tools. The sandbox server grants: " + strings.Join(compute.Names(tools), ", ") + ". No native tools or subagents."
 		if schema != nil {
-			output := structuredOutput(schema)
-			output.Name = "structured_output"
-			tools = append(tools, *output)
-			instructions += "\n" + strings.Replace(schemaInstructions(turn.Schema), pigResultTool, acpResultTool, 1)
-		}
-		var declarations []sandboxmcp.Tool
-		for _, tool := range tools {
-			declarations = append(declarations, sandboxmcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Parameters})
-		}
-		if len(tools) > 0 {
-			mux.Handle(agyDynaPath, a.roleTools(tools, declarations))
+			instructions += "\n" + schemaInstructions(turn.Schema)
 		}
 		server, err := serveScoped(ctx, func() (contract.TurnID, string) { return a.turn(), "" }, mux)
 		if err != nil {
@@ -86,10 +62,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 				server.Close()
 			}
 		}()
-		servers := []acp.MCPServer{{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers}}
-		if len(tools) > 0 {
-			servers = append(servers, acp.MCPServer{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers})
-		}
+		servers := []acp.MCPServer{sandboxServer(server)}
 		activity := func(_ contract.TurnID, kind contract.ActivityKind, _ string) {
 			if kind == contract.ActivityTool {
 				toolCall()
@@ -102,7 +75,8 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 			cfg.ToolInstructions, cfg.Activity, cfg.CancelTimeout = instructions, activity, agentSettle/2
 			h, err := vibe.Prepare(cfg)
 			if err == nil {
-				sandbox.Bind(h)
+				a.acpHarness = h
+				sandbox.Bind(a)
 				err = h.Connect(ctx)
 			}
 			if err == vibe.ErrSetup {
@@ -114,7 +88,6 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 			if err != nil {
 				return nil, err
 			}
-			a.acpHarness = h
 		} else {
 			cfg := w.agyConfig(hello, home, cwd, dir, resume, servers)
 			cfg.Instructions += "\n\n" + turn.Instructions
@@ -131,7 +104,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 			}
 			h.Activity = activity
 			a.acpHarness = h
-			sandbox.Bind(h)
+			sandbox.Bind(a)
 		}
 		h := a.acpHarness
 		// The shared agent loop adds recovery once to the first prompt.
@@ -141,7 +114,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		if err := h.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextCwd, Text: cmp.Or(turn.Dir, hello.Workdir)}}); err != nil {
 			return nil, errors.Join(err, h.Close())
 		}
-		return &providerAgentSession{session, server}, nil
+		return &providerAgentSession{posting.wrap(a), server}, nil
 	}
 }
 
@@ -184,58 +157,24 @@ func (a *acpAgent) turn() contract.TurnID {
 	return a.id
 }
 
-func (a *acpAgent) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
-	if req.Turn == "" {
-		return contract.ToolResult{Error: "this agent turn is not accepting calls"}
-	}
-	return a.remote.Call(ctx, req)
-}
-
-// Use the same post and schema implementations as PiG. This endpoint is not
-// a session MCP proxy: a method not explicitly registered cannot run.
-func (a *acpAgent) roleTools(tools []extension.ToolDefinition, list []sandboxmcp.Tool) http.Handler {
-	var transport mcphttp.Transport
-	endpoint := mcphttp.Endpoint{Name: "dyna", Version: "1", Tools: list, ParseCall: func(params json.RawMessage) (func(context.Context) mcphttp.Result, bool) {
-		var call struct {
-			Name      string
-			Arguments json.RawMessage
-		}
-		if json.Unmarshal(params, &call) != nil {
-			return nil, false
-		}
-		for _, tool := range tools {
-			if tool.Name != call.Name {
-				continue
+// MirrorSandbox ends the prompt on an accepted result, once the transcript has it.
+func (a *acpAgent) MirrorSandbox() func() acp.Sandbox {
+	capture := a.acpHarness.MirrorSandbox()
+	return func() acp.Sandbox {
+		sandbox := capture()
+		finish := sandbox.Finish
+		sandbox.Finish = func(req contract.ToolRequest, result contract.ToolResult) {
+			finish(req, result)
+			if req.Tool != resultTool || result.IsError {
+				return
 			}
-			return func(ctx context.Context) mcphttp.Result {
-				fail := func(err error) mcphttp.Result {
-					return mcphttp.Result{IsError: true, Content: []mcphttp.Content{{Type: "text", Text: err.Error()}}}
-				}
-				if a.turn() == "" {
-					return fail(errors.New("this agent turn is not accepting calls"))
-				}
-				result, err := tool.Execute(ctx, "mcp_"+rand.Text(), call.Arguments, nil)
-				if err != nil {
-					return fail(err)
-				}
-				if tool.Name == "structured_output" {
-					a.mu.Lock()
-					if a.finish == nil || a.result != nil {
-						a.mu.Unlock()
-						return fail(errors.New("this agent turn is not accepting calls"))
-					}
-					a.result = result.Details.(json.RawMessage)
-					a.finish()
-					a.mu.Unlock()
-				}
-				var content []mcphttp.Content
-				for _, part := range result.Content {
-					content = append(content, mcphttp.Content{Type: "text", Text: part.(ai.TextContent).Text})
-				}
-				return mcphttp.Result{Content: content}
-			}, true
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.finish != nil && a.result == nil {
+				a.result = result.Details
+				a.finish()
+			}
 		}
-		return nil, false
-	}}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { transport.Serve(w, r, endpoint) })
+		return sandbox
+	}
 }

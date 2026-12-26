@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -26,8 +25,7 @@ const (
 	recordedAnswer   = `{"type":"message","id":"b","message":{"role":"assistant","content":[{"type":"text","text":"answer"}],"api":"anthropic-messages","provider":"anthropic","model":"m","usage":{"input":3,"output":4,"cacheRead":0,"cacheWrite":0,"totalTokens":7,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}`
 	recordedNarrated = `{"type":"message","id":"c","message":{"role":"assistant","content":[{"type":"text","text":"Sending."},{"type":"toolCall","id":"t1","name":"mcp__dyna__post","arguments":{}}],"api":"anthropic-messages","provider":"anthropic","model":"m","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"toolUse","timestamp":2}}`
 	recordedTwoCalls = `{"type":"message","id":"c","message":{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"mcp__dyna__post","arguments":{}},{"type":"toolCall","id":"t2","name":"bash","arguments":{}}],"api":"anthropic-messages","provider":"anthropic","model":"m","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"toolUse","timestamp":2}}`
-	recordedEnd      = `{"type":"message","id":"d","message":{"role":"toolResult","toolCallId":"t1","toolName":"mcp__dyna__post","content":[{"type":"text","text":"ok"}],"details":{"server":"dyna","tool":"post","endPost":"post_a"},"isError":false,"timestamp":3}}`
-	recordedFailed   = `{"type":"message","id":"d","message":{"role":"toolResult","toolCallId":"t1","toolName":"mcp__dyna__post","content":[{"type":"text","text":"no"}],"details":{"server":"dyna","tool":"post","endPost":"post_a"},"isError":true,"timestamp":3}}`
+	recordedEnd      = `{"type":"message","id":"d","message":{"role":"toolResult","toolCallId":"t1","toolName":"mcp__dyna__post","content":[{"type":"text","text":"ok"}],"details":{"server":"dyna","tool":"post"},"isError":false,"timestamp":3}}`
 	recordedPlain    = `{"type":"message","id":"e","message":{"role":"toolResult","toolCallId":"t2","toolName":"bash","content":[{"type":"text","text":"ok"}],"details":{},"isError":false,"timestamp":3}}`
 	recordedSteer    = `{"type":"message","id":"f","message":{"role":"user","content":[{"type":"text","text":"more"}],"timestamp":4,"deliveryId":"10"}}`
 	// recordedLabelled is an answer that carries the delivery member of the turn's input, as only a user message should.
@@ -56,20 +54,13 @@ func TestRecoveryOfAnAnsweredTurn(t *testing.T) {
 	}
 }
 
-func TestRecoveryOfATurnEndedByPost(t *testing.T) {
-	result, done := recoverLines(t, recordedUser, recordedNarrated, recordedEnd)
-	if !done || result.Final != "" || !reflect.DeepEqual(result.EndPosts, []contract.EventID{"post_a"}) {
-		t.Fatalf("done=%v result=%+v", done, result)
-	}
-}
-
 func TestRecoveryContinuesAnUnfinishedTurn(t *testing.T) {
 	for name, lines := range map[string][]string{
 		"not started":      {recordedEarlier, recordedOld},
 		"no answer yet":    {recordedUser},
 		"tool running":     {recordedUser, recordedNarrated},
 		"sibling tool":     {recordedUser, recordedTwoCalls, recordedEnd, recordedPlain},
-		"failed post":      {recordedUser, recordedNarrated, recordedFailed},
+		"tool ended":       {recordedUser, recordedNarrated, recordedEnd},
 		"steered":          {recordedUser, recordedNarrated, recordedEnd, recordedSteer},
 		"answer then more": {recordedUser, recordedAnswer, recordedSteer},
 		"broken line":      {recordedUser, recordedAnswer[:40]},
@@ -171,7 +162,7 @@ func TestModelRetryContinuesAfterSystemCheckpoint(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, raw := range []string{recordedUser, recordedTwoCalls, recordedFailed, recordedPlain} {
+	for _, raw := range []string{recordedUser, recordedTwoCalls, recordedEnd, recordedPlain} {
 		var entry recorded
 		var m agent.AgentMessage
 		if err := json.Unmarshal([]byte(raw), &entry); err != nil {

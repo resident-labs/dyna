@@ -5,37 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
-
-// A lost acknowledgment cannot finish the turn. Only the verified CLI receipt can.
-func TestConversationEndPost(t *testing.T) {
-	cmd := pigtest.Block{Tool: "bash", Input: `{"command":"dyna post --end-turn"}`}
-	model := pigtest.NewModel([]pigtest.Block{cmd}, []pigtest.Block{cmd})
-	got := runConversationTools(t, model, func(w http.ResponseWriter, r *http.Request) {
-		var req contract.ToolRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Error(err)
-			return
-		}
-		if req.Turn != "turn" || req.Call != req.Root || req.Tool != "bash" || r.Header.Get(contract.TurnHeader) != "turn" || r.Header.Get(contract.CanEndTurnHeader) != "1" {
-			t.Errorf("incorrect scope: %+v", req)
-		}
-		if req.Call == "toolu_1_0" {
-			panic(http.ErrAbortHandler)
-		}
-		w.Header().Set(contract.EndPostsHeader, "ev_accepted")
-		json.NewEncoder(w).Encode(contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "posted"}}})
-	})
-	if len(model.Requests()) != 2 || got.Outcome != contract.TurnCompleted || !slices.Equal(got.EndPosts, []contract.EventID{"ev_accepted"}) || got.Final != "" {
-		t.Fatal(got)
-	}
-}
 
 func runConversationTools(t *testing.T, model *pigtest.Model, tool http.HandlerFunc) contract.TurnEnded {
 	t.Helper()
@@ -86,7 +61,7 @@ func runConversationTools(t *testing.T, model *pigtest.Model, tool http.HandlerF
 }
 
 func TestConversationTaskCompletion(t *testing.T) {
-	done := pigtest.Block{Tool: "bash", Input: `{"command":"dyna goal done --summary 73"}`}
+	done := pigtest.Block{Tool: "bash", Input: `{"command":"dyna task done 73"}`}
 	for _, tc := range []struct {
 		name    string
 		calls   []pigtest.Block
@@ -101,7 +76,11 @@ func TestConversationTaskCompletion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			model := pigtest.NewModel(tc.calls, []pigtest.Block{{Text: "continued"}})
 			got := runConversationTools(t, model, func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get(contract.CanEndTurnHeader) == "1" {
+				var req contract.ToolRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				if req.Tool == "bash" {
 					w.Header().Set(contract.TaskCompletedHeader, tc.receipt)
 				}
 				json.NewEncoder(w).Encode(contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: `{"completedTurn":"turn"}`}}})

@@ -26,6 +26,8 @@ type Conversation struct {
 	// Model is the effective model the conversation runs, fixed for its generation: a change of model hands off to a fresh
 	// conversation.
 	Model contract.ModelChoice
+	// Codemode says a program started for this stream has exec: the profile has codemode on and the workspace can run it.
+	Codemode bool
 	// Agent is an in-box agent's opaque key, or empty for the session's own conversation.
 	Agent string
 }

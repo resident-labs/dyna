@@ -18,7 +18,7 @@ test("the list holds what shows nowhere else, one row per kind", () => {
   const owes = (kind: Responsibility["kind"], id?: string, blocked?: boolean): Responsibility => ({ kind, group: "owes_work", id, blocked });
   const line = (rows: ReturnType<typeof holdRows>) => rows.map(row => `${row.label} ${row.count}`);
   assert.deepEqual(holdRows([]), []);
-  assert.deepEqual(holdRows([needs("turn", "turn_1"), needs("shell_job", "job_7f3b"), needs("host_job", "job_7c31"), owes("goal", "g1")]), [], "the thread, the header and the goals show these");
+  assert.deepEqual(holdRows([needs("turn", "turn_1"), needs("shell_job", "job_7f3b"), needs("host_job", "job_7c31"), owes("todo", "2")]), [], "the thread, the header and the goals show these");
   assert.deepEqual(line(holdRows([needs("terminal"), owes("pr", "o/r#6")])), ["Terminal 1", "PR 1"]);
   assert.deepEqual(line(holdRows([owes("child", "a"), owes("pr", "o/r#6"), owes("child", "b")])), ["Child sessions 2", "PR 1"]);
   assert.deepEqual(line(holdRows([owes("child"), owes("child")])), ["Child sessions 2"]);
@@ -59,11 +59,11 @@ test("a close counts children as sessions", () => {
 });
 
 test("a close says what it hands over", () => {
-  const goal = { kind: "goal", group: "owes_work", id: "g1" } as const, pr = { kind: "pr", group: "owes_work", id: "o/r#1" } as const, issue = { kind: "issue", group: "owes_work", id: "o/r#2" } as const;
+  const pr = { kind: "pr", group: "owes_work", id: "o/r#1" } as const, issue = { kind: "issue", group: "owes_work", id: "o/r#2" } as const;
   assert.equal(handNote([], "root"), "");
   assert.equal(handNote([pr], "lead"), "This hands 1 PR to lead.");
-  assert.equal(handNote([goal, goal, pr], "root"), "This hands 2 goals and 1 PR to root.");
-  assert.equal(handNote([goal, pr, issue], "root"), "This hands 1 goal, 1 PR and 1 issue to root.");
+  assert.equal(handNote([pr, pr, issue], "root"), "This hands 2 PRs and 1 issue to root.");
+  assert.equal(handNote([pr], "root"), "This hands 1 PR to root.");
 });
 
 test("a close names what it takes along", () => {
@@ -79,11 +79,22 @@ test("tree keeps focus visible and reports urgent folded descendants", () => {
   const sessions = [item("root"), item("a", "root"), item("b", "a"), item("c", "root"), item("d", "root"), item("orphan", "missing")];
   const own = new Map<string, Status>(sessions.map(s => [s.session, s.session === "b" ? "waiting" : "idle"]));
   const rows = sessionTree(sessions, own, () => false, "c", new Set(["a"]), new Set());
-  assert.deepEqual(rows.map(row => row.kind === "idle" ? [row.kind, row.count] : [row.session.session, row.depth, row.hidden, row.dot]), [
+  assert.deepEqual(rows.map(row => row.kind === "session" ? [row.session.session, row.depth, row.hidden, row.dot] : row.kind === "idle" ? [row.kind, row.count] : [row.label]), [
     ["root", 0, 0, "idle"], ["a", 1, 1, "waiting"], ["c", 1, 0, "idle"], ["d", 1, 0, "idle"], ["orphan", 0, 0, "idle"],
   ]);
   const grouped = sessionTree(sessions, own, () => false, undefined, new Set(), new Set());
   assert.ok(grouped.some(row => row.kind === "idle" && row.count === 2 && !row.open));
   const starting = sessionTree(sessions, own, id => id === "d", undefined, new Set(), new Set());
   assert.ok(starting.some(row => row.kind === "session" && row.session.session === "d"));
+});
+
+test("a council's room lists its members, then a flat crew with the resting ones folded", () => {
+  const item = (session: string, parent?: string): SessionStarted => ({ session, parent, name: session, profile: "p" });
+  const sessions = [item("ada"), item("otis"), item("lead", "ada"), item("helper", "lead"), item("idle", "otis")];
+  const own = new Map<string, Status>([["helper", "working"], ["lead", "waiting"]]);
+  const shape = (open: string[]) => sessionTree(sessions, own, () => false, undefined, new Set(), new Set(open))
+    .map(row => row.kind === "session" ? [row.session.session, row.depth, row.helpers] : row.kind === "idle" ? ["resting", row.count] : [row.label, row.note]);
+  const closed = [["Council", undefined], ["ada", 0, 0], ["otis", 0, 0], ["Crew", "1 working"], ["lead", 0, 1], ["helper", 0, 0], ["resting", 1]];
+  assert.deepEqual(shape([]), closed);
+  assert.deepEqual(shape(["crew"]), [...closed, ["idle", 0, 0]]);
 });

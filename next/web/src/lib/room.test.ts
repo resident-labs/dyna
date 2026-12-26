@@ -67,7 +67,7 @@ test("a pending post gives way to its event in either order, and a failed one st
 });
 
 test("folds sessions, box, turns and pending operations", () => {
-  const room = new RoomStore("r");
+  const room = new RoomStore("r", () => () => {});
   room.apply(event(1, { type: "session.started", body: { session: "p", name: "Parent", profile: "p" } }));
   room.apply(event(2, { type: "session.started", body: { session: "s", name: "Child", parent: "p", profile: "p" } }));
   room.apply(event(3, { type: "box.changed", body: { box: "b", session: "s", from: "pending", to: "ready" } }));
@@ -86,7 +86,7 @@ test("folds sessions, box, turns and pending operations", () => {
 });
 
 test("a live v2 run from a list or read replaces the ended run an event stored only when reopened at a higher version", () => {
-  const room = new RoomStore("r");
+  const room = new RoomStore("r", () => () => {});
   const run = { run: "wr", room: "r", session: "s", name: "sweep", profiles: null, version: 1, queued: 0, running: 1, done: 0, failed: 0, usage, started: "" } as const;
   room.apply(event(0, { type: "workflow.changed", body: { run: { ...run, state: "done", running: 0, done: 1 } } }));
   room.noteRun({ ...run, state: "running" });
@@ -350,7 +350,7 @@ test("a DM window reads and keeps only the events whose home is that DM", async 
 test("leaving a conversation stops only that window from receiving live events", async () => {
   const server = engine(0, []);
   try {
-    const room = new RoomStore("r");
+    const room = new RoomStore("r", () => () => {});
     const { view: previous, leave } = room.window(feed);
     const { view: current } = room.window(feed);
     await Promise.all([previous.jumpToPresent(), current.jumpToPresent()]);
@@ -612,27 +612,18 @@ test("a room opens when its PR list does not load", async () => {
   } finally { globalThis.fetch = original; }
 });
 
-test("a session's goals load with the room and follow goal events", async () => {
-  const listed = { lastRead: 0, name: "Agent", parent: "", profile: "p", box: "b", boxState: "ready", computer: "stopped", goal: "the start text", startedAt: "", hadJobs: false } as const;
-  const server = engine(0, [{ id: "s", ...listed }]);
-  const inner = globalThis.fetch;
-  const goal = (text: string) => ({ id: "g1", room: "r", session: "s", text, doneWhen: "it ships", state: "active", items: [{ number: 1, text: "a step", state: "open" }], created: "", updated: "" });
-  let goals = [goal("first")];
-  globalThis.fetch = async (input, init) => String(input).endsWith("/goal.list") ? new Response(JSON.stringify({ goals })) : inner(input, init);
+test("a session's list loads with the room and follows changes", async () => {
+  const listed = { lastRead: 0, name: "Agent", parent: "", profile: "p", box: "b", boxState: "ready", computer: "stopped", goal: "", startedAt: "", hadJobs: false } as const;
+  const server = engine(0, [{ id: "s", ...listed, steps: [{ text: "Fix it", state: "doing" }] }]);
   try {
     const room = new RoomStore("r", () => () => {});
     await room.open();
-    await new Promise(resolve => setTimeout(resolve));
-    assert.equal(room.goals.get("s")?.[0].text, "first");
-    goals = [goal("second")];
-    room.apply(event(1, { type: "goal.set", body: { goal: "g1", session: "s", text: "second" } }));
-    await new Promise(resolve => setTimeout(resolve));
-    assert.equal(room.goals.get("s")?.[0].text, "second");
-    goals = [];
-    room.apply(event(2, { type: "goal.ended", body: { goal: "g1", session: "s", state: "done", summary: "shipped" } }));
-    await new Promise(resolve => setTimeout(resolve));
-    assert.equal(room.goals.has("s"), false);
-  } finally { globalThis.fetch = inner; server.restore(); }
+    assert.equal(room.todos.get("s")?.[0].text, "Fix it");
+    room.apply(event(1, { type: "todo.changed", body: { session: "s", steps: [{ text: "Fix it", state: "done" }] } }));
+    assert.equal(room.todos.get("s")?.[0].state, "done");
+    room.apply(event(2, { type: "todo.changed", body: { session: "s", steps: [] } }));
+    assert.equal(room.todos.has("s"), false);
+  } finally { server.restore(); }
 });
 
 test("a lost box's open turn is not running, and comes back with the box", async () => {
@@ -664,6 +655,17 @@ test("a box that returns reads back the open turn session.list left out", async 
     room.apply(event(1, { type: "box.changed", body: { box: "b", session: "s", from: "lost", to: "ready" } }));
     await new Promise(resolve => setTimeout(resolve));
     assert.equal(room.running("s"), true);
+  } finally { server.restore(); }
+});
+
+test("a SOUL.md loads with its session and follows a change", async () => {
+  const server = engine(0, [{ id: "s", lastRead: 0, name: "Agent", parent: "", profile: "p", box: "b", computer: "stopped", goal: "", startedAt: "", hadJobs: false, boxState: "ready", soul: "You test." }]);
+  try {
+    const room = new RoomStore("r", () => () => {});
+    await room.open();
+    assert.equal(room.sessions.get("s")?.soul, "You test.");
+    room.apply(event(1, { type: "session.soul_changed", body: { session: "s", soul: "You write docs." } }));
+    assert.equal(room.sessions.get("s")?.soul, "You write docs.");
   } finally { server.restore(); }
 });
 

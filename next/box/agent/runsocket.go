@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/resident-labs/dyna/contract"
@@ -139,8 +140,8 @@ func (c *Client) agentSocketHandler(id contract.AgentID) http.Handler {
 				refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
 				return
 			}
-			if len(req.Mentions) > 0 || req.Home.Kind != "" || req.ReplyTo != "" || req.Forward != "" || req.EndTurn {
-				refuse(w, http.StatusForbidden, &contract.Error{Code: contract.ErrForbidden, Message: "a workflow agent posts only to its parent: give text and files, and no mentions, home, reply, forward or endTurn"})
+			if len(req.Mentions) > 0 || req.Home.Kind != "" || req.ReplyTo != "" || req.Forward != "" {
+				refuse(w, http.StatusForbidden, &contract.Error{Code: contract.ErrForbidden, Message: "a workflow agent posts only to its parent: give text and files, and no mentions, home, reply or forward"})
 				return
 			}
 			if err := c.AgentPost(r.Context(), contract.AgentPostRequest{ID: id, Text: req.Text, Data: req.Data, Attachments: req.Attachments}); err != nil {
@@ -158,6 +159,19 @@ func (c *Client) agentSocketHandler(id contract.AgentID) http.Handler {
 		data, problem := c.forward(r.Context(), contract.Method(method), body)
 		if problem != nil {
 			refuse(w, http.StatusBadRequest, problem)
+			return
+		}
+		// Read calls otherwise inherit the parent session's audience. A workflow
+		// agent must not see root-only server URLs or command lines in a list.
+		if contract.Method(method) == contract.MethodMCPList {
+			var list contract.AddonListResponse
+			if err := json.Unmarshal(data, &list); err != nil {
+				refuse(w, http.StatusBadGateway, &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()})
+				return
+			}
+			list.Items = slices.DeleteFunc(list.Items, func(item contract.Addon) bool { return item.RootOnly })
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(list)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

@@ -17,7 +17,7 @@ func (s *Service) roomAdmin(ctx context.Context, caller contract.Principal, room
 	if err != nil {
 		return failure(err)
 	}
-	if tree.Root() != caller.Session {
+	if !tree.IsMember(caller.Session) {
 		return forbidden()
 	}
 	return nil

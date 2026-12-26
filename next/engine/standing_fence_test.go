@@ -43,7 +43,7 @@ func TestStandingBoxStopProof(t *testing.T) {
 	resetLifecycle(s)
 	sqlExec(t, s.store, `UPDATE hosts SET ssh='user@host' WHERE name='host';
  UPDATE boxes SET state='stopped',want='stop',host='host' WHERE session=?1;
- UPDATE goals SET state='done' WHERE session=?1;
+ INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) SELECT room,1,id,'A','B','done',0,0 FROM sessions WHERE id=?1;
  INSERT INTO task_cycles(lead,room,client_id,goal,started_at,deadline,state) SELECT session,room,'client',number,1,2,'done' FROM goals WHERE session=?1;
  INSERT INTO task_sessions(session,lead) VALUES(?1,?1);
  INSERT INTO standing_tasks(lead,cycle,state,every_ms,duration_ms,due_at,goal_text,done_when,brief) VALUES(?1,1,'settling',60000,3600000,9999999999999,'A','B','')`, lead)

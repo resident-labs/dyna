@@ -47,4 +47,6 @@ type RuntimeHello struct {
 	SearchWeb bool `json:"searchWeb,omitempty"`
 	// Agent says the conversation is an in-box agent's, rather than the session's own.
 	Agent bool `json:"agent,omitempty"`
+	// Codemode gives the session exec in place of bash and job.
+	Codemode bool `json:"codemode,omitempty"`
 }

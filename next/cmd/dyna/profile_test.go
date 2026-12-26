@@ -76,7 +76,7 @@ func TestProfileListShowRemove(t *testing.T) {
 	if out, want := runCLI(t, f, "profile", "list"), "opus\tanthropic claude-opus\thigh\timages on\t3 in use\ntext\topenai glm\toff\timages off\t0 in use\n"; out != want {
 		t.Fatalf("list: %q", out)
 	}
-	want := "name: opus\ndescription: best\nprovider: anthropic\nmodel: claude-opus\nallowed-models: claude-opus,claude-sonnet\nthinking: high\nimages: on\ntaste: 10\ndiagnostics: 9\nintelligence: 10\ncost: 4\ncontext-window: 1000000\ncompact-tokens: 7\nmax-concurrent: 4\nin-use: 3\nharness: pig\naccount-provider: \n"
+	want := "name: opus\ndescription: best\nprovider: anthropic\nmodel: claude-opus\nallowed-models: claude-opus,claude-sonnet\nthinking: high\nimages: on\ntaste: 10\ndiagnostics: 9\nintelligence: 10\ncost: 4\ncontext-window: 1000000\ncompact-tokens: 7\nmax-concurrent: 4\nin-use: 3\nharness: pig\naccount-provider: \ncodemode: on\n"
 	if out := runCLI(t, f, "profile", "show", "opus"); out != want {
 		t.Fatalf("show: %q", out)
 	}

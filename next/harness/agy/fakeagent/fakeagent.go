@@ -519,14 +519,14 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		a.held = held
 		a.mu.Unlock()
 		submit := func(answer string) bool {
-			result, err := a.servers["dyna"].call("structured_output", map[string]any{"result": map[string]any{"answer": answer}})
+			result, err := a.servers["sandbox"].call("StructuredOutput", map[string]any{"result": map[string]any{"answer": answer}})
 			return err == nil && !result.IsError
 		}
 		if submit("invalid") || !submit("ok") || submit("ok") {
 			a.fail(id, -32603, "expected exactly one accepted result")
 			return
 		}
-		a.servers["dyna"].call("post", map[string]any{"text": "too late"})
+		a.servers["sandbox"].call("post", map[string]any{"text": "too late"})
 		a.servers["sandbox"].call("read", map[string]any{"path": "too late"})
 		if <-held == "cancel" {
 			a.end(id, "cancelled")
@@ -558,13 +558,13 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		return
 	}
 	if strings.Contains(text, "Your result was not accepted:") &&
-		(strings.Contains(text, "Call dyna.structured_output") || strings.Contains(text, "return its path with dyna.structured_output")) {
+		(strings.Contains(text, "Call StructuredOutput") || strings.Contains(text, "return its path with StructuredOutput")) {
 		a.text(`{"answer":"ok"}`)
 		a.end(id, "end_turn")
 		return
 	}
 	if strings.Contains(text, "role-result") {
-		result, err := a.servers["dyna"].call("structured_output", map[string]any{"result": map[string]any{"answer": "ok"}})
+		result, err := a.servers["sandbox"].call("StructuredOutput", map[string]any{"result": map[string]any{"answer": "ok"}})
 		if err != nil || result.IsError {
 			a.fail(id, -32603, "structured output refused")
 			return
@@ -597,10 +597,10 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 			"read":    ok("sandbox", "read", map[string]any{"path": "sample.txt"}),
 			"write":   ok("sandbox", "write", map[string]any{"path": "role-write.txt", "content": "fixture"}),
 			"bash":    ok("sandbox", "bash", map[string]any{"command": "echo fixture"}),
-			"post":    ok("dyna", "post", map[string]any{"text": "fixture"}),
+			"post":    ok("sandbox", "post", map[string]any{"text": "fixture"}),
 			"addon":   ok("fixture", "ping", map[string]any{}),
-			"github":  ok("dyna", "github_read", map[string]any{"tool": "list_branches", "arguments": map[string]any{"owner": "o", "repo": "r"}}),
-			"agent":   ok("dyna", "agent", map[string]any{"task": "fixture"}),
+			"github":  ok("sandbox", "github_read", map[string]any{"tool": "list_branches", "arguments": map[string]any{"owner": "o", "repo": "r"}}),
+			"agent":   ok("sandbox", "agent", map[string]any{"task": "fixture"}),
 		})
 		a.text(string(report))
 		a.end(id, "end_turn")

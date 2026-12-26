@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { currentStep, forUser, progress, waitingFor } from "./lib/todos.ts";
   import VoiceWidget from "./lib/voice/VoiceWidget.svelte";
-  import { sessionName, type CommandContext } from "./lib/composer-commands.ts";
+  import { type CommandContext } from "./lib/composer-commands.ts";
   import { roomIsLive } from "./lib/source.ts";
   import { railRooms } from "./lib/rooms.ts";
   import { paneCounts, roomRoute, settingsRoute } from "./lib/routes.ts";
@@ -271,7 +272,7 @@
     history.pushState(graphRoom(new URL(href, location.href).pathname) ? { graphBack: true } : null, "", href);
     follow();
   }
-  let mentioned = $derived(store ? mentionTargets(store.names, store.sessions) : new Map<string, string>());
+  let mentioned = $derived(store ? mentionTargets(store.names, store.sessions, store.oldNames) : new Map<string, string>());
   let fileRequest = $state.raw<FileRequest>();
   let folderTarget = $state<{ path: string; conversation: string; request: number }>();
   setPathLinks((path, source) => { fileRequest = { path, source }; });
@@ -307,7 +308,7 @@
   const folded = new SvelteSet<string>();
   const openIdle = new SvelteSet<string>();
   type SessionListRow = TreeRow | { kind: "new-session" };
-  const treeKey = (entry: SessionListRow) => entry.kind === "new-session" ? "new-session" : entry.kind === "idle" ? `idle ${entry.key}` : entry.session.session;
+  const treeKey = (entry: SessionListRow) => entry.kind === "new-session" ? "new-session" : entry.kind === "idle" ? `idle ${entry.key}` : entry.kind === "heading" ? `heading ${entry.label}` : entry.session.session;
   // A row's menu of actions. A right click or the Menu key opens it at the pointer, and the row's More button opens it
   // under the button. It closes with its session, and a button that opened it toggles it.
   let acting: { session: string; anchor: DOMRect; side: "start" | "end"; trigger: HTMLElement } | undefined = $state();
@@ -414,8 +415,7 @@
       dm: !!dm,
       start: async (profile, brief) => {
         submitted = capture();
-        const result = await call("session.start", { clientId: crypto.randomUUID(), room: targetRoom, profile, brief,
-          name: sessionName(brief, [...current.sessions.values()].map(item => item.name)) });
+        const result = await call("session.start", { clientId: crypto.randomUUID(), room: targetRoom, profile, brief });
         startingBriefs[result.session] = brief;
         openLocation(targetRoom, result.session);
       },
@@ -454,7 +454,7 @@
     const { room: targetRoom, store: targetStore, thread: targetThread, view: targetView } = destination;
     // The engine refuses mentions on a DM post; in the feed, @names of open sessions become mentions.
     // Mentions come from the owner's own words only, so an @name inside a forwarded post wakes nobody.
-    const post = dm ? { text, mentions: [] } : parseMentions(text, targetStore.sessions.values());
+    const post = dm ? { text, mentions: [] } : parseMentions(text, targetStore.sessions.values(), [...targetStore.oldNames].filter(([id]) => targetStore.sessions.has(id)).map(([, name]) => name));
     // A forward carries the post's files; the engine keeps each file once, by hash, for every conversation.
     const request: PostRequest = { room: targetRoom, data: quote?.data, text: quote ? quoted(quote, post.text) : post.text, mentions: post.mentions.length ? post.mentions : undefined,
       home: dm ? { kind: "dm", session: dm } : undefined, attachments: attachments.length ? attachments : undefined };
@@ -608,7 +608,9 @@
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp" || !members) return;
     event.preventDefault();
     const index = walkingTo ?? sessionRows.findIndex(entry => treeKey(entry) === event.currentTarget.dataset.key);
-    const next = Math.max(0, Math.min(sessionRows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    let next = Math.max(0, Math.min(sessionRows.length - 1, index + step));
+    if (sessionRows[next].kind === "heading") next = next ? next + step : index; // Nothing to focus on a heading.
     // The tree can change while the list scrolls, so the row is found again by its key, never by its old index.
     const key = treeKey(sessionRows[next]);
     const target = () => members?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
@@ -633,12 +635,12 @@
       default: return reason ? waits[reason] : starting(id) ? store?.startLine(id) ?? "Starting" : store?.boxes.get(id) === "stopped" ? "Asleep" : "";
     }
   };
-  // A row's line: what needs the owner, else what the session works on.
-  const rowLine = (id: string) => status(id) || goalLine(id);
-  // What the session works on, for its row in the list: the first open item of its first goal, or that goal.
-  const goalLine = (id: string) => {
-    const goal = store?.goals.get(id)?.at(-1);
-    return goal?.items?.find(item => item.state === "open")?.text ?? goal?.text ?? "";
+  // A row's line: what needs the user, else the step the session is on, else what it was started for.
+  // A step that waits for the user also comes before what an agent waits for on the side.
+  const rowLine = (id: string) => {
+    const steps = store?.todos.get(id), asks = steps?.find(forUser), now = store?.status(id);
+    if (asks && (now === "idle" || now === "background")) return waitingFor(asks) === "Waiting for you" ? `Waiting for you · ${asks.text}` : waitingFor(asks);
+    return status(id) || currentStep(steps) || store?.sessions.get(id)?.goal || "";
   };
   // A DM's header says the status word in every state, as the live line can be scrolled out of view; the live line and
   // About say what the session does. A failed session has no live line, so the header gives its reason.
@@ -756,7 +758,9 @@
         return { name: item.name, root: !item.parent, status: state === "idle" ? "" : state === "failed" ? `Failed · ${status(item.session)}` : status(item.session) }; })
       .sort((a, b) => Number(b.root) - Number(a.root) || a.name.localeCompare(b.name));
     // Bare @ + Enter should always pick an individual, never broadcast.
-    options.splice(1, 0, { name: "everyone", root: false, status: size === 1 ? "1 open session" : `All ${size} open sessions` });
+    const members = options.filter(option => option.root).length;
+    options.splice(members, 0, { name: "everyone", root: false, status: size === 1 ? "1 open session" : `All ${size} open sessions` });
+    if (members > 1) options.unshift({ name: "council", root: false, status: "Whichever member is free" });
     return options;
   });
   let title = $derived(lost ? "Not found" : !room ? "Home" : session ? store?.names.get(session) ?? "Session" : roomName);
@@ -962,9 +966,10 @@
         {#snippet row(entry: SessionListRow)}
         {#if entry.kind === "new-session"}<button type="button" class="new-session" data-key={treeKey(entry)} onkeydown={walkTree}
           onclick={() => openNew("session")}><Icon name="plus" size={14} />New session</button>
+        {:else if entry.kind === "heading"}<p class="group">{entry.label}{#if entry.note}<span>{entry.note}</span>{/if}</p>
         {:else if entry.kind === "idle"}<button type="button" class="idle" data-key={treeKey(entry)} aria-expanded={entry.open} style:--depth={entry.depth} style:padding-left="{6 + entry.depth * 20}px" onkeydown={walkTree}
-          onclick={() => { if (!openIdle.delete(entry.key)) openIdle.add(entry.key); }}><Icon name="chevron" size={12} />{count(entry.count, "idle session")}</button>
-        {:else}{@const { session: item, depth, parent, hidden, state, dot, mark } = entry}
+          onclick={() => { if (!openIdle.delete(entry.key)) openIdle.add(entry.key); }}><Icon name="chevron" size={12} />{entry.key === "crew" ? `${entry.count} resting` : count(entry.count, "idle session")}</button>
+        {:else}{@const { session: item, depth, parent, hidden, state, dot, mark, helpers } = entry}
         <div class="row" style:--depth={depth}>{#if parent}<button type="button" class="fold" aria-expanded={!hidden} style:left="{6 + depth * 20}px"
           aria-label={hidden ? `Show ${count(hidden, "session")} under ${item.name}` : `Hide the sessions under ${item.name}`}
           title={hidden ? `${count(hidden, "session")} folded` : "Fold"} onclick={() => { if (!folded.delete(item.session)) folded.add(item.session); }}
@@ -974,7 +979,7 @@
           onclick={openSession} oncontextmenu={event => act(event, item.session, item.parent, new DOMRect(event.clientX, event.clientY), "start")}
           onkeydown={event => { void walkTree(event); if (parent) fold(event, item.session); }}
           aria-current={session === item.session ? "page" : undefined} title={item.profile} style:padding-left="{34 + depth * 20 + (hidden ? String(hidden).length * 7 : 0)}px">
-          <SessionRow name={item.name} root={!item.parent} {state} {dot} line={rowLine(item.session)} {mark} /></a>
+          <SessionRow name={item.name} root={!item.parent} {state} {dot} line={[helpers ? count(helpers, "helper") : "", rowLine(item.session)].filter(Boolean).join(" · ")} {mark} progress={progress(store?.todos.get(item.session))} /></a>
           {#if jobs(item.session)}<button type="button" class="watch" aria-label={`${item.name}'s background jobs, ${jobs(item.session)} running`}
             title={`${item.name}'s background jobs, ${jobs(item.session)} running`} onclick={async event => { if (!wide.current) await showPanel(false, event.detail > 0); void jobsTool?.show(item.session); }}><Icon name="terminal" /></button>{/if}
           {#if attention.can("computers") && store?.computers.has(item.session)}<button type="button" class="watch" class:open={watching === item.session} data-watch={item.session} aria-label={`Watch ${item.name}'s computer`}
@@ -1113,6 +1118,8 @@
   .pages .count, .pages :global(.count) { position: static; margin-left: auto; }
   a.member[aria-current="page"] { background: var(--selected); }
   .tree { flex: 1; min-height: 0; }
+  .group { display: flex; justify-content: space-between; margin: 0; padding: 12px 16px 6px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+  .group span { font-weight: 400; }
   .new-session { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; width: 100%; height: 48px; padding: 0 16px 0 34px;
     color: var(--muted); font-size: 13px; cursor: pointer; }
   @media (hover: hover) { .new-session:hover { background: var(--hover); color: var(--text); } }

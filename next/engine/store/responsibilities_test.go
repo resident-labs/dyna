@@ -57,7 +57,7 @@ func TestEachKindAppearsAndClears(t *testing.T) {
 		want             contract.Responsibility
 	}{
 		{"turn", addTurn, "UPDATE turns SET ended_at=1", contract.Responsibility{Kind: contract.ResponsibilityTurn, Group: contract.ResponsibilityNeedsBox, ID: "t"}},
-		{"goal", addGoal, "UPDATE goals SET state='done'", contract.Responsibility{Kind: contract.ResponsibilityGoal, Group: contract.ResponsibilityOwesWork, ID: "g1"}},
+		{"steps left", addTodo, "UPDATE todos SET steps='[]'", contract.Responsibility{Kind: contract.ResponsibilityTodo, Group: contract.ResponsibilityOwesWork, ID: "2"}},
 		{"pr", addPR, "UPDATE pr_owners SET state='merged'", contract.Responsibility{Kind: contract.ResponsibilityPR, Group: contract.ResponsibilityOwesWork, ID: "repo#1"}},
 		{"issue", "INSERT INTO issue_owners(repo,number,session,url,title,author,state) VALUES('repo',2,'s','u','t','a','open')", "UPDATE issue_owners SET state='closed'", contract.Responsibility{Kind: contract.ResponsibilityIssue, Group: contract.ResponsibilityOwesWork, ID: "repo#2"}},
 		{"question", "INSERT INTO questions(id,room,session,text,state,asked_at) VALUES('q','r','s','why','pending',0)", "UPDATE questions SET state='answered'", contract.Responsibility{Kind: contract.ResponsibilityQuestion, Group: contract.ResponsibilityOwesWork, ID: "q"}},
@@ -148,8 +148,8 @@ func (c *countingQueries) QueryContext(ctx context.Context, query string, args .
 func TestTheBatchedFormMatchesTheSingleFormInOneQuery(t *testing.T) {
 	ctx := context.Background()
 	s := responsibilityStore(t)
-	if _, err := s.writer.Exec(addTurn + ";" + addGoal + ";" + addPR + ";" + addChild + ";" + addHostJob + `;
-INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',10,'c','x','y','active',0,0),('r',9,'other','x','y','active',0,0);
+	if _, err := s.writer.Exec(addTurn + ";" + addTodo + ";" + addPR + ";" + addChild + ";" + addHostJob + `;
+INSERT INTO todos(session,steps) VALUES('c','[{"text":"x","state":"open"}]'),('other','[{"text":"x","state":"open"}]');
 INSERT INTO questions(id,room,session,text,state,asked_at,blocked) VALUES('q','r','other','why','pending',0,1);
 UPDATE sessions SET shell_jobs=1 WHERE id='other'`); err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ UPDATE sessions SET shell_jobs=1 WHERE id='other'`); err != nil {
 	for _, item := range batch["s"] {
 		kinds = append(kinds, string(item.Kind)+" "+item.ID)
 	}
-	want := []string{"turn t", "host_job job_a", "goal g1", "pr repo#1", "child c"}
+	want := []string{"turn t", "host_job job_a", "todo 2", "pr repo#1", "child c"}
 	if !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("order %v", kinds)
 	}
@@ -196,7 +196,7 @@ func TestBoxStopAndTheClosesAgreeWithTheList(t *testing.T) {
 		stops, week, evicts bool
 	}{
 		{"nothing", "", true, true, true},
-		{"goal", addGoal, true, false, true},
+		{"steps left", addTodo, true, false, true},
 		{"pr", addPR, true, false, true},
 		{"issue", "INSERT INTO issue_owners(repo,number,session,url,title,author,state) VALUES('repo',2,'s','u','t','a','open')", true, true, true},
 		{"question", "INSERT INTO questions(id,room,session,text,state,asked_at) VALUES('q','r','s','why','pending',0)", true, false, false},
@@ -313,11 +313,11 @@ func TestAnUnnamedLocalJobStillHoldsTheBoxAlongsideAHostJob(t *testing.T) {
 		t.Fatalf("mixed jobs: %+v, %v", held, err)
 	}
 	if err := s.Write(ctx, func(tx *sql.Tx) error {
-		sessions, _, err := s.readCheckinRoom(ctx, tx, "r")
+		sessions, err := s.readCheckinRoom(ctx, tx, "r", time.Now())
 		if err != nil {
 			return err
 		}
-		if len(sessions) != 1 || sessions[0].Jobs != 2 {
+		if len(sessions) != 1 || !sessions[0].Wakes {
 			return fmt.Errorf("check-in: %+v", sessions)
 		}
 		return nil
@@ -355,7 +355,7 @@ func TestEveryKindHasARule(t *testing.T) {
 		}
 		seen[rule.kind] = true
 	}
-	for _, kind := range []contract.ResponsibilityKind{contract.ResponsibilityTurn, contract.ResponsibilityShellJob, contract.ResponsibilityHostJob, contract.ResponsibilityTerminal, contract.ResponsibilityWorkflow, contract.ResponsibilityGoal, contract.ResponsibilityPR, contract.ResponsibilityIssue, contract.ResponsibilityQuestion, contract.ResponsibilityChild} {
+	for _, kind := range []contract.ResponsibilityKind{contract.ResponsibilityTurn, contract.ResponsibilityShellJob, contract.ResponsibilityHostJob, contract.ResponsibilityTerminal, contract.ResponsibilityWorkflow, contract.ResponsibilityTodo, contract.ResponsibilityPR, contract.ResponsibilityIssue, contract.ResponsibilityQuestion, contract.ResponsibilityChild} {
 		if !seen[kind] {
 			t.Fatalf("no rule for %s", kind)
 		}
@@ -369,7 +369,7 @@ func TestHeldSessionsDoNotFillTheCandidateLimit(t *testing.T) {
 	for i := range 300 {
 		if _, err := s.writer.Exec(fmt.Sprintf(`INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('h%d','r','h%d','root','p','open','',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('bh%d','h%d','','agent','stopped','','',0,1,'stop');
-INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('r',%d,'h%d','x','y','active',0,0)`, i, i, i, i, 100+i, i)); err != nil {
+INSERT INTO todos(session,steps) VALUES('h%d','[{"text":"x","state":"open"}]')`, i, i, i, i, i)); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -24,10 +24,6 @@ func TestRegistryTableIsValid(t *testing.T) {
 		}
 		seenMethod[row.Method] = true
 		for _, a := range row.Actions {
-			meta, ok := ToolkitFor(a.Tool)
-			if !ok || meta.Name != a.Tool || meta.Title == "" {
-				t.Errorf("missing toolkit metadata for %s", a.Tool)
-			}
 			key := a.Tool + "/" + a.Name
 			if a.Tool == "" || a.Name == "" || a.Help == "" || len(a.CLI) == 0 || a.Request == nil || a.Request.Kind() != reflect.Struct {
 				t.Errorf("invalid action %s", key)
@@ -61,10 +57,6 @@ func TestRegistryTableIsValid(t *testing.T) {
 		}
 	}
 	for _, b := range BoxActions() {
-		meta, ok := ToolkitFor(b.Tool)
-		if !ok || meta.Name != b.Tool || meta.Title == "" {
-			t.Errorf("missing toolkit metadata for %s", b.Tool)
-		}
 		key := b.Tool + "/" + b.Name
 		if b.Tool == "" || b.Name == "" || b.Help == "" || len(b.CLI) == 0 || b.Request == nil || b.Request.Kind() != reflect.Struct || b.Handler == NoBoxHandler || b.Handler > lastBoxHandler {
 			t.Errorf("invalid box action %s", key)
@@ -121,7 +113,7 @@ func TestAgentActionsHideOwnerMethods(t *testing.T) {
 func TestPhaseOneActionCoverage(t *testing.T) {
 	required := map[string]string{
 		"task":    "start list cancel resume",
-		"context": "show", "question": "ask list", "post": "send", "session": "start list stop close restart replace_box set_profile move", "room": "log repos pause", "op": "withdraw", "hostexec": "request_grant", "pr": "open list status track untrack", "issue": "list status track untrack", "visual": "preview", "computer": "open click move drag scroll key type text wait screenshot launch stop", "goal": "set list item done journal",
+		"context": "show", "question": "ask list", "post": "send", "session": "start list stop close restart replace_box set_profile move", "room": "log repos pause", "op": "withdraw", "hostexec": "request_grant", "pr": "open list status track untrack", "issue": "list status track untrack", "visual": "preview", "computer": "open click move drag scroll key type text wait screenshot launch stop",
 	}
 	found := map[string]bool{}
 	for _, a := range AgentActions() {
@@ -154,23 +146,6 @@ func TestPoolSetIsOwnerOnlyAndAgentsPoolToolIsUnchanged(t *testing.T) {
 	}
 	if strings.Join(names, " ") != "add list" {
 		t.Fatalf("agents' pool actions: %v", names)
-	}
-}
-
-// The pr toolkit's description is the one place that says how CI, tracking and merging work, so track's help does not repeat the wake.
-func TestPrToolkitDescriptionIsTheHomeOfCIAndTracking(t *testing.T) {
-	meta, ok := ToolkitFor("pr")
-	if !ok {
-		t.Fatal("no pr toolkit")
-	}
-	want := "CI is GitHub Actions, from each repository's .github/workflows: tests in a box show a change works there, CI shows it on GitHub. A PR you open is tracked for you, and track adds others. The engine polls tracked PRs and wakes the session that owns one on CI results, reviews, comments, conflicts, merges and closes; dyna_holds lists yours. Opening a PR merges nothing. get_job_logs reads a CI run's job logs."
-	if meta.Description != want {
-		t.Fatalf("pr description:\n%s\nwant:\n%s", meta.Description, want)
-	}
-	for _, a := range AgentActions() {
-		if a.Tool == "pr" && a.Name == "track" && strings.Contains(a.Help, "woken") {
-			t.Fatalf("pr track help repeats the wake: %s", a.Help)
-		}
 	}
 }
 

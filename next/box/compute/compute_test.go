@@ -143,7 +143,7 @@ func TestReadKeepsImageBytesAndTakesTheModelsLimit(t *testing.T) {
 
 // Read is capped as a PiG session caps it, and says so in its description, for every harness.
 func TestReadIsCappedAsTheSessionsRead(t *testing.T) {
-	if got := Tools(false, nil)[0].Description; !strings.Contains(got, "1000 lines or 25.0KB") {
+	if got := Tools(New(nil).Bind(contract.ToolScope{}), false, nil)[0].Description; !strings.Contains(got, "1,000 lines or 25 KB") {
 		t.Fatalf("read description %q", got)
 	}
 	e := newExecutor(t, shell.Config{})
@@ -369,20 +369,12 @@ func TestAScopeCallsOnlyTheToolsItGrants(t *testing.T) {
 	if result := call(t, session, "turn_a", "grep", map[string]string{"pattern": "needle"}); !strings.HasPrefix(result.Error, "Unknown tool. Valid tools: read, write, edit, bash, job") {
 		t.Fatalf("grep for a session: %+v", result)
 	}
-	if names := toolNames(Tools(true, contract.AgentReadOnlyTools)); !slices.Equal(names, contract.AgentReadOnlyTools) {
+	if names := Names(Tools(New(nil).Bind(contract.ToolScope{}), true, contract.AgentReadOnlyTools)); !slices.Equal(names, contract.AgentReadOnlyTools) {
 		t.Fatalf("declared %v", names)
 	}
-	if names := toolNames(Tools(false, nil)); !slices.Equal(names, []string{"read", "write", "edit", "bash", "job"}) {
+	if names := Names(Tools(New(nil).Bind(contract.ToolScope{}), false, nil)); !slices.Equal(names, []string{"read", "write", "edit", "bash", "job"}) {
 		t.Fatalf("declared %v", names)
 	}
-}
-
-func toolNames(definitions []extension.ToolDefinition) []string {
-	var names []string
-	for _, definition := range definitions {
-		names = append(names, definition.Name)
-	}
-	return names
 }
 
 // A workflow agent's bash is PiG's own: it waits for the command, however long, with the agent's environment ahead of it,
@@ -435,9 +427,9 @@ func TestAnAgentsBashWaitsForItsCommandInItsOwnEnvironment(t *testing.T) {
 		t.Fatalf("a command ran with no socket: %v", err)
 	}
 	var declared extension.ToolDefinition
-	for _, definition := range Tools(true, contract.AgentTools) {
+	for _, definition := range Tools(New(nil).Bind(contract.ToolScope{}), true, contract.AgentTools) {
 		if definition.Name == "bash" {
-			declared = definition
+			declared = definition.ToolDefinition
 		}
 	}
 	if strings.Contains(string(declared.Parameters), "host") || strings.Contains(declared.Description, "job") {

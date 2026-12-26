@@ -45,7 +45,7 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 	if c.Activation == (private.Activation{}) {
 		return runtimeTarget{}
 	}
-	binding := private.Conversation{Session: session.ID, Room: session.Room, Agent: agentKey, Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model}
+	binding := private.Conversation{Session: session.ID, Room: session.Room, Agent: agentKey, Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model, Codemode: agentKey == "" && s.codemode(session)}
 	var reportedWait string
 	var yielded bool
 	return runtimeTarget{turn: c.Turn, binding: binding, serve: func(ctx context.Context, messages <-chan contract.BoxMessage, admission *runtimeAdmission) error {
@@ -225,6 +225,16 @@ func (s *Service) WorkspaceReady(session contract.SessionID) bool {
 	return ready
 }
 
+// RuntimeCodemode records whether the program on the session's link has exec, for its prompt's recovery.
+func (s *Service) RuntimeCodemode(session contract.SessionID, on bool) {
+	if handle, ok := s.lookupSession(session); ok {
+		if link := handle.Runtime(); link != nil {
+			link.Codemode = on
+		}
+		handle.Unlock()
+	}
+}
+
 func (s *Service) RuntimeChannel(ctx context.Context, c private.Conversation, drained contract.TurnID) (contract.TurnID, contract.TurnID, *contract.Error) {
 	inherited, stop, err := s.store.RuntimeChannel(ctx, c, drained)
 	return inherited, stop, conversationProblem(err)
@@ -286,6 +296,7 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 	vars.Harness = current.Harness
 	hello.Instructions, hello.Workdir = prompt.Session(vars), workdir
 	hello.Root = vars.Role == prompt.Root
+	hello.Codemode = c.Codemode
 	if current.Harness == contract.HarnessAgy {
 		hello.SearchWeb = true
 		hello.SessionPrefix = prompt.SessionPrefix

@@ -353,7 +353,7 @@ func TestPromptBaselineSurvivesWarmAndColdRestarts(t *testing.T) {
 	}
 	// The same process survives another engine restart. A native command
 	// must not consume the update before the next ordinary question.
-	sections := []contract.ContextSection{{Key: contract.ContextPreamble, Text: "warm update"}, {Key: contract.ContextGoal, Text: "ship"}}
+	sections := []contract.ContextSection{{Key: contract.ContextPreamble, Text: "warm update"}, {Key: contract.ContextTodos, Text: "ship"}}
 	h.SetPromptSections(t.Context(), sections)
 	start(t, h, "t3", input(3, "/help"))
 	if got := lastPrompt(t, r); got != "/help" {

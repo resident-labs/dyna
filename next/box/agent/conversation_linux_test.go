@@ -606,7 +606,7 @@ func testConversation(t *testing.T, adapter contract.Harness, silent bool) {
 		all := string(requests[0].System) + requests[3].AllText()
 		for _, request := range requests {
 			names := requestTools(t, request)
-			if !slices.Equal(names, []string{"bash", "edit", "job", "read", "write"}) {
+			if !slices.Equal(names, []string{"bash", "edit", "job", "read", "todo", "write"}) {
 				t.Errorf("provider menu: %v", names)
 			}
 		}
@@ -719,6 +719,60 @@ type closingNative struct {
 }
 
 func (n closingNative) Close() error { return n.closeErr }
+
+// A program that stayed up while its box gained exec parks, so that the turn starts on one that has it. One with work in
+// progress stays, and so does one that already has the right tools.
+func TestIdleProgramParksForNewTools(t *testing.T) {
+	for _, test := range []struct {
+		name, answer string
+		had, busy    bool
+		parks        bool
+	}{
+		{"gains exec", "on", false, false, true},
+		{"loses exec", "off", true, false, true},
+		{"same tools", "on", true, false, false},
+		{"older engine", "", false, false, false},
+		{"busy", "on", false, true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var opened atomic.Int32
+			link := conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if (r.Header.Get(contract.CodemodeHeader) == "on") != test.had {
+					t.Error("wrong tools reported")
+				}
+				if opened.Add(1) == 2 {
+					w.WriteHeader(http.StatusForbidden) // ends a program that stayed
+					return
+				}
+				if test.answer != "" {
+					w.Header().Set(contract.CodemodeHeader, test.answer)
+				}
+			}))
+			runner, native, _ := boundRunner(t, &ledgerPi{}, handoffRecord{Gen: "g", Bound: true, Status: handoffAccepted})
+			if test.busy {
+				runner.active = "turn"
+			}
+			dir := t.TempDir()
+			file := filepath.Join(dir, "current.jsonl")
+			writeSession(t, file, "saved")
+			native.file = func() string { return file }
+			transcript := NewTranscript(&ackedTranscriptEngine{}, dir)
+			if err := transcript.Sync(t.Context(), file); err != nil {
+				t.Fatal(err)
+			}
+			c := runningConversation{
+				client: newClient(link), hello: contract.RuntimeHello{Harness: contract.HarnessPig, Generation: "g", Codemode: test.had},
+				runner: runner, native: closingNative{native, nil}, server: &conversationServer{Server: &http.Server{}},
+				activity: &activity{}, transcript: transcript,
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if err := c.serve(ctx); (err == provider.ErrParked) != test.parks || ctx.Err() != nil {
+				t.Fatalf("ended with %v", err)
+			}
+		})
+	}
+}
 
 func TestStaleChannelRequiresCleanPiGShutdown(t *testing.T) {
 	failed := errors.New("native shutdown failed")

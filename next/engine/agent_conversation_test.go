@@ -10,7 +10,7 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-func (r *goalRig) agentWorkspace(session contract.SessionID, workspace string, harness contract.Harness) {
+func (r *treeRig) agentWorkspace(session contract.SessionID, workspace string, harness contract.Harness) {
 	r.t.Helper()
 	s, err := r.st.Session(r.ctx, session)
 	if err != nil {

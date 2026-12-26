@@ -6,14 +6,14 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-func (r *goalRig) ownsPR(session contract.SessionID, number int) {
+func (r *treeRig) ownsPR(session contract.SessionID, number int) {
 	r.t.Helper()
 	r.exec("INSERT OR IGNORE INTO repos(repo,default_room) VALUES('o/r',?)", r.room)
 	r.exec("INSERT INTO pr_owners(repo,number,session,goal,approved_head) VALUES('o/r',?,?,'','')", number, session)
 }
 
 func TestOwnerAndAncestorsCloseWhateverIsHeldButNobodyElseDoes(t *testing.T) {
-	r := newGoalRig(t)
+	r := newTreeRig(t)
 	r.ownsPR(r.child, 7)
 	r.askAs(r.child, true)
 	r.notice(r.child)

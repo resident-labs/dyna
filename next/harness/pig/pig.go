@@ -18,9 +18,11 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/MichaelKinsy/PiG/coding/mcpext"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
+	"github.com/resident-labs/dyna/harness/acp"
 )
 
 // Config is what a session runs with. AgentDir holds models.json, settings.json, the skills folder and the
@@ -48,6 +50,8 @@ type Config struct {
 	ModelsFile string
 	// Extensions load before package extensions and win name clashes.
 	Extensions []extension.InlineExtension
+	// Servers are the MCP servers of the agent's tools.
+	Servers []acp.MCPServer
 	// Notice reports extension warnings and package load failures outside a turn.
 	Notice func(string)
 	// Tools is the exact list of tools the session has, and no others, in a resumed conversation too. Empty keeps the
@@ -59,10 +63,10 @@ type Config struct {
 	SkipBuiltinTools bool
 	// Workflow workers have no engine delivery queue to replay unread steers on the next turn.
 	Workflow bool
-	// ResultTool is a workflow step's return tool. On success its JSON details end the turn and become the result.
+	// ResultTool names a workflow step's return tool, which Extensions registers. On success its JSON details end the turn and become the result.
 	// Workers with a result tool also retain the individual closing messages for a text fallback.
-	ResultTool *extension.ToolDefinition
-	// TaskCompleted checks whether this turn's task lead ended its own goal.
+	ResultTool string
+	// TaskCompleted checks whether this turn's task lead ended its own task.
 	TaskCompleted func(contract.TurnID) bool
 	// ShellPrefix runs ahead of every command of PiG's built-in bash tool, in the same shell, as an agent's environment.
 	ShellPrefix string
@@ -109,13 +113,6 @@ const (
 
 // Open starts the session, continuing the newest one in the session folder if there is one.
 func Open(ctx context.Context, c Config) (*Harness, error) {
-	extensions := append([]extension.InlineExtension{}, c.Extensions...)
-	if c.ResultTool != nil {
-		extensions = append(extensions, extension.NamedInlineExtension{Name: "workflow-result", Factory: func(api extension.API) error {
-			api.RegisterTool(*c.ResultTool)
-			return nil
-		}})
-	}
 	var models *coding.ModelRuntime
 	if c.ModelsFile != "" {
 		file := &c.ModelsFile
@@ -129,7 +126,7 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 		AgentDir:     c.AgentDir,
 		ModelRuntime: models,
 		ResourceLoaderOptions: &coding.DefaultResourceLoaderOptions{
-			ExtensionFactories: extensions,
+			ExtensionFactories: append(c.Extensions, tools(c.AgentDir, c.Servers)),
 			// The first extension to register a tool name keeps it, so the inline ones, Dyna's, load ahead of the packages'.
 			InlineExtensionsFirst: true,
 			// The engine's text is the whole head: it replaces the preamble, tools and rules, and the empty, non-nil list keeps PiG from reading APPEND_SYSTEM.md.
@@ -164,6 +161,25 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 		return nil, err
 	}
 	return h, nil
+}
+
+// tools connects the session to the MCP servers of its tools, which keep their plain names and are active from the start.
+func tools(agentDir string, servers []acp.MCPServer) extension.InlineExtension {
+	var entries []mcpext.McpServerEntry
+	for _, server := range servers {
+		var headers []string
+		for name, value := range server.Headers {
+			headers = append(headers, name, value)
+		}
+		entries = append(entries, mcpext.McpServerEntry{Name: server.Name, Config: extension.McpServerConfig{
+			Type: "http", URL: server.URL, Headers: extension.NewOrderedStrings(headers...), Exposure: extension.McpExposureDirect,
+		}})
+	}
+	return extension.NamedInlineExtension{Name: "tools", Factory: mcpext.CreateMcpExtension(mcpext.Options{
+		Host:       true,
+		AgentDir:   agentDir,
+		LoadConfig: func(context.Context) mcpext.LoadedMcpConfig { return mcpext.LoadedMcpConfig{Servers: entries} },
+	})}
 }
 
 // release closes the services, and the model runtime that was made for them.
@@ -219,8 +235,8 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 		options.StallTimeoutMs = new(int(contract.ModelWireIdleTimeout.Milliseconds()))
 		return stream(ctx, model, transcript, options)
 	})
-	if c.ResultTool != nil {
-		h.resultTool = c.ResultTool.Name
+	if c.ResultTool != "" {
+		h.resultTool = c.ResultTool
 		previous := h.session.Agent().FinishTurnHook()
 		h.session.Agent().SetFinishTurn(func(ctx context.Context, turn agent.AgentTurnContext) (*agent.AgentTurnDecision, error) {
 			for _, result := range turn.ToolResults {
@@ -241,7 +257,7 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 			return previous(ctx, turn)
 		})
 	}
-	deferUnread := !c.Workflow && c.ResultTool == nil
+	deferUnread := !c.Workflow && c.ResultTool == ""
 	if deferUnread {
 		previous := h.session.Agent().FinishTurnHook()
 		h.session.Agent().SetFinishTurn(func(ctx context.Context, turn agent.AgentTurnContext) (*agent.AgentTurnDecision, error) {
@@ -313,6 +329,12 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 		return errors.Join(err, h.session.Close())
 	}
 	h.initialTools = slices.Clone(h.session.ActiveToolNames())
+	for _, name := range c.Tools {
+		if !slices.Contains(h.initialTools, name) {
+			h.stop()
+			return errors.Join(fmt.Errorf("the tool %s did not load", name), h.session.Close())
+		}
+	}
 	h.mu.Lock()
 	h.sessionFile = h.session.Path()
 	h.mu.Unlock()

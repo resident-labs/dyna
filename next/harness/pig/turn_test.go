@@ -24,10 +24,7 @@ var (
 	answer      = assistant(ai.StopReasonStop, ai.TextContent{Text: "answer"})
 	narrated    = assistant(ai.StopReasonToolUse, ai.TextContent{Text: "Sending it."}, ai.ToolCall{ID: "a"})
 	twoCalls    = assistant(ai.StopReasonToolUse, ai.ToolCall{ID: "a"}, ai.ToolCall{ID: "b"})
-	endResult   = toolResult("a", map[string]any{"endPost": "post_a"}, false)
-	endResult2  = toolResult("b", EndPost{EndPost: "post_b"}, false)
 	plainResult = toolResult("b", map[string]any{}, false)
-	failedPost  = toolResult("a", map[string]any{"endPost": "post_a"}, true)
 	steered     = agent.MessageEndEvent{Message: agent.AgentMessage{User: &agent.UserMessage{Role: "user", Content: ai.UserText("more")}}}
 	settled     = agent.AgentSettledEvent{}
 )
@@ -62,66 +59,6 @@ func TestAnswerBeforeASteerStaysInTheFinalText(t *testing.T) {
 	}
 	if got := replay(narrated, plainResult, steered, answer, settled); got.Final != "answer" {
 		t.Fatalf("working text was kept: %+v", got)
-	}
-}
-
-func TestEndPostEndsTheTurnWithoutFinalText(t *testing.T) {
-	got := replay(narrated, endResult, settled)
-	if got.Outcome != contract.TurnCompleted || got.Final != "" || !reflect.DeepEqual(got.EndPosts, []contract.EventID{"post_a"}) {
-		t.Fatalf("result %+v", got)
-	}
-}
-
-func TestEveryPostOfAnEndBatchIsReported(t *testing.T) {
-	got := replay(twoCalls, endResult, endResult2, settled)
-	if !reflect.DeepEqual(got.EndPosts, []contract.EventID{"post_a", "post_b"}) {
-		t.Fatalf("result %+v", got)
-	}
-}
-
-// Details belong to each tool, so a value of another shape must not count as a post or stop the turn.
-func TestToolDetailsOfAnyShape(t *testing.T) {
-	for _, details := range []any{"text", []int{1, 2}, 7, map[string]any{"endPost": 7}, nil} {
-		got := replay(narrated, toolResult("a", details, false), answer, settled)
-		if got.Final != "answer" || got.EndPosts != nil {
-			t.Fatalf("details %v: result %+v", details, got)
-		}
-	}
-}
-
-// The agent keeps going after these batches, so the turn ends on text as usual.
-func TestTurnsThatContinuePastAnEndPost(t *testing.T) {
-	for name, events := range map[string][]agent.AgentEvent{
-		"batch with another tool": {twoCalls, endResult, plainResult, answer, settled},
-		"failed post":             {narrated, failedPost, answer, settled},
-		"steering":                {narrated, endResult, steered, answer, settled},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if got := replay(events...); got.Final != "answer" || got.EndPosts != nil {
-				t.Fatalf("result %+v", got)
-			}
-		})
-	}
-}
-
-// The harness reads the batch itself rather than trust that the agent stopped only after an end batch.
-func TestABatchThatDidNotEndTheTurnReportsNoEndPost(t *testing.T) {
-	for name, events := range map[string][]agent.AgentEvent{
-		"post beside another tool": {twoCalls, endResult, plainResult, settled},
-		"failed post":              {narrated, failedPost, settled},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if got := replay(events...); got.EndPosts != nil {
-				t.Fatalf("result %+v", got)
-			}
-		})
-	}
-}
-
-func TestStoppedTurnReportsNoEndPost(t *testing.T) {
-	got := replay(narrated, endResult, agent.AgentSettledEvent{Aborted: true})
-	if got.Outcome != contract.TurnStopped || got.EndPosts != nil {
-		t.Fatalf("result %+v", got)
 	}
 }
 

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/box"
-	"github.com/resident-labs/dyna/box/mcpfs"
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/api"
@@ -222,12 +221,6 @@ func (m *toolUpstream) firstBody() string {
 	return m.bodies[0]
 }
 
-func (m *toolUpstream) count() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.bodies)
-}
-
 func (m *toolUpstream) lastOf(results []toolResult) toolResult { return results[len(results)-1] }
 
 func (m *toolUpstream) lastBody() string {
@@ -328,7 +321,6 @@ func newToolBox(t *testing.T, profiles Profiles, provider *toolUpstream) *toolBo
 		t.Fatal(err)
 	}
 	if err := host.CreateContainer(ctx, box.ContainerSpec{Box: id, Image: image, Slice: slice, Labels: []box.Label{{Key: "dyna.layout", Value: box.ContainerLayout}}, Mounts: []box.Mount{
-		realCatalogMount(t, id),
 		{HostPath: layout.HostSocketFolder(id), BoxPath: "/run/dyna/engine", ReadOnly: true},
 		{HostPath: layout.HostBin(), BoxPath: "/opt/dyna/bin", ReadOnly: true},
 		{HostPath: filepath.Dir(layout.HostInstructions("")), BoxPath: "/run/dyna/instructions/global", ReadOnly: true, MakeDir: true},
@@ -580,26 +572,4 @@ func (s *Service) storeCount(t *testing.T, query string) int {
 		t.Fatal(err)
 	}
 	return n
-}
-
-// Exercise the same per-box daemon, socket and recursive mount as a compute host.
-func realCatalogMount(t *testing.T, id contract.BoxID) box.Mount {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "catalog-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	daemon := mcpfs.NewDaemon(mcpfs.DaemonConfig{SocketsDir: dir})
-	socket, err := daemon.RegisterScope(string(id))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := daemon.UnregisterScope(string(id)); err != nil {
-			t.Error(err)
-		}
-	})
-	root := filepath.Dir(socket)
-	return box.Mount{HostPath: root, BoxPath: "/run/dyna/mcpfs", ReadOnly: true, RecursiveBind: true, OnMount: filepath.Join(root, "tree")}
 }

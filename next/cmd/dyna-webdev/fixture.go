@@ -70,11 +70,11 @@ func fixtureTurns() []contract.TranscriptTurn {
 			wake(4, contract.Principal{Kind: contract.PrincipalEngine}, contract.HookFinished{Subscription: "format", Result: contract.HookPassed})
 			turn.Inputs = append(turn.Inputs, contract.TranscriptInput{ID: "fixture-wake-5", Seq: 6, At: start, Room: fixtureRoom, Type: "future.kind", From: contract.Principal{Kind: contract.PrincipalEngine}, Text: `{}`})
 		}
-		// The newest turn read a prompt update first: an AGENTS.md edit, a new goal and the clock.
+		// The newest turn read a prompt update first: an AGENTS.md edit, a new list and the clock.
 		if i == len(requests)-1 {
 			turn.Items = append(turn.Items, contract.TranscriptItem{ID: fmt.Sprintf("%s-context", id), Turn: id, Kind: contract.TranscriptContext, At: start, Sections: []contract.PromptSectionChange{
 				{Name: "project_context", Change: contract.PromptSectionChanged, Added: 2, Removed: 1, Diff: "@@ -12,5 +12,6 @@\n - Keep each banner to one line.\n-- Say what failed.\n+- Say what failed and that it is safe to try again.\n+- Name the file that failed to sync.\n \n ## Tests\n - Every banner state has a focused test."},
-				{Name: "dyna_goal", Change: contract.PromptSectionAdded, Added: 2, Diff: "@@ -0,0 +1,2 @@\n+g12: Ship the sync retry hint.\n+Done when: the hint shows on a failed sync and its test passes."},
+				{Name: "dyna_todos", Change: contract.PromptSectionAdded, Added: 2, Diff: "@@ -0,0 +1,2 @@\n+- [doing since Nov 1 10:20 UTC] Show the hint only while offline\n+- [open] Run all tests"},
 				{Name: "dyna_time", Change: contract.PromptSectionChanged, Added: 1, Removed: 1, Diff: "@@ -1,1 +1,1 @@\n-Turn started: 10:20 UTC.\n+Turn started: 11:28 UTC."},
 			}})
 		}
@@ -152,10 +152,17 @@ func fixtureTurns() []contract.TranscriptTurn {
 					{Tool: "read", Target: "src/ui/SyncBanner.tsx", Status: contract.TranscriptCallOK},
 					{Tool: "bash", Target: "npm test", Status: contract.TranscriptCallOK},
 				}
+				title := "Run the settings tests"
+				if j == 1 {
+					title, calls = "Wait for the CI run", calls[:0]
+					for range 9 {
+						calls = append(calls, contract.TranscriptCall{Tool: "bash", Target: "gh run view 4182", Status: contract.TranscriptCallOK})
+					}
+				}
 				if j == 2 {
 					calls[0].Status, calls[0].Error = contract.TranscriptCallError, "The file was not found."
 				}
-				turn.Items = append(turn.Items, contract.TranscriptItem{ID: fmt.Sprintf("%s-script-%d", id, j), Turn: id, Kind: contract.TranscriptTool, At: at, Ended: &done, Tool: "codemode", Script: script, Calls: calls, Output: "Test Files  1 passed\nTests  3 passed\nDuration  0.4 s"})
+				turn.Items = append(turn.Items, contract.TranscriptItem{ID: fmt.Sprintf("%s-script-%d", id, j), Turn: id, Kind: contract.TranscriptTool, At: at, Ended: &done, Tool: "codemode", Script: script, Title: title, Calls: calls, Output: "Test Files  1 passed\nTests  3 passed\nDuration  0.4 s"})
 			}
 			turn.Items = append(turn.Items, contract.TranscriptItem{ID: "fixture-own-post", Turn: id, Kind: contract.TranscriptPost, At: end, From: &contract.Principal{Kind: contract.PrincipalSession, Session: fixtureSession}, Text: "The retry hint is ready for review at `a41c9e2`. It now says that trying again is safe, and it names the file that failed to sync.\n\nChecked: the focused tests pass and the banner reads correctly at 390 px. Not checked: the offline path, which needs a device.", Home: &contract.Conversation{Kind: contract.ConversationFeed}, Room: "fixture", Seq: 1})
 		}

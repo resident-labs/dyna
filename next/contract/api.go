@@ -91,6 +91,7 @@ const (
 	MethodSessionStop             Method = "session.stop"
 	MethodSessionSetProfile       Method = "session.set_profile"
 	MethodSessionSetSize          Method = "session.set_size"
+	MethodSessionRename           Method = "session.rename"
 	MethodSessionAccount          Method = "session.account"
 	MethodSessionSetAccount       Method = "session.set_account"
 	MethodSessionSetBranch        Method = "session.set_branch"
@@ -303,7 +304,9 @@ type SessionSummary struct {
 	LastRead     int64           `json:"lastRead"`
 	ID           SessionID       `json:"id"`
 	Name         string          `json:"name"`
+	OldName      string          `json:"oldName,omitempty"` // the name before its last rename, which mentions still reach
 	Parent       SessionID       `json:"parent"`
+	Soul         string          `json:"soul,omitempty"` // its SOUL.md; empty is the default
 	Profile      ProfileName     `json:"profile"`
 	Repo         RepoName        `json:"repo,omitempty"`   // the session's selected repository, if any
 	Branch       string          `json:"branch,omitempty"` // its newest recorded branch on Repo, once assigned
@@ -313,6 +316,7 @@ type SessionSummary struct {
 	Host         HostName        `json:"host,omitempty"` // the machine holding the live box; empty before placement and once the box is deleted
 	Computer     ComputerState   `json:"computer"`
 	Goal         string          `json:"goal"`
+	Steps        []TodoStep      `json:"steps,omitempty"`        // its list, if it keeps one
 	Turn         TurnID          `json:"turn,omitempty"`         // the running turn; a failed or lost box runs none, whatever it left open
 	Activity     string          `json:"activity,omitempty"`     // the running turn's latest TurnActivity label
 	ActivityKind ActivityKind    `json:"activityKind,omitempty"` // the kind of that activity, set with it
@@ -583,10 +587,13 @@ type RoomReposResponse struct {
 type SessionStartRequest struct {
 	ClientID string      `json:"clientId,omitempty"`
 	Room     RoomID      `json:"room"`
-	Name     string      `json:"name"`
+	Name     string      `json:"-"` // engine-only: a room's first session is root. The engine names every other one.
+	OldCLI   string      `json:"name,omitempty" desc:"Ignored. Dyna picks the name; a box that still runs an older CLI sends one."`
 	Parent   SessionID   `json:"parent,omitempty"`
 	Repo     RepoName    `json:"repo,omitempty"`
 	Profile  ProfileName `json:"profile"`
+	Member   bool        `json:"-"` // engine-only: the session runs the room with its members, under none of them
+	Soul     string      `json:"soul,omitempty" desc:"The new session's SOUL.md: who it is, how it acts and what its job is, in at most 200 words. A short helper needs none, because its brief is enough."`
 	Goal     string      `json:"goal,omitempty"`
 	DoneWhen string      `json:"doneWhen,omitempty"`
 	Brief    string      `json:"brief,omitempty"`
@@ -598,6 +605,7 @@ type SessionStartRequest struct {
 }
 type SessionStartResponse struct {
 	Session SessionID `json:"session"`
+	Name    string    `json:"name"`
 	Box     BoxID     `json:"box"`
 }
 
@@ -631,18 +639,15 @@ type SessionMoveRequest struct {
 type SessionMoveResponse struct{}
 
 type SessionCloseRequest struct {
-	Session SessionID `json:"session"`
+	Session     SessionID `json:"session"`
+	WithHelpers bool      `json:"withHelpers,omitempty" desc:"In a room run by a council, also close helpers that are still working. Without it such a close is refused."`
 }
 
 // SessionCloseResponse says what the close does with what its sessions hold. A close takes the session's subtree along.
 type SessionCloseResponse struct {
 	To     SessionID        `json:"to"`     // the parent that takes the work
 	Handed []Responsibility `json:"handed"` // owed work that moves to To
-	Unheld []GoalID         `json:"unheld"` // goals that have no holder after the close, because To is root, which holds none
-	// Folded is goals whose work becomes an item of To's goal, with their open items as subtasks, as To's goal stands now;
-	// a goal that moves whole is in Handed.
-	Folded []GoalID         `json:"folded"`
-	Ended  []Responsibility `json:"ended"` // what stops or is withdrawn with the close, and goals with no open item, which end done
+	Ended  []Responsibility `json:"ended"`  // what stops or is withdrawn with the close
 }
 
 type SessionSetProfileRequest struct {
@@ -659,6 +664,15 @@ type SessionSetSizeRequest struct {
 	Size    BoxSizeName `json:"size"`
 }
 type SessionSetSizeResponse struct{}
+
+// SessionRenameRequest gives a session another name. Without one, the engine picks it.
+type SessionRenameRequest struct {
+	Session SessionID `json:"session"`
+	Name    string    `json:"name,omitempty"`
+}
+type SessionRenameResponse struct {
+	Name string `json:"name"`
+}
 
 // SessionSetBranchRequest makes Branch the session's branch on its repository, as the owner's way to move a live session to a
 // new name. It adds a record and renames nothing on GitHub. A box cannot call it.
@@ -704,6 +718,7 @@ type SessionRefreshResponse struct {
 	Marked []SessionID `json:"marked"`
 }
 type PostRequest struct {
+	Said           bool         `json:"-"` // a message from the transcript, whose names the engine has read
 	Spoken         bool         `json:"-"` // set only by the voice dispatch boundary
 	Context        string       `json:"-"` // voice context the recipient reads before Text, not shown in the feed
 	DataAttachment *int         `json:"-"` // filled by the owning post boundary, never trusted from a caller
@@ -717,12 +732,11 @@ type PostRequest struct {
 	ClientID       string       `json:"clientId,omitempty"`   // at most 64 characters; a repeat from the same author in a room returns the first post
 	ToolCallID     string       `json:"toolCallId,omitempty"` // Pi transcript call that sent this post
 	Forward        EventID      `json:"forward,omitempty"`    // a post to quote under "Forwarded from"; Text is the sender's note
-	EndTurn        bool         `json:"endTurn,omitempty"`    // session asks for engine-verified turn completion on this post
+	EndTurn        bool         `json:"endTurn,omitempty"`    // ignored: older CLIs still send it with --end-turn
 }
 type PostResponse struct {
-	Event     EventID `json:"event"`
-	Seq       int64   `json:"seq"`
-	EndedTurn TurnID  `json:"endedTurn,omitempty"` // set by the engine when a session's endTurn post succeeded on its active turn
+	Event EventID `json:"event"`
+	Seq   int64   `json:"seq"`
 }
 type SessionSearchRequest struct {
 	Query string `json:"query"`
@@ -972,6 +986,8 @@ type BoxHelloResponse struct {
 	// HandoffGen names that handoff: the same text every hello until it is delivered, and a different one for the next change of
 	// harness, so a box tells a repeat from a new handoff. Empty when Handoff is false.
 	HandoffGen string `json:"handoffGen,omitempty"`
+	// Codemode gives the session exec in place of bash and job.
+	Codemode bool `json:"codemode,omitempty"`
 }
 
 // MaxModelRetryAfterSeconds bounds hints for transient provider failures.
@@ -995,7 +1011,7 @@ type TurnOutputRequest struct {
 	Turn           TurnID       `json:"turn"`
 	Outcome        TurnOutcome  `json:"outcome"`
 	Final          string       `json:"final,omitempty"`
-	EndPosts       []EventID    `json:"endPosts,omitempty"` // the posts that ended the turn; a completed turn with these has no final text
+	EndPosts       []EventID    `json:"endPosts,omitempty"` // ignored: older box agents still send it
 	Model          string       `json:"model"`
 	Usage          Usage        `json:"usage"`
 	// Unread names inputs the turn ended without giving to Pi, because their files were still on the way. The next turn takes them.
@@ -1008,6 +1024,8 @@ type TurnOutputRequest struct {
 	// OneWake is set by the engine, not the box, for a session whose failed turn gets at most one retry: at the stated reset, and none
 	// without one. It stands outside the eight-attempt ladder that other profiles use.
 	OneWake bool `json:"-"`
+	// Named are the replies that take Final also to whom it names. Set only by the engine.
+	Named []FinalReply `json:"-"`
 }
 type TurnOutputResponse struct{}
 
@@ -1133,6 +1151,7 @@ type TranscriptItem struct {
 	Tool           string                  `json:"tool,omitempty"`
 	Arguments      string                  `json:"arguments,omitempty"`
 	Script         string                  `json:"script,omitempty"`
+	Title          string                  `json:"title,omitempty"` // what the agent said its script is for
 	Calls          []TranscriptCall        `json:"calls,omitempty"`
 	CallsOmitted   int                     `json:"callsOmitted,omitempty"`
 	Output         string                  `json:"output,omitempty"`
@@ -1272,6 +1291,7 @@ type ShellJobRunningRequest struct {
 	Tail         string     `json:"tail"`                   // the last whole lines of output, masked
 	IdleMinutes  *int       `json:"idleMinutes,omitempty"`  // set once the job has had no output, CPU use, reads or writes for this long
 	Processes    string     `json:"processes,omitempty"`    // its processes, busiest first, one a line, masked; empty for a job on a host
+	Text         string     `json:"text,omitempty"`         // what a script told the agent with notify, masked; the report is then only this
 }
 type ShellJobRunningResponse struct{}
 type TurnInput struct {

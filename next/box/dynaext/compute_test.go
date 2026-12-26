@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,11 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/coding/extension"
-
 	"github.com/resident-labs/dyna/box/compute"
-	"github.com/resident-labs/dyna/box/mcphttp"
-	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
@@ -72,32 +66,6 @@ func TestWorkspaceToolsGoThroughTheDispatcher(t *testing.T) {
 	}
 }
 
-// PiG and an ACP agent's MCP server reading the same files from one executor get the same result.
-func TestPiGAndMCPReadTheSame(t *testing.T) {
-	b := newSession(t,
-		[]pigtest.Block{{Tool: "read", Input: `{"path":"notes.txt","offset":2}`}},
-		[]pigtest.Block{{Tool: "read", Input: `{"path":"shot.png"}`}},
-		[]pigtest.Block{{Text: "done"}})
-	if err := os.WriteFile(filepath.Join(b.dir, "notes.txt"), []byte("one\ntwo\nthree\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(b.dir, "shot.png"), pngBytes(t), 0600); err != nil {
-		t.Fatal(err)
-	}
-	b.turn(t, "read")
-	server := sandboxmcp.New(b.tools.Dispatcher, func() contract.TurnID { return "turn_1" }, nil)
-	for _, c := range b.tools.recorded() {
-		got := callMCP(t, server, c.req.Tool, c.req.Args)
-		var want []mcphttp.Content
-		for _, block := range c.result.Content {
-			want = append(want, mcphttp.Content{Type: block.Type, Text: block.Text, Data: block.Data, MimeType: block.MimeType})
-		}
-		if got.IsError || !reflect.DeepEqual(got.Content, want) {
-			t.Fatalf("%s: MCP gave %+v, PiG %+v", c.req.Args, got.Content, want)
-		}
-	}
-}
-
 func pngBytes(t *testing.T) []byte {
 	t.Helper()
 	var data bytes.Buffer
@@ -105,22 +73,6 @@ func pngBytes(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return data.Bytes()
-}
-
-func callMCP(t *testing.T, server http.Handler, tool string, args json.RawMessage) mcphttp.Result {
-	t.Helper()
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}})
-	rec := httptest.NewRecorder()
-	server.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(body)))
-	var resp mcphttp.Response
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Error != nil {
-		t.Fatalf("MCP %s: %v %+v", rec.Body.String(), err, resp.Error)
-	}
-	var result mcphttp.Result
-	if err := json.Unmarshal(resp.Result, &result); err != nil {
-		t.Fatal(err)
-	}
-	return result
 }
 
 // The calls of one message run in parallel, but an edit sees what a write before it in the message left, as with PiG's
@@ -139,40 +91,6 @@ func TestFileChangesOfOneMessageRunInOrder(t *testing.T) {
 			t.Fatalf("a.txt %q after %+v", data, b.tools.recorded())
 		}
 	}
-}
-
-// A write that waits behind an earlier change of its message is never sent once its turn stops.
-func TestAQueuedWriteIsDroppedWhenItsTurnStops(t *testing.T) {
-	dispatched := make(chan contract.ToolRequest, 2)
-	tools := dispatcherFunc(func(_ context.Context, req contract.ToolRequest) contract.ToolResult {
-		dispatched <- req
-		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ok"}}}
-	})
-	call := workspaceCall(tools, "write", func() contract.TurnID { return "turn_a" }, &callRoots{roots: map[string]string{}}, nil)
-	order := &callOrder{}
-	first, second := order.reserve(nil), order.reserve(nil)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		_, err := call(extension.WithCallOrder(ctx, second), "toolu_2", json.RawMessage(`{"path":"a.txt","content":"x"}`), nil)
-		done <- err
-	}()
-	cancel()
-	first.Release()
-	if err := <-done; err == nil || err.Error() != compute.NotRun {
-		t.Fatalf("queued write after cancel: %v", err)
-	}
-	select {
-	case req := <-dispatched:
-		t.Fatalf("dispatched %+v", req)
-	default:
-	}
-}
-
-type dispatcherFunc func(context.Context, contract.ToolRequest) contract.ToolResult
-
-func (f dispatcherFunc) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
-	return f(ctx, req)
 }
 
 // An agent's bare session declares the workspace tools its grant names, runs them through its dispatcher, and has no dyna
@@ -195,8 +113,8 @@ func TestAnAgentsWorkspaceExtensionDeclaresItsGrant(t *testing.T) {
 	agentDir := pigtest.AgentDir(t, model, `{}`)
 	harness, err := pig.Open(context.Background(), pig.Config{
 		Dir: dir, AgentDir: agentDir, SessionDir: filepath.Join(agentDir, "sessions"), Bare: true, Tools: contract.AgentReadOnlyTools,
-		Model:      contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow},
-		Extensions: []extension.InlineExtension{Workspace(Config{Tools: tools, Turn: func() contract.TurnID { return "agent_1" }, Worker: true, ToolNames: contract.AgentReadOnlyTools})},
+		Model:   contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow},
+		Servers: serve(t, compute.Tools(tools, true, contract.AgentReadOnlyTools), func() contract.TurnID { return "agent_1" }),
 	})
 	if err != nil {
 		t.Fatal(err)

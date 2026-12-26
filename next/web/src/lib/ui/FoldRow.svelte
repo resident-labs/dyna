@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import Icon from "./Icon.svelte";
-  // One thing a session holds in About: a goal, a responsibility, the room's hooks. Closed it takes one or two clipped
+  // One thing a session holds in About: a responsibility, the room's hooks. Closed it takes one or two clipped
   // lines, so a long one never pushes the panel's essentials away, with a short aside such as an open-items count. Opening
   // it shows the rest in place, and the aside gives its width back to the text. It opens only if there is more to see:
   // `more` says there is a body, and a head the clip cut has more of its own. A row with neither is plain text with no

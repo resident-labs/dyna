@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	// A host sees another host's change once its own listing expires, so dirCacheTime is most of what the rules promise.
+	// Fall back to short listings while the server cannot report changes.
 	dirCacheTime = 5 * time.Second
 	attrTimeout  = time.Second
 	// writeBack is how long a closed file waits before it leaves its host, so it is what a dying host can lose.
@@ -71,12 +71,13 @@ func Serve(ctx context.Context, root, socket string) error {
 	if err != nil {
 		return err
 	}
-	_, err = rc.Calls.Get("serve/start").Fn(ctx, rc.Params{"type": "webdav", "fs": ":local,skip_links:" + root, "addr": "unix://" + socket, "dir_cache_time": serveDirCache.String()})
+	dav := filepath.Join(filepath.Dir(socket), ".d"+rand.Text()[:6])
+	started, err := rc.Calls.Get("serve/start").Fn(ctx, rc.Params{"type": "webdav", "fs": ":local,skip_links:" + root, "addr": "unix://" + dav, "dir_cache_time": serveDirCache.String()})
 	if err != nil {
 		return err
 	}
-	<-ctx.Done()
-	return nil
+	defer rc.Calls.Get("serve/stop").Fn(context.Background(), rc.Params{"id": started["id"]})
+	return serveChanges(ctx, root, socket, dav)
 }
 
 // Mount mounts the server behind socket at dir and returns when it is unmounted. It needs no server yet: when the socket goes
@@ -101,13 +102,18 @@ func Mount(ctx context.Context, socket, dir, cache string) error {
 	cached := vfscommon.Opt
 	cached.CacheMode = vfscommon.CacheModeFull
 	cached.CacheMaxSize = cacheMaxSize
-	cached.DirCacheTime = fs.Duration(dirCacheTime)
+	cached.DirCacheTime = fs.Duration(time.Hour)
 	cached.WriteBack = fs.Duration(writeBack)
 	cached.FilePerms = filePerms
-	point := mountlib.NewMountPoint(mount, dir, remote, &options, &cached)
+	watch := &listings{Fs: remote}
+	point := mountlib.NewMountPoint(mount, dir, watch, &options, &cached)
 	if _, err := point.Mount(); err != nil {
 		return err
 	}
+	root, _ := point.VFS.Root()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go watch.follow(ctx, socket, root)
 	notifyMount(point, "/proc/self/mountinfo")
 	return point.Wait()
 }

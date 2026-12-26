@@ -295,17 +295,16 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 		if err := nextModelRetry(ctx, tx, session); err != nil {
 			return err
 		}
-		ended, err := s.endPosts(ctx, tx, event.Room, session, output)
-		if err != nil {
-			return err
-		}
-		endIDs := make([]contract.EventID, len(ended))
-		for i, post := range ended {
-			endIDs[i] = post.ID
-		}
 		body := event.Body.(contract.TurnEnded)
-		replyPosts := room.PostsForReplies(inputs, posts, session)
-		body.Replies = room.FinalReplies(inputs, replyPosts, endIDs)
+		replied := posts
+		if output.Final != "" {
+			// What a turn said on the way does not stand for its answer.
+			replied = slices.DeleteFunc(slices.Clone(posts), func(post contract.Event) bool {
+				return strings.HasPrefix(post.Body.(contract.PostCreated).ClientID, SaidPrefix)
+			})
+		}
+		replyPosts := room.PostsForReplies(inputs, replied, session)
+		body.Replies = room.FinalReplies(inputs, replyPosts)
 		// A channel is one destination; reply to its newest input in this turn.
 		for i := range body.Replies {
 			if body.Replies[i].Reply.Home.Kind != contract.ConversationDiscord {
@@ -335,7 +334,7 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 			session, output.Outcome == contract.TurnCompleted, output.ShellJobs > 0).Scan(&waiting, &kept); err != nil {
 			return err
 		}
-		if waiting && len(ended) == 0 {
+		if waiting {
 			waits, err := sessionWaits(ctx, tx, event.Room)
 			if err != nil {
 				return err
@@ -363,7 +362,7 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 			if reply.Posted == "" {
 				return output.Final
 			}
-			if waiting && len(ended) == 0 {
+			if waiting {
 				return ""
 			}
 			for _, post := range posts {
@@ -392,30 +391,20 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 						}
 					}
 					// A mid-turn post to a session is not the result of the work still in progress.
-					owesSession := reply.Reply.Target.Kind == contract.PrincipalSession && len(ended) == 0
+					owesSession := reply.Reply.Target.Kind == contract.PrincipalSession
 					owesDiscord := reply.Reply.Home.Kind == contract.ConversationDiscord && output.Final == "" && reply.Posted == ""
 					if (owesSession || owesDiscord) && !slices.ContainsFunc(later, func(to contract.ReplyChannel) bool { return answers(to)(reply) }) {
 						later = append(later, reply.Reply)
 					}
 				}
 			}
-			if !waiting || len(endIDs) > 0 {
-				remaining := later[:0]
+			if !waiting {
 				for _, to := range later {
-					if waiting && to.Target.Kind != contract.PrincipalSession {
-						remaining = append(remaining, to)
-						continue
-					}
 					if !slices.ContainsFunc(body.Replies, answers(to)) {
-						// A turn that ended on a post has no final text, so its last post is what answers.
-						paid := contract.FinalReply{Reply: to}
-						if len(endIDs) > 0 {
-							paid.Posted = endIDs[len(endIDs)-1]
-						}
-						body.Replies = append(body.Replies, paid)
+						body.Replies = append(body.Replies, contract.FinalReply{Reply: to})
 					}
 				}
-				later = remaining
+				later = nil
 			}
 			if kept, err = json.Marshal(later); err != nil {
 				return err
@@ -424,7 +413,13 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 				return err
 			}
 		}
-		owed := slices.ContainsFunc(inputs, func(d contract.Delivery) bool { return d.Reply.Kind == contract.ReplyFinal })
+		if !deferred {
+			for _, named := range output.Named {
+				if !slices.ContainsFunc(body.Replies, func(r contract.FinalReply) bool { return r.Reply.Target == named.Reply.Target }) {
+					body.Replies = append(body.Replies, named)
+				}
+			}
+		}
 		event.Body = body
 		seq, err := s.AppendEvent(tx, event)
 		if err != nil {
@@ -432,13 +427,6 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 		}
 		for _, file := range output.Attachments {
 			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO event_files(seq,sha256,media) VALUES(?,?,?)", seq, file.SHA256, file.Media); err != nil {
-				return err
-			}
-		}
-		if output.Outcome != contract.TurnStopped && !deferred && owed && output.Final == "" && !slices.ContainsFunc(posts, func(post contract.Event) bool {
-			return post.From.Kind == contract.PrincipalSession && post.From.Session == session
-		}) {
-			if err := markSilent(ctx, tx, session, output.Turn); err != nil {
 				return err
 			}
 		}
@@ -468,20 +456,15 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 				}
 			}
 			// If the target got a post, a turn that still waits has no result to add.
-			if waiting && reply.Posted != "" && len(ended) == 0 {
+			if waiting && reply.Posted != "" {
 				continue
 			}
 			// The target may already have read the post. Wake it unless the post was the only result.
-			d := contract.Delivery{To: reply.Reply.Target, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyPost, Target: event.From, Home: reply.Reply.Home}, Wake: reply.Posted == "" || !emptyFinal}
+			d := contract.Delivery{To: reply.Reply.Target, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyPost, Target: event.From, Home: reply.Reply.Home}, Wake: reply.Posted == "" || !emptyFinal,
+				Named: slices.ContainsFunc(output.Named, func(n contract.FinalReply) bool { return n.Reply.Target == reply.Reply.Target })}
 			// The engine opened this channel, so reach does not apply, but a reply to a parent that can't receive goes up.
 			if _, err := reroute(ctx, tx, event.From, &d); err != nil {
 				return err
-			}
-			if len(ended) > 0 {
-				if err := s.deliverEndPost(ctx, tx, ended, reply.Posted, d); err != nil {
-					return err
-				}
-				continue
 			}
 			if err := s.InsertDelivery(ctx, tx, seq, event.Body, d); err != nil {
 				return err

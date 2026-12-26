@@ -52,7 +52,7 @@ func TestRoomTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent, err := tree.ParentFor(contract.Principal{Kind: contract.PrincipalOwner}, "")
-	if err != nil || parent != "root" || !tree.Above("root", "child") || tree.HoldsGoals("closed") {
+	if err != nil || parent != "root" || !tree.Above("root", "child") {
 		t.Fatalf("parent %q, error %v", parent, err)
 	}
 }

@@ -9,11 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/contract"
 )
 
 func TestEnableCoreToolsMarksFiveEagerAndSelfContainedBash(t *testing.T) {
-	coreSrv := New(nil, func() contract.TurnID { return "t1" }, nil)
+	coreSrv := New(compute.Tools(compute.New(nil).Bind(contract.ToolScope{}), false, nil), func() contract.TurnID { return "t1" })
 	coreSrv.EnableCoreTools()
 
 	body := bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
@@ -52,20 +53,20 @@ func TestEnableCoreToolsMarksFiveEagerAndSelfContainedBash(t *testing.T) {
 			bashDesc = tool.Description
 		}
 	}
-	for _, want := range []string{"dyna --help", "gh -R owner/repo", "/box/mcp/search", contract.SessionRecovery} {
+	for _, want := range []string{"dyna --help", "gh -R owner/repo", "dyna web QUERY", "dyna mcp search", contract.SessionRecovery} {
 		if !strings.Contains(bashDesc, want) {
 			t.Fatalf("core bash description missing %q: %q", want, bashDesc)
 		}
 	}
 
 	// Narrow roles do not receive main-session guidance.
-	narrowSrv := New(nil, func() contract.TurnID { return "t1" }, contract.AgentTools)
+	narrowSrv := New(compute.Tools(compute.New(nil).Bind(contract.ToolScope{}), false, contract.AgentTools), func() contract.TurnID { return "t1" })
 	for _, tool := range narrowSrv.Tools() {
 		if strings.Contains(tool.Description, contract.SessionRecovery) {
 			t.Fatalf("session recovery leaked into agent tool %q", tool.Name)
 		}
-		if len(tool.Meta) != 0 {
-			t.Fatalf("narrow tool %q unexpectedly has _meta: %+v", tool.Name, tool.Meta)
+		if tool.Meta["antigravity/alwaysLoad"] != nil {
+			t.Fatalf("narrow tool %q loads eagerly: %+v", tool.Name, tool.Meta)
 		}
 	}
 }

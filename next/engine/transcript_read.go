@@ -291,6 +291,28 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 					}
 				}
 
+				// A message that went to someone shows as that post. Only its first text block does, since the post holds the whole message.
+				if req.Step == "" && req.Agent == "" {
+					posts, err := s.store.TranscriptSaidPosts(ctx, roomID, req.Session, t.ID)
+					if err != nil {
+						return response, failure(err)
+					}
+					shown := map[contract.EventID]bool{}
+					pageItems = slices.DeleteFunc(pageItems, func(item pig.TranscriptItem) bool {
+						id, _, _ := strings.Cut(item.ID, ":")
+						post, ok := posts[id]
+						again := ok && item.Kind == contract.TranscriptText && shown[post.ID]
+						shown[post.ID] = shown[post.ID] || ok && item.Kind == contract.TranscriptText
+						return again
+					})
+					for i := range pageItems {
+						id, _, _ := strings.Cut(pageItems[i].ID, ":")
+						if post, ok := posts[id]; ok && pageItems[i].Kind == contract.TranscriptText {
+							transcriptview.ApplyPost(&pageItems[i].TranscriptItem, post)
+						}
+					}
+				}
+
 				callIDs := make([]string, 0, len(pageItems))
 				for _, item := range pageItems {
 					if item.Kind == contract.TranscriptTool && item.CallID != "" {

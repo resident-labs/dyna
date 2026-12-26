@@ -44,11 +44,11 @@ func TestConcurrentWorkerScopes(t *testing.T) {
 			switch r.URL.Path + "/" + req.Params.Name {
 			case "/sandbox/read":
 				allowed = true
-			case "/sandbox/write", "/sandbox/bash", "/dyna/post", "/fixture/ping":
+			case "/sandbox/write", "/sandbox/bash", "/sandbox/post", "/fixture/ping":
 				allowed = role == "writer"
-			case "/dyna/structured_output":
+			case "/sandbox/StructuredOutput":
 				allowed = role == "writer" && req.Params.Arguments.Result.Answer == "ok"
-			case "/dyna/agent", "/dyna/github_read":
+			case "/sandbox/agent", "/sandbox/github_read":
 			default:
 				t.Errorf("unexpected role request %s %s", r.URL.Path, req.Params.Name)
 			}
@@ -59,7 +59,7 @@ func TestConcurrentWorkerScopes(t *testing.T) {
 			c.ToolInstructions = "Use only your scoped " + role + " tools."
 			c.LegacyBox = false
 			c.MCPServers = nil
-			names := []string{"sandbox", "dyna"}
+			names := []string{"sandbox"}
 			if role == "writer" {
 				names = append(names, "fixture")
 			}

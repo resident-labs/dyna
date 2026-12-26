@@ -116,7 +116,7 @@ func TestAgyTranscriptImageRoute(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "sample.jpg"), imageFile.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sandbox := sandboxmcp.New(compute.New(nil).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "turn_a" }, nil)
+	sandbox := sandboxmcp.New(compute.Tools(compute.New(nil).Bind(contract.ToolScope{Dir: dir}), false, nil), func() contract.TurnID { return "turn_a" })
 	server := httptest.NewServer(sandbox)
 	defer server.Close()
 	h, err := agy.Open(ctx, agy.Config{Binary: binary, Dir: dir, GeminiDir: t.TempDir(), SessionDir: t.TempDir(), New: true,

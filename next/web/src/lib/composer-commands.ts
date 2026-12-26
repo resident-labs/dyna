@@ -1,4 +1,3 @@
-import { nameProblem } from "./name-problem.ts";
 import type { ProfileSummary } from "./profiles.ts";
 
 export type CommandContext = {
@@ -43,11 +42,4 @@ export function commandProblem(value: string, commands: readonly Command[], dm: 
   if (!prefix) return "";
   if (!prefix.command) return prefix.name ? `No profile named ${prefix.name}` : "";
   return !dm && !prefix.text ? "Add what the new session should do" : "";
-}
-export function sessionName(brief: string, taken: Iterable<string>) {
-  const names = [...taken];
-  const base = brief.toLowerCase().split(/\s+/).slice(0, 5).join("-").replace(/[^a-z0-9-]/g, "").replace(/^-+|-+$/g, "").slice(0, 54) || "session";
-  let name = base, suffix = 1;
-  while (nameProblem(name, names)) name = `${base}-${++suffix}`;
-  return name;
 }

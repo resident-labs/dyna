@@ -13,7 +13,7 @@ var responsibilityLabels = map[contract.ResponsibilityKind]string{
 	contract.ResponsibilityHostJob:  "host job",
 	contract.ResponsibilityTerminal: "terminal",
 	contract.ResponsibilityWorkflow: "workflow run",
-	contract.ResponsibilityGoal:     "goal",
+	contract.ResponsibilityTodo:     "steps left on its list",
 	contract.ResponsibilityPR:       "PR",
 	contract.ResponsibilityIssue:    "issue",
 	contract.ResponsibilityQuestion: "question",
@@ -26,16 +26,19 @@ func ResponsibilityName(item contract.Responsibility) string {
 	if item.ID == "" {
 		return label
 	}
+	if item.Kind == contract.ResponsibilityTodo {
+		return item.ID + " " + label
+	}
 	return label + " " + item.ID
 }
 
-// withContinue ends a restart notice with the instruction to carry on when the session holds an open goal, and leaves the facts
+// withContinue ends a restart notice with the instruction to carry on when the session's list has steps left, and leaves the facts
 // alone when it does not. This is the owner's exception (2026-11-04) to wording notices as facts.
-func withContinue(facts string, openGoal bool) string {
-	if !openGoal {
+func withContinue(facts string, unfinished bool) string {
+	if !unfinished {
 		return facts
 	}
-	return facts + " Continue the work you were doing: check `git status` and your goal, reinstall anything you need, and keep going until the goal is done or you are blocked. Don't end your turn just to report progress."
+	return facts + " Continue the work you were doing: check `git status` and your list, reinstall anything you need, and keep going until every step is done or waiting. Don't end your turn just to report progress."
 }
 
 // BoxUpdateNotice tells a session what holds its box on an old binary. It is empty when nothing outlasts the turn: the box then
@@ -77,15 +80,6 @@ func ResponsibilityNames(items []contract.Responsibility) string {
 	names := make([]string, len(items))
 	for i, item := range items {
 		names[i] = ResponsibilityName(item)
-	}
-	return strings.Join(names, ", ")
-}
-
-// GoalNames joins goal IDs for a notice.
-func GoalNames(goals []contract.GoalID) string {
-	names := make([]string, len(goals))
-	for i, goal := range goals {
-		names[i] = string(goal)
 	}
 	return strings.Join(names, ", ")
 }

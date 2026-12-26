@@ -2,6 +2,7 @@ package compute
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,5 +70,21 @@ func TestContextIsWhatAPiGSessionInTheBoxShows(t *testing.T) {
 	project, skills := answer.Context[0].Text, answer.Context[1].Text
 	if !strings.Contains(project, "Owner rules.") || !strings.Contains(project, "Room rules.") || !strings.Contains(project, "Repo rules.") || !strings.Contains(skills, "Ship it &lt;safely&gt;") || strings.Contains(skills, "hidden") || answer.Context[2].Text != s.Dir {
 		t.Fatalf("sections %+v", answer.Context)
+	}
+}
+
+func TestRoomToolsAreASectionOfTheirOwn(t *testing.T) {
+	s, a, _ := newServer(t)
+	s.AgentDir, s.Dir = t.TempDir(), t.TempDir()
+	tools := make([]string, roomToolsShown+2)
+	for i := range tools {
+		tools[i] = fmt.Sprintf("tool%02d", i)
+	}
+	s.RoomTools = func() []string { return tools }
+	s.Handle(context.Background(), contract.ComputeCall{ID: "c1", Workspace: "w1", Turn: "turn_a", Context: true})
+	sections := a.wait(t, "c1").Context
+	last := sections[len(sections)-1]
+	if last.Key != contract.ContextRoomTools || !strings.Contains(last.Text, "dyna mcp invoke") || !strings.Contains(last.Text, "tool00") || strings.Contains(last.Text, tools[roomToolsShown]) || !strings.HasSuffix(last.Text, "and 2 more.") {
+		t.Fatalf("%+v", last)
 	}
 }

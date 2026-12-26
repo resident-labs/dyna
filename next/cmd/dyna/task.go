@@ -6,7 +6,7 @@ import (
 )
 
 func taskCommand(get func() *socketClient) *cobra.Command {
-	task := &cobra.Command{Use: "task", Short: "Manage one-shot and standing room tasks as root or owner"}
+	task := &cobra.Command{Use: "task", Short: "Start and manage one-shot and standing tasks"}
 	var room string
 	task.PersistentFlags().StringVar(&room, "room", "", "Room ID; a session may omit it for its own")
 
@@ -17,7 +17,7 @@ func taskCommand(get func() *socketClient) *cobra.Command {
 		return printCall[contract.TaskStartResponse](cmd, get(), contract.MethodTaskStart, contract.TaskStartRequest{
 			Room: contract.RoomID(room), ClientID: clientID, Duration: contract.Duration(duration),
 			Ongoing: ongoing, Every: contract.Duration(every),
-			Name: f.name, Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
+			Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
 			Goal: f.goal, DoneWhen: f.doneWhen, Brief: f.brief, Size: contract.BoxSizeName(f.size),
 			SameHost: f.sameHost, Host: contract.HostName(f.host), GPU: contract.GPUGiB(f.gpu), Compose: f.compose,
 		})
@@ -28,7 +28,7 @@ func taskCommand(get func() *socketClient) *cobra.Command {
 	start.Flags().BoolVar(&ongoing, "ongoing", false, "Create a standing task that waits for its first tick")
 	start.Flags().StringVar(&every, "every", "", "Interval between ticks, e.g. 15m (minimum 1m)")
 	start.MarkFlagsRequiredTogether("ongoing", "every")
-	for _, flag := range []string{"client-id", "name", "profile", "goal", "done-when"} {
+	for _, flag := range []string{"client-id", "profile", "goal", "done-when"} {
 		_ = start.MarkFlagRequired(flag)
 	}
 
@@ -46,6 +46,9 @@ func taskCommand(get func() *socketClient) *cobra.Command {
 	}}
 	resume.Flags().Int64Var(&cycle, "cycle", 0, "Suspended cycle number from task list")
 	_ = resume.MarkFlagRequired("cycle")
-	task.AddCommand(start, list, cancel, resume)
+	done := &cobra.Command{Use: "done SUMMARY", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		return printCall[contract.TaskDoneResponse](cmd, get(), contract.MethodTaskDone, contract.TaskDoneRequest{Summary: args[0]})
+	}}
+	task.AddCommand(start, list, cancel, resume, done)
 	return task
 }

@@ -1,8 +1,6 @@
 package room
 
 import (
-	"slices"
-
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -24,8 +22,8 @@ type DeliveryInput struct {
 
 func (t Tree) Deliveries(in DeliveryInput) []contract.Delivery {
 	recipients := in.Recipients
-	if !in.HasMentions && len(recipients) == 0 && in.Surface == contract.SurfaceFeed && in.Event.From.Kind == contract.PrincipalOwner && t.root != "" {
-		recipients = []Recipient{{Session: t.root, Explicit: true}}
+	if !in.HasMentions && len(recipients) == 0 && in.Surface == contract.SurfaceFeed && in.Event.From.Kind == contract.PrincipalOwner && t.Root() != "" {
+		recipients = []Recipient{{Session: t.Root(), Explicit: true}}
 	}
 	var out []contract.Delivery
 	seen := make(map[contract.SessionID]int)
@@ -103,9 +101,8 @@ func PostsForReplies(inputs []contract.Delivery, events []contract.Event, sessio
 	return posts
 }
 
-// FinalReplies returns one response for each distinct final target and home. ended lists the
-// posts that ended the turn: such a turn has no final text, so every channel links one of them.
-func FinalReplies(inputs []contract.Delivery, posts map[Destination]contract.EventID, ended []contract.EventID) []contract.FinalReply {
+// FinalReplies returns one response for each distinct final target and home.
+func FinalReplies(inputs []contract.Delivery, posts map[Destination]contract.EventID) []contract.FinalReply {
 	seen := make(map[Destination]bool)
 	var replies []contract.FinalReply
 	for _, input := range inputs {
@@ -115,11 +112,7 @@ func FinalReplies(inputs []contract.Delivery, posts map[Destination]contract.Eve
 			continue
 		}
 		seen[key] = true
-		post := posts[key]
-		if len(ended) > 0 && !slices.Contains(ended, post) {
-			post = ended[len(ended)-1]
-		}
-		replies = append(replies, contract.FinalReply{Reply: channel, Posted: post})
+		replies = append(replies, contract.FinalReply{Reply: channel, Posted: posts[key]})
 	}
 	return replies
 }

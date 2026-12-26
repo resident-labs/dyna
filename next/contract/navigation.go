@@ -141,7 +141,7 @@ type (
 	SearchPostsRequest     SearchRequest
 	SearchSessionsRequest  SearchRequest
 	SearchRoomsRequest     SearchRequest
-	SearchPostsResponse    SearchResponse
-	SearchSessionsResponse SearchResponse
-	SearchRoomsResponse    SearchResponse
+	SearchPostsResponse    = SearchResponse
+	SearchSessionsResponse = SearchResponse
+	SearchRoomsResponse    = SearchResponse
 )

@@ -15,7 +15,7 @@ const (
 	WebSearchTavily  WebSearchProvider = "tavily"
 )
 
-// WebSearchHelp is the canonical description shared by /box/mcp/dyna/tools/web_search and the hidden compatibility CLI.
+// WebSearchHelp describes dyna web QUERY.
 const WebSearchHelp = "Run a web search for query. Limit is 1 to 10 results; omit it for 5. An empty provider means all providers failed; a named provider can return zero results. Whatever you report from a search names its sources by URL, with what each one said."
 
 type WebSearchRequest struct {

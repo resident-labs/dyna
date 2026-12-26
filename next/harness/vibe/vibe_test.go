@@ -423,7 +423,7 @@ func TestRestoresSkillsOnNextPromptAfterCheckpoint(t *testing.T) {
 
 func TestUnknownServerRejected(t *testing.T) {
 	c := fixture(t)
-	for _, name := range []string{"read", "write", "github", "addon_1"} {
+	for _, name := range []string{"read", "write", "dyna", "github", "addon_1"} {
 		c.MCPServers[0].Name = name
 		if _, err := Prepare(c); err != ErrSetup {
 			t.Fatalf("%s: %v", name, err)
@@ -442,8 +442,7 @@ func TestSandboxNamesAndPromptBoundary(t *testing.T) {
 	notify("unbound", "sandbox_read")
 	capture := h.MirrorSandbox()
 	notify("duplicate", "sandbox_read")
-	notify("other", "dyna_post")
-	if !slices.Equal(labels, []string{"read a.go", "mcp__dyna__post a.go"}) {
+	if !slices.Equal(labels, []string{"read a.go"}) {
 		t.Fatalf("labels: %v", labels)
 	}
 	call := capture()
@@ -453,7 +452,7 @@ func TestSandboxNamesAndPromptBoundary(t *testing.T) {
 	}
 	h.turn.current = &reply{}
 	call.Finish(req, contract.ToolResult{Content: []contract.ToolContent{{Type: "image", Data: "late"}}})
-	if call.Start(req) || len(h.turn.current.held) != 0 || len(r.held) != 5 {
+	if call.Start(req) || len(h.turn.current.held) != 0 || len(r.held) != 3 {
 		t.Fatal("stale image crossed the prompt boundary")
 	}
 }

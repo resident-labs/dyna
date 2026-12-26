@@ -69,7 +69,7 @@ func newTestServer(t *testing.T) (string, *shell.Server, *Server) {
 		Running: func(contract.ShellJobRunningRequest) error { return nil },
 	})
 	t.Cleanup(jobs.Close)
-	return dir, jobs, New(compute.New(jobs).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "turn_a" }, nil)
+	return dir, jobs, New(compute.Tools(compute.New(jobs).Bind(contract.ToolScope{Dir: dir}), false, nil), func() contract.TurnID { return "turn_a" })
 }
 
 func TestInitializeAndToolsListWithinAgyLimit(t *testing.T) {
@@ -168,7 +168,7 @@ func TestReadTextMCPContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		args, _ := json.Marshal(map[string]string{"path": tc.name})
-		native := srv.tools.Call(t.Context(), contract.ToolRequest{Turn: "turn_a", Call: "native", Tool: "read", Args: args})
+		native := srv.tools[0].Run(t.Context(), contract.ToolRequest{Turn: "turn_a", Call: "native", Tool: "read", Args: args})
 		var text string
 		if err := json.Unmarshal(native.Structured, &text); err != nil || text != tc.body {
 			t.Fatal("expected native PiG string", err, text)
@@ -294,34 +294,34 @@ func TestInvalidToolInputHints(t *testing.T) {
 			name:       "edit flat old_string/new_string",
 			tool:       "edit",
 			args:       map[string]any{"path": "file.txt", "old_string": "hello", "new_string": "hi"},
-			wantPrefix: "edits must contain at least one replacement",
+			wantPrefix: "edits: missing",
 			wantHint:   wantEditHint,
 		},
 		{
 			name:       "edit snake_case old_text/new_text",
 			tool:       "edit",
 			args:       map[string]any{"path": "file.txt", "edits": []map[string]any{{"old_text": "hello", "new_text": "hi"}}},
-			wantPrefix: "oldText must not be empty",
+			wantPrefix: "edits.0.oldText: missing",
 			wantHint:   wantEditHint,
 		},
 		{
 			name:       "edit wrong edits element type",
 			tool:       "edit",
 			args:       map[string]any{"path": "file.txt", "edits": []any{false}},
-			wantPrefix: "invalid params: json: cannot unmarshal",
+			wantPrefix: "edits.0: expected object, got boolean",
 			wantHint:   wantEditHint,
 		},
 		{
 			name:       "bash wrong field name",
 			tool:       "bash",
 			args:       map[string]any{"cmd": "echo hi"},
-			wantPrefix: "command is required (fields: command, cwd, host, description, timeout)",
+			wantPrefix: "command: missing",
 		},
 		{
 			name:       "job invalid action",
 			tool:       "job",
 			args:       map[string]any{"action": "kill", "id": "job_1"},
-			wantPrefix: "action is output, stop or list (fields: action, job)",
+			wantPrefix: "action: expected one of [\"output\",\"stop\",\"list\"]",
 		},
 		{
 			name:       "job missing job field",
@@ -374,7 +374,7 @@ func TestInvalidToolInputHints(t *testing.T) {
 // Each MCP call reaches the executor as the model's own call with an ID of its own, which a command it runs carries.
 func TestEachCallHasItsOwnID(t *testing.T) {
 	var calls []contract.ToolRequest
-	srv := New(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), func() contract.TurnID { return "turn_a" }, nil)
+	srv := New(compute.Tools(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), false, nil), func() contract.TurnID { return "turn_a" })
 	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
 	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
 	if len(calls) != 2 || calls[0].Call == "" || calls[0].Root != calls[0].Call || calls[1].Call == calls[0].Call || calls[0].Turn != "turn_a" {
@@ -393,7 +393,7 @@ func (r recordCalls) Call(_ context.Context, req contract.ToolRequest) contract.
 // its dispatcher.
 func TestAnAgentsServerDeclaresItsGrant(t *testing.T) {
 	var calls []contract.ToolRequest
-	srv := New(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), func() contract.TurnID { return "turn_a" }, contract.AgentReadOnlyTools)
+	srv := New(compute.Tools(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), false, contract.AgentReadOnlyTools), func() contract.TurnID { return "turn_a" })
 	for _, tool := range []string{"write", "bash", "post"} {
 		if out := callTool(t, srv, tool, map[string]any{}); !out.IsError || out.Content[0].Text != "Unknown tool. Valid tools: read, grep, find, ls" {
 			t.Fatalf("%s: %+v", tool, out)
@@ -408,5 +408,26 @@ func TestAnAgentsServerDeclaresItsGrant(t *testing.T) {
 	}
 	if !slices.Equal(names, contract.AgentReadOnlyTools) {
 		t.Fatalf("declared %v", names)
+	}
+}
+
+// The transcript shows a call the server refused for its arguments, as a failed one.
+func TestARefusedCallIsInTheTranscript(t *testing.T) {
+	_, _, srv := newTestServer(t)
+	var started, finished []string
+	capture := func() acp.Sandbox {
+		return acp.Sandbox{
+			Start: func(req contract.ToolRequest) bool { started = append(started, string(req.Args)); return true },
+			Finish: func(_ contract.ToolRequest, result contract.ToolResult) {
+				if result.IsError && len(result.Content) == 1 {
+					finished = append(finished, result.Content[0].Text)
+				}
+			},
+		}
+	}
+	srv.capture.Store(&capture)
+	out := callTool(t, srv, "bash", map[string]any{"cmd": "ls"})
+	if !out.IsError || !slices.Equal(started, []string{`{"cmd":"ls"}`}) || len(finished) != 1 || finished[0] != out.Content[0].Text {
+		t.Fatalf("answer %+v, started %q, finished %q", out, started, finished)
 	}
 }

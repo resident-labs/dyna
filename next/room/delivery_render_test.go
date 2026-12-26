@@ -9,15 +9,15 @@ import (
 	"github.com/resident-labs/dyna/contract/outside"
 )
 
-const wantContinue = "Continue the work you were doing: check `git status` and your goal, reinstall anything you need, and keep going until the goal is done or you are blocked. Don't end your turn just to report progress."
+const wantContinue = "Continue the work you were doing: check `git status` and your list, reinstall anything you need, and keep going until every step is done or waiting. Don't end your turn just to report progress."
 
-// The refresh notice is chosen by the typed open-goal state, and says the same facts either way.
+// The refresh notice is chosen by whether the list has steps left, and says the same facts either way.
 func TestRefreshedNotice(t *testing.T) {
 	const facts = "Your box restarted on the current version. Files under /box and this conversation are kept."
-	for goal, want := range map[bool]string{false: facts, true: facts + " " + wantContinue} {
-		got, err := RenderDelivery(contract.SessionRestarted{Refreshed: true, OpenGoal: goal})
+	for unfinished, want := range map[bool]string{false: facts, true: facts + " " + wantContinue} {
+		got, err := RenderDelivery(contract.SessionRestarted{Refreshed: true, Unfinished: unfinished})
 		if err != nil || got != want {
-			t.Errorf("goal %v: %q %v", goal, got, err)
+			t.Errorf("unfinished %v: %q %v", unfinished, got, err)
 		}
 	}
 }
@@ -33,13 +33,13 @@ func TestRenderDelivery(t *testing.T) {
 	}{
 		{contract.SessionProfileChanged{Profile: "model"}, "Your model is now model.", false},
 		{contract.PostCreated{Text: "hello"}, "hello", false},
-		{contract.SessionRestarted{PreviousBox: "old", PreviousHost: "north", OpenGoal: true}, "You have a fresh box. The engine kept your session and left box old on north. Only pushed work follows; local files, jobs and the virtual desktop did not move. Check your checkout and transcript before repeating anything that might already have run. " + wantContinue, false},
+		{contract.SessionRestarted{PreviousBox: "old", PreviousHost: "north", Unfinished: true}, "You have a fresh box. The engine kept your session and left box old on north. Only pushed work follows; local files, jobs and the virtual desktop did not move. Check your checkout and transcript before repeating anything that might already have run. " + wantContinue, false},
 		{contract.SessionRestarted{}, "Your box was recreated after it failed. This conversation is restored, but the old volume is gone: files under /box that you did not push are lost.", false},
-		{contract.SessionRestarted{OpenGoal: true}, "Your box was recreated after it failed. This conversation is restored, but the old volume is gone: files under /box that you did not push are lost. " + wantContinue, false},
+		{contract.SessionRestarted{Unfinished: true}, "Your box was recreated after it failed. This conversation is restored, but the old volume is gone: files under /box that you did not push are lost. " + wantContinue, false},
 		{contract.SessionRestarted{ImageUpdated: true}, "Your box restarted on a new image. Files under /box and this conversation are kept; anything installed outside /box is gone.", false},
-		{contract.SessionRestarted{ImageUpdated: true, OpenGoal: true}, "Your box restarted on a new image. Files under /box and this conversation are kept; anything installed outside /box is gone. " + wantContinue, false},
+		{contract.SessionRestarted{ImageUpdated: true, Unfinished: true}, "Your box restarted on a new image. Files under /box and this conversation are kept; anything installed outside /box is gone. " + wantContinue, false},
 		{contract.SessionRestarted{Stopped: true}, "Your box restarted after it stopped. Files under /box and this conversation are kept; any process that was running in it is gone.", false},
-		{contract.SessionRestarted{Stopped: true, OpenGoal: true}, "Your box restarted after it stopped. Files under /box and this conversation are kept; any process that was running in it is gone. " + wantContinue, false},
+		{contract.SessionRestarted{Stopped: true, Unfinished: true}, "Your box restarted after it stopped. Files under /box and this conversation are kept; any process that was running in it is gone. " + wantContinue, false},
 		{contract.SessionStarted{Goal: "work", Brief: "brief"}, "Goal: work\n\nbrief", false},
 		{contract.PrOpened{URL: "url"}, "PR opened: url", false},
 		{contract.PrMergedEvent{Repo: "o/r", Number: 1, URL: "url"}, "PR o/r#1 merged. url", false},

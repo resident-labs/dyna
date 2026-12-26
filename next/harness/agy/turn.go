@@ -224,7 +224,7 @@ func (h *Harness) endTurn(t *turn, err error) (contract.TurnEnded, error) {
 	if err == nil {
 		err = t.err
 	}
-	// The mirror flushes after a tool. Only the closing assistant replies
+	// The mirror flushes at each tool call. Only the closing assistant replies
 	// still here can be schema candidates; never parse the combined Final.
 	var closing []string
 	if h.cfg.CollectClosingTexts && !t.aborted && !t.stopped && err == nil && (t.fail == nil || t.fail.cause == contract.CauseOutputLimit) {

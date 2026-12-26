@@ -18,50 +18,6 @@ func TestARoomRefusalNamesTheCallersRoom(t *testing.T) {
 	}
 }
 
-func TestGoalRefusalsNameTheFix(t *testing.T) {
-	s, room, _, ctx := setup(t)
-	const required, unknown = "goal is required; goal list shows the room's goals", "goal g9 not found; goal list shows the room's goals"
-	for _, tc := range []struct {
-		name    string
-		call    func() *contract.Error
-		code    contract.ErrorCode
-		message string
-	}{
-		{"done", func() *contract.Error {
-			_, e := s.GoalDone(ctx, ownerCaller, contract.GoalDoneRequest{Room: room, Summary: "done"})
-			return e
-		}, contract.ErrInvalid, required},
-		{"item", func() *contract.Error {
-			_, e := s.GoalItem(ctx, ownerCaller, contract.GoalItemRequest{Room: room, Text: "step"})
-			return e
-		}, contract.ErrInvalid, required},
-		{"journal write", func() *contract.Error {
-			_, e := s.GoalJournal(ctx, ownerCaller, contract.GoalJournalRequest{Room: room, Text: "note"})
-			return e
-		}, contract.ErrInvalid, required},
-		{"journal read", func() *contract.Error {
-			_, e := s.GoalJournal(ctx, ownerCaller, contract.GoalJournalRequest{Room: room})
-			return e
-		}, contract.ErrInvalid, required},
-		{"unknown goal", func() *contract.Error {
-			_, e := s.GoalDone(ctx, ownerCaller, contract.GoalDoneRequest{Room: room, Goal: "g9", Summary: "done"})
-			return e
-		}, contract.ErrNotFound, unknown},
-		{"unknown goal read", func() *contract.Error {
-			_, e := s.GoalJournal(ctx, ownerCaller, contract.GoalJournalRequest{Room: room, Goal: "g9"})
-			return e
-		}, contract.ErrNotFound, unknown},
-		{"unknown holder", func() *contract.Error {
-			_, e := s.GoalSet(ctx, ownerCaller, contract.GoalSetRequest{Room: room, Session: "ses_gone", Text: "work", DoneWhen: "done"})
-			return e
-		}, contract.ErrNotFound, "session ses_gone not found in this room; session list shows them"},
-	} {
-		if e := tc.call(); e == nil || e.Code != tc.code || e.Message != tc.message {
-			t.Errorf("%s: %+v", tc.name, e)
-		}
-	}
-}
-
 func TestPrOpenNamesTheMissingBranch(t *testing.T) {
 	s, session, ctx := prFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("a missing branch reached GitHub") })
 	record, err := s.store.Session(ctx, session)

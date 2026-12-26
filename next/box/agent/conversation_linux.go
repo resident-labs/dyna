@@ -109,7 +109,10 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 	if err != nil {
 		return nil, err
 	}
-	runner := &Runner{}
+	runner := &Runner{Codemode: hello.Codemode}
+	if hello.Codemode {
+		hello.Instructions, hello.SessionPrefix = contract.ExecPrompt(hello.Instructions), contract.ExecPrompt(hello.SessionPrefix)
+	}
 	remote := compute.NewRemote(client.http)
 	runner.Context = remote.Context
 	runner.Attach = func(ctx context.Context, input contract.TurnInput) (contract.TurnInput, error) {
@@ -124,16 +127,13 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			log.Printf("step aside: %v", err)
 		}
 	}
+	tools := sessionTools(remote, client, hello.Codemode)
 	mux := http.NewServeMux()
-	var sandbox *sandboxmcp.Server
-
-	if hello.Harness != contract.HarnessPig {
-		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
-		if hello.Harness == contract.HarnessAgy {
-			sandbox.EnableCoreTools()
-		}
-		mux.Handle(agySandboxPath, sandbox)
+	sandbox := sandboxmcp.New(tools, runner.Turn)
+	if hello.Harness == contract.HarnessAgy {
+		sandbox.EnableCoreTools()
 	}
+	mux.Handle(agySandboxPath, sandbox)
 	var server *conversationServer
 	if hello.Harness == contract.HarnessVibe {
 		server, err = serveScoped(ctx, runner.ModelPin, mux)
@@ -200,14 +200,13 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			return data, nil
 		}
 		completed := &taskCompletedTracker{}
+		remote.OnTaskCompleted = completed.Record
 		session, err := pig.Open(ctx, pig.Config{
 			Dir: cwd, AgentDir: agentDir, SessionDir: sessions, Model: hello.Model, CompactTokens: hello.CompactTokens,
 			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice, RestoreSkills: client.restoreSkills,
-			New: resume == "", Resume: resume, Bare: true, Tools: contract.CoreTools, SkipBuiltinTools: true,
+			New: resume == "", Resume: resume, Bare: true, Tools: compute.Names(tools), SkipBuiltinTools: true,
 			TaskCompleted: completed.Completed,
-			Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
-				Tools: remote, Turn: runner.Turn, ReadImage: readImage, OnTaskCompleted: completed.Record,
-			})},
+			Extensions:    []extension.InlineExtension{dynaext.Images(readImage)}, Servers: []acp.MCPServer{sandboxServer(server)},
 		})
 		if err != nil {
 			return nil, err
@@ -229,7 +228,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		c.native = hs
 	case contract.HarnessAgy, contract.HarnessVibe:
 		servers := []acp.MCPServer{
-			{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers},
+			sandboxServer(server),
 		}
 
 		startup, cancel := context.WithTimeout(ctx, box.SessionStartupBudget)
@@ -313,6 +312,15 @@ func (c *runningConversation) serve(ctx context.Context) (err error) {
 	ticks := time.NewTicker(transcriptInterval)
 	defer ticks.Stop()
 	go c.transcript.Run(ctx, ticks.C, c.files)
+	// A box that restarted can have gained exec while this program stayed up, or the profile changed. Its tools and prompt
+	// are fixed, so when nothing is in progress it parks, and the turn starts on one that has the new ones.
+	c.client.codemode = c.hello.Codemode
+	c.client.channelOpened = func(header http.Header) error {
+		if now := header.Get(contract.CodemodeHeader); now != "" && (now == "on") != c.hello.Codemode && c.park() {
+			return provider.ErrParked
+		}
+		return nil
+	}
 	channel := make(chan error, 1)
 	go func() {
 		channel <- c.client.Channel(ctx, "", func(message contract.BoxMessage) error {

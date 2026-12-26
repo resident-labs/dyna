@@ -51,6 +51,8 @@ type Conversations interface {
 	RuntimeTool(context.Context, Conversation, contract.ToolRequest, func() ([]byte, *contract.Error)) ([]byte, *contract.Error)
 	// WorkspaceReady rechecks the current channel before dispatch to a warm worker.
 	WorkspaceReady(contract.SessionID) bool
+	// RuntimeCodemode records whether the program on the session's link has exec.
+	RuntimeCodemode(contract.SessionID, bool)
 	// Compute sends a turn's workspace request with the engine's grant.
 	Compute(context.Context, Conversation, contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error)
 }
@@ -164,6 +166,13 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		if problem != nil {
 			writeError(w, problem)
 			return
+		}
+		if c.Agent == "" {
+			a.conversations.RuntimeCodemode(c.Session, r.Header.Get(contract.CodemodeHeader) == "on")
+		}
+		// A turn the worker still has to settle keeps its program.
+		if c.Agent == "" && inherited == "" && stop == "" {
+			w.Header().Set(contract.CodemodeHeader, map[bool]string{true: "on", false: "off"}[c.Codemode])
 		}
 		stopped = ""
 		gate.Lock()
@@ -355,6 +364,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		}, func(ctx context.Context, req contract.HandoffResultRequest) (contract.HandoffResultResponse, *contract.Error) {
 			return a.service.HandoffResult(ctx, caller, req)
 		})
+		conversationCall(mux, contract.MethodTodoSet, pinCheck, func(contract.TodoSetRequest) (Pin, *contract.Error) { return Pin{}, nil }, func(ctx context.Context, req contract.TodoSetRequest) (contract.TodoSetResponse, *contract.Error) {
+			return a.service.TodoSet(ctx, caller, req)
+		})
 		conversationCall(mux, contract.MethodBoxNotice, pinCheck, func(contract.BoxNoticeRequest) (Pin, *contract.Error) { return Pin{}, nil }, func(ctx context.Context, req contract.BoxNoticeRequest) (contract.BoxNoticeResponse, *contract.Error) {
 			return a.service.BoxNotice(ctx, caller, req)
 		})
@@ -477,9 +489,6 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			}
 			w.Header().Set("Content-Type", "application/json")
 			if result.Tool != nil {
-				if encoded := contract.FormatEndPosts(result.Tool.EndPosts); encoded != "" {
-					w.Header().Set(contract.EndPostsHeader, encoded)
-				}
 				if result.Tool.TaskCompleted != "" {
 					w.Header().Set(contract.TaskCompletedHeader, string(result.Tool.TaskCompleted))
 				}
@@ -523,15 +532,13 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn and a call ID"}
 		}
 		if c.Agent == "" {
-			if !slices.Contains(contract.CoreTools, req.Tool) {
+			if req.Tool != contract.ExecTool && !slices.Contains(contract.CoreTools, req.Tool) {
 				return forbidden()
 			}
 		} else if req.Tool != "post" && !slices.Contains(contract.AgentTools, req.Tool) {
 			return forbidden()
 		}
-		if r.Header.Get(contract.CanEndTurnHeader) == "1" {
-			call.CanEndTurn = true
-		}
+		call.CanEndTurn = c.Agent == ""
 		call.Tool = req
 		return nil
 	}, func(answer contract.ComputeAnswerRequest) any { return answer.Tool })

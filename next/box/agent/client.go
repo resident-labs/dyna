@@ -60,11 +60,14 @@ type Client struct {
 	mcpRead      func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPReadRequest) (contract.MCPReadResponse, *contract.Error)
 	mcpCatalog   func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error)
 	computeReady func() error
-	http         *http.Client
-	mu           sync.Mutex
-	size         int
-	space        chan struct{}
-	queue        chan outgoing
+	codemode     bool // the runtime this client serves has exec
+	// channelOpened sees the engine's headers on each channel before any message is read. Its error ends the channel.
+	channelOpened func(http.Header) error
+	http          *http.Client
+	mu            sync.Mutex
+	size          int
+	space         chan struct{}
+	queue         chan outgoing
 }
 
 func NewClient(socket string) *Client {
@@ -398,13 +401,18 @@ func (c *Client) DeliveryDone(ctx context.Context, turn contract.TurnID, id cont
 	return json.Unmarshal(data, &contract.DeliveryDoneResponse{})
 }
 
+// TodoSet replaces the session's list of steps.
+func (c *Client) TodoSet(ctx context.Context, req contract.TodoSetRequest) (contract.TodoSetResponse, error) {
+	return request[contract.TodoSetRequest, contract.TodoSetResponse](ctx, c, contract.MethodTodoSet, req)
+}
+
 func (c *Client) TranscriptAppend(ctx context.Context, req contract.TranscriptAppendRequest) (contract.TranscriptAppendResponse, error) {
 	return request[contract.TranscriptAppendRequest, contract.TranscriptAppendResponse](ctx, c, contract.MethodTranscriptAppend, req)
 }
 
 func (c *Client) TurnOutput(ctx context.Context, result contract.TurnEnded) error {
 	jobs, hostJobs := c.shellJobs()
-	body, err := json.Marshal(contract.TurnOutputRequest{ShellJobs: len(jobs), Jobs: jobs, HostJobs: hostJobs, Turn: result.Turn, Outcome: result.Outcome, Error: result.Error, Cause: result.Cause, Final: result.Final, Data: result.Data, EndPosts: result.EndPosts, Model: result.Usage.Model, Usage: result.Usage, Unread: result.Unread, ModelRetryAfterSeconds: result.ModelRetryAfterSeconds, AgyModelQuotaUntil: result.AgyModelQuotaUntil})
+	body, err := json.Marshal(contract.TurnOutputRequest{ShellJobs: len(jobs), Jobs: jobs, HostJobs: hostJobs, Turn: result.Turn, Outcome: result.Outcome, Error: result.Error, Cause: result.Cause, Final: result.Final, Data: result.Data, Model: result.Usage.Model, Usage: result.Usage, Unread: result.Unread, ModelRetryAfterSeconds: result.ModelRetryAfterSeconds, AgyModelQuotaUntil: result.AgyModelQuotaUntil})
 	if err != nil {
 		return err
 	}
@@ -446,14 +454,8 @@ func (c *Client) ComputeAnswer(ctx context.Context, answer contract.ComputeAnswe
 		return err
 	}
 	var headers map[string]string
-	if answer.Tool != nil && (len(answer.Tool.EndPosts) > 0 || answer.Tool.TaskCompleted != "") {
-		headers = map[string]string{}
-		if encoded := contract.FormatEndPosts(answer.Tool.EndPosts); encoded != "" {
-			headers[contract.EndPostsHeader] = encoded
-		}
-		if answer.Tool.TaskCompleted != "" {
-			headers[contract.TaskCompletedHeader] = string(answer.Tool.TaskCompleted)
-		}
+	if answer.Tool != nil && answer.Tool.TaskCompleted != "" {
+		headers = map[string]string{contract.TaskCompletedHeader: string(answer.Tool.TaskCompleted)}
 	}
 	_, err = c.postUntilAnsweredHeaders(ctx, contract.MethodComputeAnswer, body, headers)
 	return err

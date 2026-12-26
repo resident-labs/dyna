@@ -223,3 +223,22 @@ func TestAgentShellOverridesSessionGH(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWorkflowListOmitsRootOnlyServers(t *testing.T) {
+	ctx := t.Context()
+	client := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(contract.AddonListResponse{Items: []contract.Addon{
+			{Kind: contract.AddonMCP, Name: "visible"}, {Kind: contract.AddonMCP, Name: "private", RootOnly: true},
+		}})
+	})
+	go client.Run(ctx)
+	socket, err := client.agentSocket(ctx, t.TempDir(), "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := NewClient(socket)
+	data, err := cli.post(ctx, contract.MethodMCPList, []byte(`{}`))
+	if err != nil || !strings.Contains(string(data), "visible") || strings.Contains(string(data), "private") {
+		t.Fatalf("MCP list: %s %v", data, err)
+	}
+}

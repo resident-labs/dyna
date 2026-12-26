@@ -120,19 +120,6 @@ func TestEachInputOfABatchIsItsOwnMessageInTheFirstRequest(t *testing.T) {
 	}
 }
 
-// A tool whose result terminates the batch ends the turn with its post as the reply, and no further request is made.
-func TestAPostThatEndsTheTurn(t *testing.T) {
-	model := pigtest.NewModel([]pigtest.Block{{Text: "Posting."}, {Tool: "post_test", Input: `{}`}})
-	h := open(t, model, testTool("post_test", extension.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "posted"}}, Details: EndPost{EndPost: "ev_1"}, Terminate: true}))
-	result := start(t, h, "post it")
-	if result.Final != "" || !reflect.DeepEqual(result.EndPosts, []contract.EventID{"ev_1"}) {
-		t.Fatalf("result %+v", result)
-	}
-	if n := len(model.Requests()); n != 1 {
-		t.Fatalf("%d requests after the turn ended", n)
-	}
-}
-
 // A large batch must not stall on its unread event channel.
 func TestALargeBatchDoesNotStallTheSession(t *testing.T) {
 	var calls atomic.Int32
@@ -380,7 +367,7 @@ func TestPromptSectionsChangeThroughAContextUpdate(t *testing.T) {
 	h := open(t, model)
 	set := func(text string) {
 		t.Helper()
-		if err := h.SetPromptSections(context.Background(), []contract.ContextSection{{Key: contract.ContextGoal, Text: text}}); err != nil {
+		if err := h.SetPromptSections(context.Background(), []contract.ContextSection{{Key: contract.ContextTodos, Text: text}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -389,7 +376,7 @@ func TestPromptSectionsChangeThroughAContextUpdate(t *testing.T) {
 	set("g1: second")
 	start(t, h, "again")
 	requests := model.Requests()
-	if len(requests) != 2 || !strings.Contains(string(requests[0].System), `<dyna_goal>\ng1: first\n</dyna_goal>`) || string(requests[1].System) != string(requests[0].System) {
+	if len(requests) != 2 || !strings.Contains(string(requests[0].System), `<dyna_todos>\ng1: first\n</dyna_todos>`) || string(requests[1].System) != string(requests[0].System) {
 		t.Fatalf("system prompts:\n%s\n%s", requests[0].System, requests[len(requests)-1].System)
 	}
 	var messages []string
@@ -397,7 +384,7 @@ func TestPromptSectionsChangeThroughAContextUpdate(t *testing.T) {
 		messages = append(messages, string(message))
 	}
 	last := strings.Join(messages, "\n")
-	if !strings.Contains(last, `[Context update]\nChanged section dyna_goal:`) || !strings.Contains(last, `-g1: first\n+g1: second`) {
+	if !strings.Contains(last, `[Context update]\nChanged section dyna_todos:`) || !strings.Contains(last, `-g1: first\n+g1: second`) {
 		t.Fatalf("the messages: %s", last)
 	}
 }

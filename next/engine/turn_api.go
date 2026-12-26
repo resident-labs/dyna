@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -200,7 +201,7 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err := s.store.NoteBoxHello(ctx, session.Box, req, harness, hostJobs...); err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	return contract.BoxHelloResponse{HostJobs: hostJobs, ComputeOnly: computeOnly, Harness: harness, Discord: discordAvailable, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.CoreAgent, Root: vars.Role == prompt.Root, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: !computeOnly && session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
+	return contract.BoxHelloResponse{HostJobs: hostJobs, ComputeOnly: computeOnly, Harness: harness, Discord: discordAvailable, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.CoreAgent, Root: vars.Role == prompt.Root, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: !computeOnly && session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session), Codemode: s.profileCodemode(session.Profile)}, nil
 }
 
 func (s *Service) sessionTools(ctx context.Context, session contract.SessionID, account store.GitHubIdentity) (github, discord bool) {
@@ -232,11 +233,11 @@ func (s *Service) currentPrompt(ctx context.Context, session store.Session, size
 // sessionPrompt describes the session and its compute, independent of where the model runs.
 // Unlike BoxHello it never acknowledges startup, seeds a checkout or forgets running jobs.
 func (s *Service) sessionPrompt(ctx context.Context, session store.Session, size contract.BoxSize, repos []contract.BoxRepo) (prompt.Vars, error) {
-	roomName, parentName, err := s.store.SessionContextNames(ctx, session.ID)
+	roomName, parentName, soul, err := s.store.SessionPromptFacts(ctx, session.ID)
 	if err != nil {
 		return prompt.Vars{}, err
 	}
-	vars := prompt.Vars{Role: prompt.Worker, Name: session.Name, ID: session.ID, Room: roomName, RoomID: session.Room, Parent: parentName, CPUs: size.CPUs, MemBytes: size.MemBytes}
+	vars := prompt.Vars{Role: prompt.Worker, Name: session.Name, ID: session.ID, Room: roomName, RoomID: session.Room, Parent: parentName, Soul: soul, CPUs: size.CPUs, MemBytes: size.MemBytes}
 	if len(repos) > 0 {
 		vars.Repo = &repos[0]
 	}
@@ -251,6 +252,15 @@ func (s *Service) sessionPrompt(ctx context.Context, session store.Session, size
 			if h.EngineHost != nil && *h.EngineHost {
 				vars.Host = string(h.Name)
 				break
+			}
+		}
+		members, err := s.store.Members(ctx, session.Room)
+		if err != nil {
+			return prompt.Vars{}, err
+		}
+		for _, m := range members {
+			if m.ID != session.ID {
+				vars.Council = append(vars.Council, m.Name)
 			}
 		}
 		vars.Shared, vars.GlobalRules, vars.RoomRules = s.layout.Shared(session.Room), s.layout.Instructions(""), s.layout.Instructions(session.Room)
@@ -317,7 +327,7 @@ func (s *Service) TurnOutput(ctx context.Context, caller contract.Principal, req
 	if served == "" {
 		served = s.profiles.Harness(session.Profile)
 	}
-	// A cooperative stop can beat the goal.done response. Older PiG workers
+	// A cooperative stop can beat the task.done response. Older PiG workers
 	// can also ask for another model response and report the engine's exact
 	// refusal as a failure. Neither is success without this turn's receipt.
 	const legacyTaskEnded = `OpenAI API error (409): {"code":"task_ended","message":"the task ended; no new work can start in this session"}`
@@ -333,6 +343,13 @@ func (s *Service) TurnOutput(ctx context.Context, caller contract.Principal, req
 		}
 	}
 	req.OneWake = served == contract.HarnessAgy || served == contract.HarnessVibe && req.OneWake
+	last, err := s.finishSaid(ctx, session, req.Turn)
+	if err == nil && req.Outcome == contract.TurnCompleted {
+		req.Named, err = s.namedReplies(ctx, session, req.Turn, last)
+	}
+	if err != nil {
+		log.Printf("turn %s: messages to agents: %v", req.Turn, err)
+	}
 	if len(req.Data) > 0 {
 		return contract.TurnOutputResponse{}, invalid("turn output does not accept structured result data")
 	}

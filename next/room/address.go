@@ -48,7 +48,7 @@ func ParseAddress(s string) (Address, error) {
 		return Address{Kind: AddressSiblings}, nil
 	case "everyone":
 		return Address{Kind: AddressEveryone}, nil
-	case "root":
+	case "root", "council":
 		return Address{Kind: AddressRoot}, nil
 	default:
 		return Address{Kind: AddressName, Name: s}, nil
@@ -65,8 +65,11 @@ func (t Tree) Resolve(from contract.SessionID, address Address, names map[string
 			result = append(result, id)
 		}
 	case AddressRoot:
-		if t.root != "" {
-			result = append(result, t.root)
+		// A member that asks for the council means one of the others.
+		if id := t.OtherMember(from); id != "" {
+			result = append(result, id)
+		} else if t.IsMember(from) {
+			result = append(result, from)
 		}
 	case AddressParent:
 		if n, ok := t.nodes[from]; ok && n.Parent != "" {
@@ -84,7 +87,7 @@ func (t Tree) Resolve(from contract.SessionID, address Address, names map[string
 			break
 		}
 		for id, node := range t.nodes {
-			if id != from && ((address.Kind == AddressChildren && node.Parent == from) || (address.Kind == AddressSiblings && n.Parent != "" && node.Parent == n.Parent)) {
+			if id != from && ((address.Kind == AddressChildren && node.Parent == from) || (address.Kind == AddressSiblings && node.Parent == n.Parent)) {
 				result = append(result, id)
 			}
 		}

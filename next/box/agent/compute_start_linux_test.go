@@ -173,12 +173,15 @@ return await agent('do work')`, Profiles: []contract.WorkflowProfile{{Name: "tes
 	reply <- contract.BoxHelloResponse{ComputeOnly: true, Room: "room", Session: "ses", GitHub: true, Repos: []contract.BoxRepo{repo}, Workflows2: []contract.BoxWorkflow2{wf}, Transcripts: []contract.TranscriptFile{{Path: "old.jsonl", Bytes: 1}}}
 	// Only once the channel is open can a restored workflow start a hosted agent.
 	b.take(contract.MethodWorkflow2NodeStart, nil) <- contract.Workflow2NodeStartResponse{Agent: "a"}
+	if info, err := os.Stat(filepath.Join(b.Home, "scratch")); err != nil || !info.IsDir() {
+		t.Fatalf("no scratch folder: %v", err)
+	}
 	var dispatch contract.AgentDispatchRequest
 	result := b.take(contract.MethodAgentDispatch, &dispatch)
 	if dispatch.Workspace != req.Workspace || dispatch.Turn.ID != "a" || dispatch.Turn.Prompt != "do work" {
 		t.Fatalf("agent dispatch %+v", dispatch)
 	}
-	for _, path := range []string{"/git/test", "/v1/messages", "/model/v1/responses", "/shell/run", "/dyna/", agySandboxPath, agyDynaPath, contract.GitHubAgyPath, contract.AgyExitPath} {
+	for _, path := range []string{"/git/test", "/v1/messages", "/model/v1/responses", "/shell/run", "/dyna/", agySandboxPath, contract.GitHubAgyPath, contract.AgyExitPath} {
 		want := http.StatusNotFound
 		if path == "/git/test" {
 			want = http.StatusAccepted

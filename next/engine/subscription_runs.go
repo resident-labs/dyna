@@ -447,7 +447,7 @@ func (s *Service) HookPost(ctx context.Context, sub contract.SubscriptionID, id 
 	if strings.TrimSpace(req.Text) == "" {
 		return contract.PostResponse{}, invalid("post text is required")
 	}
-	if len(req.Attachments) > 0 || req.Home != (contract.Conversation{}) || req.ReplyTo != "" || req.ClientID != "" || req.ToolCallID != "" || req.EndTurn {
+	if len(req.Attachments) > 0 || req.Home != (contract.Conversation{}) || req.ReplyTo != "" || req.ClientID != "" || req.ToolCallID != "" {
 		return contract.PostResponse{}, invalid("a run posts text and mentions only")
 	}
 	tree, err := s.store.RoomTree(ctx, id)

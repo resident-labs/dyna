@@ -94,7 +94,7 @@ func (s *Store) advanceStanding(ctx context.Context, tx *sql.Tx, now time.Time) 
 		if _, err := s.appendEngineEvent(tx, v.room, now, contract.GoalSet{Goal: goalID(goal), Session: v.Lead, Text: v.goal, DoneWhen: v.done}); err != nil {
 			return err
 		}
-		body := contract.SessionNotice{Session: v.Lead, Text: fmt.Sprintf("Standing task cycle %d. Complete only this occurrence with goal done. Do not schedule another. No children, host commands, workflows, subscriptions or compose.\nGoal: %s\nDone when: %s\n%s", v.Cycle+1, v.goal, v.done, v.brief)}
+		body := contract.SessionNotice{Session: v.Lead, Text: fmt.Sprintf("Standing task cycle %d. Complete only this occurrence with dyna task done. Do not schedule another. No children, host commands, workflows, subscriptions or compose.\nGoal: %s\nDone when: %s\n%s", v.Cycle+1, v.goal, v.done, v.brief)}
 		if err := s.taskNotice(ctx, tx, v.room, now, body); err != nil {
 			return err
 		}

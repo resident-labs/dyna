@@ -283,10 +283,14 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 				case contract.TranscriptTool:
 					calls[item.ID] = &item
 					item.Tool, item.Arguments = clipToolName(harness.Mask(b.Name)), harness.Mask(string(b.Arguments))
-					if b.Name == "codemode" {
-						var args struct{ Code string }
+					if b.Name == contract.ExecTool {
+						item.Tool = "codemode" // the app's name for a script's row
+					}
+					if item.Tool == "codemode" {
+						var args struct{ Code, Title string }
 						if json.Unmarshal(b.Arguments, &args) == nil {
 							item.Script = harness.Mask(args.Code)
+							item.Title, _ = harness.MaskPreview(args.Title, 200)
 						}
 					}
 					if len(b.ID) <= 4096 {

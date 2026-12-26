@@ -43,13 +43,7 @@ func TestTaskAssignmentSurvivesRestart(t *testing.T) {
 		t.Fatalf("task: %+v", task)
 	}
 	lead := contract.Principal{Kind: contract.PrincipalSession, Session: task.Lead}
-	if goals, err := st.ListGoals(ctx, room, contract.GoalListRequest{Session: root.Session}); err != nil || len(goals) != 0 {
-		t.Fatalf("root goals: %+v %v", goals, err)
-	}
-	if _, e := s.GoalItem(ctx, lead, contract.GoalItemRequest{Text: "verify handoff"}); e != nil {
-		t.Fatal(e)
-	}
-	if _, e := s.GoalJournal(ctx, lead, contract.GoalJournalRequest{Text: "adapter ready"}); e != nil {
+	if _, e := s.TodoSet(ctx, lead, contract.TodoSetRequest{Steps: []contract.TodoStep{{Text: "verify handoff", State: contract.TodoOpen}}}); e != nil {
 		t.Fatal(e)
 	}
 	child, e := s.SessionStart(ctx, lead, contract.SessionStartRequest{Room: room, Name: "helper", Profile: "test", Brief: "Check compatibility."})
@@ -94,7 +88,7 @@ func TestTaskAssignmentSurvivesRestart(t *testing.T) {
 	if err != nil || !due.Equal(task.Deadline) {
 		t.Fatalf("restored deadline %v: %v", due, err)
 	}
-	snapshot, e := s.ContextSnapshot(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: child.Session}, contract.ContextSnapshotRequest{Section: contract.ContextGoal})
+	snapshot, e := s.ContextSnapshot(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: child.Session}, contract.ContextSnapshotRequest{Section: contract.ContextTodos})
 	if e != nil || len(snapshot.Sections) != 1 || !strings.Contains(snapshot.Sections[0].Text, task.Deadline.Format(time.RFC3339Nano)) {
 		t.Fatalf("descendant context %+v: %v", snapshot, e)
 	}
@@ -127,7 +121,7 @@ func TestTaskAssignmentSurvivesRestart(t *testing.T) {
 	if _, e := s.SessionStart(ctx, lead, contract.SessionStartRequest{Room: room, Name: "late", Profile: "test"}); e == nil {
 		t.Fatal("expired lead created a new child")
 	}
-	if _, e := s.GoalDone(ctx, lead, contract.GoalDoneRequest{Goal: task.Goal, Summary: "belated success"}); e == nil {
+	if _, e := s.TaskDone(ctx, lead, contract.TaskDoneRequest{Summary: "belated success"}); e == nil {
 		t.Fatal("late completion")
 	}
 	if err := st.EndTurn(ctx, task.Lead, contract.TurnOutputRequest{Turn: "work", Outcome: contract.TurnStopped}, contract.Event{ID: "settlement", Time: due, Room: room, From: lead, Body: contract.TurnEnded{Session: task.Lead, Turn: "work", Outcome: contract.TurnStopped}}); err != nil {
@@ -135,7 +129,7 @@ func TestTaskAssignmentSurvivesRestart(t *testing.T) {
 	}
 	var notices int
 	var text string
-	if err := st.Read().QueryRow(`SELECT count(*),coalesce(max(json_extract(e.body,'$.text')),'') FROM deliveries d JOIN events e ON d.seq=e.seq WHERE d.to_id=? AND e.type='session.notice' AND d.wake=1`, root.Session).Scan(&notices, &text); err != nil || notices != 1 || !strings.Contains(text, "adapter ready") || !strings.Contains(text, "1 open items") {
+	if err := st.Read().QueryRow(`SELECT count(*),coalesce(max(json_extract(e.body,'$.text')),'') FROM deliveries d JOIN events e ON d.seq=e.seq WHERE d.to_id=? AND e.type='session.notice' AND d.wake=1`, root.Session).Scan(&notices, &text); err != nil || notices != 1 || !strings.Contains(text, "Its list still has 1 open step, “verify handoff”.") {
 		t.Fatalf("%d root reports: %q %v", notices, text, err)
 	}
 	again, e := s.TaskStart(ctx, root, req)
@@ -169,8 +163,8 @@ func TestTaskDeadlineAlarmAndAuthority(t *testing.T) {
 	if _, e := s.TaskList(ctx, lead, contract.TaskListRequest{}); e == nil || e.Code != contract.ErrForbidden {
 		t.Fatal("participant could list room tasks")
 	}
-	if _, e := s.GoalSet(ctx, by, contract.GoalSetRequest{Goal: made.Task.Goal, Session: "worker"}); e == nil {
-		t.Fatal("task goal escaped")
+	if _, e := s.TaskDone(ctx, by, contract.TaskDoneRequest{Summary: "not mine"}); e == nil || !strings.Contains(e.Message, "you lead no running task") {
+		t.Fatalf("root ended a task it does not lead: %v", e)
 	}
 	if _, e := s.SubscriptionAdd(ctx, lead, contract.SubscriptionAddRequest{Scope: contract.ScopeSession, Session: string(lead.Session), Wake: string(root), Every: "1m"}); e == nil {
 		t.Fatal("task subscribed root")
@@ -213,7 +207,7 @@ expired:
 }
 
 func TestTaskLeadCompletionAndEscalation(t *testing.T) {
-	for _, want := range []contract.TaskState{contract.TaskDone, contract.TaskBlocked, contract.TaskDropped, contract.TaskCancelled} {
+	for _, want := range []contract.TaskState{contract.TaskDone, contract.TaskBlocked, contract.TaskCancelled} {
 		t.Run(string(want), func(t *testing.T) {
 			s, room, root, ctx := setupRoot(t)
 			by := contract.Principal{Kind: contract.PrincipalSession, Session: root}
@@ -233,8 +227,8 @@ func TestTaskLeadCompletionAndEscalation(t *testing.T) {
 			}
 			outcome := contract.TurnCompleted
 			switch want {
-			case contract.TaskDone, contract.TaskDropped:
-				if got, e := s.GoalDone(ctx, lead, contract.GoalDoneRequest{Summary: "checkpoint", Drop: want == contract.TaskDropped}); e != nil || got.CompletedTurn != d.Turn {
+			case contract.TaskDone:
+				if got, e := s.TaskDone(ctx, lead, contract.TaskDoneRequest{Summary: "checkpoint"}); e != nil || got.CompletedTurn != d.Turn {
 					t.Fatalf("completion: %+v %v", got, e)
 				}
 			case contract.TaskCancelled:
@@ -244,7 +238,7 @@ func TestTaskLeadCompletionAndEscalation(t *testing.T) {
 				outcome = contract.TurnStopped
 			}
 			output := contract.TurnOutputRequest{Turn: d.Turn, Outcome: outcome, Final: "status"}
-			// Late failure after goal completion must neither restart the task nor
+			// Late failure after the task is done must neither restart the task nor
 			// generate a second failure notice about a permanently fenced session.
 			if want == contract.TaskDone {
 				output.Outcome = contract.TurnFailed

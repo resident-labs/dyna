@@ -33,8 +33,8 @@ type Dispatcher interface {
 // SessionCallSocket is a per-bash-invocation CLI socket bound to (turn, call, root) outside the shell process.
 type SessionCallSocket struct {
 	Socket string
-	// Seal ends foreground signal eligibility and returns any engine-verified signals recorded during the call.
-	Seal func() (endPosts []contract.EventID, taskCompleted contract.TurnID)
+	// Seal ends foreground signal eligibility and returns the engine-verified task completion recorded during the call.
+	Seal func() (taskCompleted contract.TurnID)
 	// Close closes and removes the socket once the spawned process exits.
 	Close func()
 }
@@ -44,13 +44,11 @@ type Executor struct {
 	// AgentShell is what runs ahead of each of a workflow agent's commands: its CLI socket, bound to the agent and closed
 	// when ctx ends, and the build lock's shims. Nil runs no agent's command.
 	AgentShell func(ctx context.Context, agent contract.AgentID) (string, error)
-	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so turn signals and tool call
+	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so task completion and tool call
 	// attribution are bound outside the shell environment and stdout.
-	SessionShell func(turn contract.TurnID, call, root string, canEndTurn bool) (*SessionCallSocket, error)
-	// MCPMount is the box's public read-only mcpfs path (default "/box/mcp"), checked on workflow-agent file calls.
-	MCPMount string
-	// MCPRunDir is the resolved recursive-bind mount root (default "/run/dyna/mcpfs"), also checked on workflow-agent file calls.
-	MCPRunDir string
+	SessionShell func(turn contract.TurnID, call, root string) (*SessionCallSocket, error)
+	// Script runs a session's exec call. Nil runs none.
+	Script func(context.Context, contract.ToolRequest) contract.ToolResult
 
 	shell *shell.Server
 
@@ -86,6 +84,9 @@ func (b bound) Call(ctx context.Context, req contract.ToolRequest) contract.Tool
 // NotRun is the answer to a call whose turn stopped before it began, such as a write that waited behind an earlier one.
 const NotRun = "The turn was stopped before this call began, so it did not run."
 
+// UnknownTool starts the answer to a call of a tool the box does not have.
+const UnknownTool = "Unknown tool."
+
 // Call runs one call in scope, if the scope grants its tool. It takes only the cancellation of ctx, as a call that crossed
 // a transport would: what the caller's context carries, such as its harness's working folder, does not reach the tool. A
 // call whose ctx has ended does nothing.
@@ -94,8 +95,9 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 	if granted == nil {
 		granted = contract.CoreTools
 	}
-	if !slices.Contains(granted, req.Tool) {
-		return contract.ToolResult{Error: "Unknown tool. Valid tools: " + strings.Join(granted, ", ")}
+	exec := req.Tool == contract.ExecTool && scope.Tools == nil && e.Script != nil
+	if !exec && !slices.Contains(granted, req.Tool) {
+		return contract.ToolResult{Error: UnknownTool + " Valid tools: " + strings.Join(granted, ", ")}
 	}
 	detached, cancel := context.WithCancel(context.Background())
 	defer context.AfterFunc(ctx, cancel)()
@@ -109,6 +111,8 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		args = json.RawMessage("{}")
 	}
 	switch req.Tool {
+	case contract.ExecTool:
+		return e.Script(ctx, req)
 	case "bash":
 		// An agent's bash is PiG's own, as an agent in the box runs it: it waits for the command, which runs no host and
 		// leaves no job, with the agent's socket and shims ahead of it.
@@ -134,7 +138,7 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		var callSock *SessionCallSocket
 		if run.Host == "" && e.SessionShell != nil {
 			var err error
-			callSock, err = e.SessionShell(req.Turn, req.Call, req.Root, req.CanEndTurn)
+			callSock, err = e.SessionShell(req.Turn, req.Call, req.Root)
 			if err != nil {
 				return contract.ToolResult{Error: "the CLI call socket did not start, so the command did not run: " + err.Error()}
 			}
@@ -142,10 +146,9 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 			run.OnExit = callSock.Close
 		}
 		answer, err := e.shell.Run(ctx, run)
-		var endPosts []contract.EventID
 		var taskCompleted contract.TurnID
 		if callSock != nil {
-			endPosts, taskCompleted = callSock.Seal()
+			taskCompleted = callSock.Seal()
 		}
 		if err != nil && ctx.Err() != nil {
 			return contract.ToolResult{Error: shell.AbortedNote}
@@ -155,7 +158,6 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		}
 		answer.Waits = scope.Worker
 		out := jobResult(answer, true)
-		out.EndPosts = endPosts
 		out.TaskCompleted = taskCompleted
 		return out
 	case "job":
@@ -182,13 +184,6 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		}
 		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: text}}, Structured: structured}
 	}
-	if scope.Agent != "" {
-		normalizedArgs, err := e.checkAgentFileScope(scope, req.Tool, args)
-		if err != nil {
-			return contract.ToolResult{Error: err.Error()}
-		}
-		args = normalizedArgs
-	}
 	e.mu.Lock()
 	files, ok := e.files[scope.Dir]
 	if !ok {
@@ -200,75 +195,6 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		return e.mutate(ctx, scope.Dir, files[req.Tool], req, args)
 	}
 	return execute(ctx, files[req.Tool], req, args)
-}
-
-func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, args json.RawMessage) (json.RawMessage, error) {
-	mount := e.MCPMount
-	if mount == "" {
-		mount = "/box/mcp"
-	}
-	runDir := e.MCPRunDir
-	if runDir == "" {
-		runDir = "/run/dyna/mcpfs"
-	}
-	roots := []string{filepath.Clean(mount)}
-	if r := resolvePathBestEffort(mount); r != roots[0] {
-		roots = append(roots, r)
-	}
-	for _, extra := range []string{filepath.Clean(runDir), resolvePathBestEffort(runDir)} {
-		if !slices.Contains(roots, extra) {
-			roots = append(roots, extra)
-		}
-	}
-	var rawMap map[string]json.RawMessage
-	_ = json.Unmarshal(args, &rawMap)
-	var rawPath string
-	hasPath := false
-	if rawMap != nil {
-		if pathJSON, ok := rawMap["path"]; ok {
-			if err := json.Unmarshal(pathJSON, &rawPath); err == nil && rawPath != "" {
-				hasPath = true
-			}
-		}
-	}
-	p, perr := normalizePiGPath(rawPath, scope.Dir)
-	if perr != nil {
-		return nil, perr
-	}
-	cleaned := filepath.Clean(p)
-	resolved := resolvePathBestEffort(p)
-	for _, root := range roots {
-		for _, candidate := range []string{cleaned, resolved} {
-			rel, err := filepath.Rel(root, candidate)
-			inside := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-			if inside {
-				if tool == "write" || tool == "edit" {
-					return nil, fmt.Errorf("%s is read-only", root)
-				}
-				if isReadOnlyAgent(scope.Tools) {
-					return nil, fmt.Errorf("a read-only workflow agent cannot read %s", root)
-				}
-				goto allowed
-			}
-			// Read-only workflow agents must not traverse a parent directory (e.g. /box or /run/dyna)
-			// with recursive tools (grep, find, ls) into /box/mcp or /run/dyna/mcpfs.
-			if isReadOnlyAgent(scope.Tools) && (tool == "grep" || tool == "find" || tool == "ls") {
-				if parentRel, perr := filepath.Rel(candidate, root); perr == nil && parentRel != ".." && !strings.HasPrefix(parentRel, ".."+string(filepath.Separator)) {
-					return nil, fmt.Errorf("a read-only workflow agent cannot search or list %s because it contains %s; narrow the path (for example %s)", candidate, root, scope.Dir)
-				}
-			}
-		}
-	}
-allowed:
-	if hasPath {
-		if encoded, err := json.Marshal(cleaned); err == nil {
-			rawMap["path"] = encoded
-			if rewritten, err := json.Marshal(rawMap); err == nil {
-				return rewritten, nil
-			}
-		}
-	}
-	return args, nil
 }
 
 // normalizeUnicodeSpaces mirrors PiG's resolvepath.NormalizeUnicodeSpaces, converting
@@ -316,15 +242,7 @@ func normalizePiGPath(raw, cwd string) (string, error) {
 	return filepath.Clean(p), nil
 }
 
-// ResolvePathBestEffort resolves symlinks along the deepest existing prefix of p.
-func ResolvePathBestEffort(p string) string { return resolvePathBestEffort(p) }
-
-func isReadOnlyAgent(tools []string) bool {
-	return !slices.Contains(tools, "write") && !slices.Contains(tools, "edit") && !slices.Contains(tools, "bash")
-}
-
-// resolvePathBestEffort resolves symlinks along the deepest existing prefix of p so symlinks
-// pointing into /box/mcp (including nonexistent targets inside it) cannot bypass scope checks.
+// Resolve symlinks along the deepest existing prefix to serialize edits to the same file.
 func resolvePathBestEffort(p string) string {
 	cleaned := filepath.Clean(p)
 	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
@@ -421,10 +339,26 @@ func jobResult(answer shell.Result, moved bool) contract.ToolResult {
 // jobSchema is what bash and job give a script. A script reads the whole output here, and the model reads the text.
 var jobSchema = json.RawMessage(`{"type":"object","properties":{"output":{"type":"string"},"job":{"type":"string"},"running":{"type":"boolean"},"status":{"type":"string"},"exit_code":{"type":"number"},"message_arrived":{"type":"boolean"},"wake_skipped":{"type":"boolean"},"interrupt":{"type":"object","properties":{"kind":{"type":"string"},"name":{"type":"string"}}},"jobs":{"type":"array","items":{}}},"additionalProperties":false}`)
 
-// Tools are the definitions a harness declares for the workspace tools names grants, in that order; nil names are a
-// session's own: read, write, edit, bash and job. A workflow agent's grant declares PiG's own bash. Their Execute is nil:
-// a harness runs each through its Dispatcher. A workflow worker's job tool says that output waits for the job's end.
-func Tools(worker bool, names []string) []extension.ToolDefinition {
+// Tool is one entry of an agent's tool list: what the model sees, and the function that runs it. The agent's MCP server
+// (sandboxmcp) serves the list to every harness. The definition's Execute stays nil.
+type Tool struct {
+	extension.ToolDefinition
+	Run func(context.Context, contract.ToolRequest) contract.ToolResult
+}
+
+// Names are the tools' names, in order.
+func Names(tools []Tool) []string {
+	var names []string
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+// Tools are the workspace tools names grants, in that order, which run through d; nil names are a session's own: read,
+// write, edit, bash and job. A workflow agent's grant declares PiG's own bash. A workflow worker's job tool says that
+// output waits for the job's end.
+func Tools(d Dispatcher, worker bool, names []string) []Tool {
 	all := fileTools(".")
 	jobDescription := shell.JobDescription
 	if worker {
@@ -439,13 +373,20 @@ func Tools(worker bool, names []string) []extension.ToolDefinition {
 	if names == nil {
 		names = contract.CoreTools
 	}
-	var definitions []extension.ToolDefinition
+	var tools []Tool
 	for _, name := range names {
 		definition := all[name]
 		definition.Execute = nil
-		definitions = append(definitions, definition)
+		tools = append(tools, Tool{definition, d.Call})
 	}
-	return definitions
+	return tools
+}
+
+// fileDescriptions are what Dyna tells an agent about the file tools, in place of PiG's own text.
+var fileDescriptions = map[string]string{
+	"read":  "Reads a file from your box.\n- Shows up to 1,000 lines or 25 KB, whichever comes first. Use offset and limit to continue, or to read only the part you need.\n- Shows images (jpg, png, gif, webp, bmp) as pictures.\n- Read a file before you change it. You don't need to read it again afterwards, because a failed edit gives an error.",
+	"write": "Creates a file or replaces all of it, and creates missing folders. Read an existing file before you replace it. For partial changes, use edit.",
+	"edit":  "Replaces exact text in one file.\n- Each oldText must match the file exactly, including indentation, and appear only once. Include a neighboring line if it doesn't.\n- Put all changes to a file in one call. Each is matched against the file as it was before the call, so they can't overlap. Merge changes to the same or neighboring lines into one.\n- Keep oldText as short as you can while it's still unique.",
 }
 
 // fileTools are PiG's file tools rooted at dir, read capped as a PiG session caps it. grep and find take rg and fd from PATH.
@@ -453,6 +394,9 @@ func fileTools(dir string) map[string]extension.ToolDefinition {
 	definitions := []extension.ToolDefinition{coding.CreateReadToolDefinition(dir, &coding.ReadToolOptions{MaxLines: pig.ReadMaxLines, MaxBytes: pig.ReadMaxBytes}), coding.CreateWriteToolDefinition(dir, nil), coding.CreateEditToolDefinition(dir, nil), coding.CreateGrepToolDefinition(dir, nil), coding.CreateFindToolDefinition(dir, nil), coding.CreateLsToolDefinition(dir, nil)}
 	tools := map[string]extension.ToolDefinition{}
 	for _, definition := range definitions {
+		if text := fileDescriptions[definition.Name]; text != "" {
+			definition.Description = text
+		}
 		tools[definition.Name] = definition
 	}
 	return tools

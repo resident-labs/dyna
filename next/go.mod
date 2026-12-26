@@ -11,6 +11,7 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/distribution/reference v0.6.0
 	github.com/dustin/go-humanize v1.0.1
+	github.com/fsnotify/fsnotify v1.9.0
 	github.com/gabriel-vasile/mimetype v1.4.13
 	github.com/gin-gonic/gin v1.10.1
 	github.com/github/github-mcp-server/v2 v2.0.2
@@ -119,7 +120,6 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cloudwego/base64x v0.1.5 // indirect
 	github.com/dlclark/regexp2/v2 v2.5.1 // indirect
-	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/gin-contrib/sse v1.0.0 // indirect
 	github.com/go-playground/locales v0.14.1 // indirect
 	github.com/go-playground/universal-translator v0.18.1 // indirect
@@ -193,4 +193,4 @@ require (
 replace github.com/router-for-me/CLIProxyAPI/v8 => ./third_party/cliproxyapi
 
 // Dyna's PiG fork: v0.7.0 + main (40b509fbdf) with the patches PATCHES.md in that repository lists (docs/spec.md decision 4).
-replace github.com/MichaelKinsy/PiG => github.com/resident-labs/PiG v0.5.4-0.20261216191145-23911f942b00
+replace github.com/MichaelKinsy/PiG => github.com/resident-labs/PiG v0.5.4-0.20261225222857-59342ee0c0de

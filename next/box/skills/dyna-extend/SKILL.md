@@ -11,10 +11,10 @@ Use a skill for instructions and scripts (`dyna skill save PATH`, reaches sessio
 
 - **Your room** (default): no flag, no approval, wins name clashes with global items. Use this unless the owner asks for global.
 - **Every room** (`--global`): waits for approval from the room's root (or the owner when `dyna_room` says so, see `dyna-admin`).
-- **Root only** (`--root-only`): visible only to root sessions. Root-only MCP servers stay off `/box/mcp` (workflow agents cannot see them), and root uses `dyna mcp show|search|read|invoke`. Re-saving the same name preserves `--root-only`.
+- **Root only** (`--root-only`): visible only to root sessions. Workflow agents cannot see root-only servers. Re-saving the same name preserves `--root-only`.
 - **One repository**: `.pi/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md` loads in boxes on that repo automatically. Dyna commands do not see it, so put a skill there only when the owner asks.
 
-Shared MCP servers appear live under `/box/mcp/<name>/` and `/box/mcp/search` (a failed server emits a notice without stopping the session). To deliver a skill change immediately, run `dyna session refresh SESSION` and verify `dyna context show skills`.
+MCP servers refresh live. Find a tool with `dyna mcp search QUERY`, inspect its arguments with `dyna mcp show SERVER TOOL`, then run `dyna mcp invoke --server SERVER --tool TOOL '{}'` with the JSON arguments. Use `dyna mcp read SERVER URI` for a resource or skill. To deliver a skill change immediately, run `dyna session refresh SESSION` and verify `dyna context show skills`.
 
 ## Write and save a skill
 

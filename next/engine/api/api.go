@@ -171,14 +171,7 @@ func (a *API) runHandler(sub contract.SubscriptionID, room contract.RoomID) http
 
 type callerKey struct{}
 
-type computeAnswerSignals struct {
-	endPosts      []contract.EventID
-	taskCompleted contract.TurnID
-}
-
-type computeAnswerSignalsKey struct{}
-
-type canEndTurnKey struct{}
+type taskCompletedKey struct{}
 
 func requestCaller(ctx context.Context, fallback Caller) Caller {
 	if c, ok := ctx.Value(callerKey{}).(Caller); ok {
@@ -193,17 +186,17 @@ func (a *API) handler(c Caller) http.Handler {
 		c.boxHarness = a.service.BoxHarness
 	}
 	mux := http.NewServeMux()
+	// A dyna from before lists replaced goals can still be running in a box.
+	for _, m := range []string{"set", "list", "item", "done", "journal"} {
+		mux.HandleFunc("POST /v1/goal."+m, func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "goals were replaced by the `todo` tool"})
+		})
+	}
 	for m := range a.methods {
 		mux.HandleFunc("POST /v1/"+string(m), func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
 			if m == contract.MethodComputeAnswer {
-				endPosts := contract.ParseEndPosts(r.Header.Get(contract.EndPostsHeader))
-				taskCompleted := contract.TurnID(r.Header.Get(contract.TaskCompletedHeader))
-				if len(endPosts) > 0 || taskCompleted != "" {
-					ctx = context.WithValue(ctx, computeAnswerSignalsKey{}, computeAnswerSignals{endPosts: endPosts, taskCompleted: taskCompleted})
-				}
-			} else if m == contract.MethodPost && r.Header.Get(contract.CanEndTurnHeader) == "1" {
-				ctx = context.WithValue(ctx, canEndTurnKey{}, true)
+				ctx = context.WithValue(ctx, taskCompletedKey{}, contract.TurnID(r.Header.Get(contract.TaskCompletedHeader)))
 			}
 			result, problem := a.invoke(ctx, requestCaller(ctx, c), m, http.MaxBytesReader(w, r.Body, bodyLimit(m)))
 			// A dispatch interrupted by shutdown must lose its socket. Even a
@@ -473,6 +466,7 @@ func (a *API) handler(c Caller) http.Handler {
 			return
 		}
 		ctx := contract.WithComputeCoreReady(r.Context(), r.Header.Get(contract.ComputeReadyHeader) == contract.ComputeReadyValue)
+		ctx = contract.WithCodemode(ctx, r.Header.Get(contract.CodemodeHeader) == "on")
 		if reason := r.Header.Get(contract.ComputeFailureHeader); reason != "" {
 			reason, err := url.QueryUnescape(reason)
 			if err != nil || len(reason) > 4096 || r.Header.Get(contract.ComputeWorkspaceHeader) == "" {
@@ -716,11 +710,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodTaskList, a.service.TaskList)
 	call(t, contract.MethodTaskCancel, a.service.TaskCancel)
 	call(t, contract.MethodTaskResume, a.service.TaskResume)
-	call(t, contract.MethodGoalSet, a.service.GoalSet)
-	call(t, contract.MethodGoalList, a.service.GoalList)
-	call(t, contract.MethodGoalItem, a.service.GoalItem)
-	call(t, contract.MethodGoalDone, a.service.GoalDone)
-	call(t, contract.MethodGoalJournal, a.service.GoalJournal)
+	call(t, contract.MethodTaskDone, a.service.TaskDone)
 	call(t, contract.MethodWorkflow2Run, a.service.Workflow2Run)
 	call(t, contract.MethodWorkflow2Script, a.service.Workflow2Script)
 	call(t, contract.MethodWorkflow2Apply, a.service.Workflow2Apply)
@@ -821,6 +811,10 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodOpDecide, a.service.OpDecide)
 	call(t, contract.MethodOpWithdraw, a.service.OpWithdraw)
 	call(t, contract.MethodOpList, a.service.OpList)
+	call(t, contract.MethodCouncilAdd, a.service.CouncilAdd)
+	call(t, contract.MethodCouncilRemove, a.service.CouncilRemove)
+	call(t, contract.MethodCouncilAsk, a.service.CouncilAsk)
+	call(t, contract.MethodCouncilAnswer, a.service.CouncilAnswer)
 	call(t, contract.MethodQuestionAsk, a.service.QuestionAsk)
 	call(t, contract.MethodQuestionAnswer, a.service.QuestionAnswer)
 	call(t, contract.MethodQuestionList, a.service.QuestionList)
@@ -981,6 +975,9 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodSessionClose, a.service.SessionClose)
 	call(t, contract.MethodSessionSetProfile, a.service.SessionSetProfile)
 	call(t, contract.MethodSessionSetSize, a.service.SessionSetSize)
+	call(t, contract.MethodSessionRename, a.service.SessionRename)
+	call(t, contract.MethodSessionSoul, a.service.SessionSoul)
+	call(t, contract.MethodTodoSet, a.service.TodoSet)
 	call(t, contract.MethodSessionAccount, a.service.SessionAccount)
 	call(t, contract.MethodSessionResponsibilities, a.service.SessionResponsibilities)
 	call(t, contract.MethodSessionSetAccount, a.service.SessionSetAccount)
@@ -1004,20 +1001,14 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodIssueStatus, a.service.IssueStatus)
 	call(t, contract.MethodIssueTrack, a.service.IssueTrack)
 	call(t, contract.MethodIssueUntrack, a.service.IssueUntrack)
-	call(t, contract.MethodPost, func(ctx context.Context, p contract.Principal, req contract.PostRequest) (contract.PostResponse, *contract.Error) {
-		if req.EndTurn && ctx.Value(canEndTurnKey{}) != true {
-			return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "post --end-turn requires a turn-capable foreground shell; send a normal post without --end-turn"}
-		}
-		return a.service.Post(ctx, p, req)
-	})
+	call(t, contract.MethodPost, a.service.Post)
 	call(t, contract.MethodEventsList, a.service.EventsList)
 	call(t, contract.MethodShellOutput, a.service.ShellOutput)
 	call(t, contract.MethodBoxStats, a.service.BoxStats)
 	call(t, contract.MethodBoxStatsReport, a.service.BoxStatsReport)
 	call(t, contract.MethodComputeAnswer, func(ctx context.Context, p contract.Principal, req contract.ComputeAnswerRequest) (contract.ComputeAnswerResponse, *contract.Error) {
-		if sig, ok := ctx.Value(computeAnswerSignalsKey{}).(computeAnswerSignals); ok && req.Tool != nil {
-			req.Tool.EndPosts = sig.endPosts
-			req.Tool.TaskCompleted = sig.taskCompleted
+		if req.Tool != nil {
+			req.Tool.TaskCompleted, _ = ctx.Value(taskCompletedKey{}).(contract.TurnID)
 		}
 		return a.service.ComputeAnswer(ctx, p, req)
 	})
@@ -1057,6 +1048,9 @@ func call[Req, Resp any](t map[contract.Method]method, m contract.Method, fn fun
 func callAs[Req, Resp any](t map[contract.Method]method, m contract.Method, fn func(context.Context, Caller, Req) (Resp, *contract.Error)) {
 	if _, ok := tools.MethodRule(m); !ok {
 		panic("no method table entry for " + string(m))
+	}
+	if contract.ResponseTypes[m] != reflect.TypeFor[Resp]() {
+		panic("another answer than the contract's for " + string(m))
 	}
 	t[m] = func(ctx context.Context, c Caller, body io.Reader) (any, *contract.Error) {
 		req, problem := decodeBody[Req](body)

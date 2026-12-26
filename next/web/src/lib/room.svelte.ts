@@ -8,7 +8,7 @@ import { prKey } from "./feed.ts";
 import { startLabel } from "./start.ts";
 import { live } from "./workflows/workflow.ts";
 import type { BoxStartStatus } from "./contract.gen.ts";
-import type { ActivityKind, BoxState, ToolFinished, Conversation, FailureCause, Decision, Event, Goal, OpRequested, OpResult, OpState, PrSummary, Question, SessionStarted, SessionWaiting, Workflow2Item, Workflow2Node, Workflow2Run } from "./contract.gen.ts";
+import type { ActivityKind, BoxState, TodoStep, ToolFinished, Conversation, FailureCause, Decision, Event, OpRequested, OpResult, OpState, PrSummary, Question, SessionStarted, SessionWaiting, Workflow2Item, Workflow2Node, Workflow2Run } from "./contract.gen.ts";
 
 
 // An operation of the room as the Requests panel shows it: its card, then its decision and run.
@@ -93,9 +93,8 @@ export class RoomStore {
   readonly endedJobs = new SvelteSet<string>();
   // Sessions with a job to reach: their box keeps a finished job's output.
   readonly hadJobs = new SvelteSet<string>();
-  // Each session's active goals, oldest last, as goal.list last gave them. Any goal event reads them again.
-  readonly goals = new SvelteMap<string, Goal[]>();
-  private goalRead = 0;
+  // Each session's list of steps. A session without one has no entry.
+  readonly todos = new SvelteMap<string, TodoStep[]>();
   // op.list gives the pending operations; decided ones stay for the time the room is open.
   readonly requests = new SvelteMap<string, Request>();
   // question.list gives the waiting ones and the latest answered ones; the stream keeps them current.
@@ -109,6 +108,8 @@ export class RoomStore {
   private readonly graphs = new Map<string, { name: () => string | undefined; node: (node?: Workflow2Node) => void; item: (item: Workflow2Item) => void }>();
   // Names outlive closed sessions, so old posts still show who wrote them.
   readonly names = new SvelteMap<string, string>();
+  // The name each renamed session had before, which mentions still reach.
+  readonly oldNames = new SvelteMap<string, string>();
   private readonly windows = new Set<EventWindow>();
   // The newest event applied; session.list gives the first value and the stream resumes after it.
   private head = 0;
@@ -257,13 +258,15 @@ export class RoomStore {
     // The shell owns the initial room list and forwards its feed position via
     // noteRead. Status reads that monotonic position even if it arrives after load.
     this.head = list.seq;
-    void this.readGoals();
     for (const session of list.sessions ?? []) {
       this.sessions.set(session.id, {
         session: session.id, name: session.name, parent: session.parent || undefined,
-        profile: session.profile, goal: session.goal || undefined, startedAt: session.startedAt, lastTurnAt: session.lastTurnAt,
+        profile: session.profile, goal: session.goal || undefined, soul: session.soul, startedAt: session.startedAt, lastTurnAt: session.lastTurnAt,
       });
       this.names.set(session.id, session.name);
+      if (session.steps?.length) this.todos.set(session.id, session.steps);
+      else this.todos.delete(session.id);
+      if (session.oldName) this.oldNames.set(session.id, session.oldName);
       this.noteRead({ kind: "dm", session: session.id }, session.lastRead);
       this.boxes.set(session.id, session.boxState);
       if (session.start) this.starts.set(session.id, session.start);
@@ -334,14 +337,6 @@ export class RoomStore {
     return () => { if (this.graphs.get(run) === watcher) this.graphs.delete(run); };
   }
 
-  private async readGoals(): Promise<void> {
-    const asked = ++this.goalRead;
-    const list = await call("goal.list", { room: this.room }).catch(() => undefined);
-    if (!list || asked !== this.goalRead) return;
-    this.goals.clear();
-    for (const goal of list.goals ?? []) if (goal.session) this.goals.set(goal.session, [...this.goals.get(goal.session) ?? [], goal]);
-  }
-
   // session.list leaves out the open turn of a broken box, so a box that comes back reads it again.
   private async readTurns(): Promise<void> {
     const list = await call("session.list", { room: this.room }).catch(() => undefined);
@@ -400,7 +395,6 @@ export class RoomStore {
       case "session.started":
         this.sessions.set(event.body.session, { ...event.body, startedAt: event.at });
         this.names.set(event.body.session, event.body.name);
-        if (event.body.goal) void this.readGoals();
         break;
       case "session.closed":
         this.sessions.delete(event.body.session);
@@ -408,14 +402,32 @@ export class RoomStore {
         this.activityKinds.delete(event.body.session);
         this.finished.delete(event.body.session);
         this.steps.delete(event.body.session);
-        void this.readGoals(); // Its goals moved to its parent.
+        this.todos.delete(event.body.session);
         break;
-      case "goal.set": case "goal.item_changed": case "goal.ended":
-        void this.readGoals();
+      case "session.renamed": {
+        const { session, name, previous } = event.body, renamed = this.sessions.get(session);
+        if (renamed) this.sessions.set(session, { ...renamed, name });
+        this.names.set(session, name);
+        this.oldNames.set(session, previous);
         break;
+      }
+      case "todo.changed":
+        if (event.body.steps?.length) this.todos.set(event.body.session, event.body.steps);
+        else this.todos.delete(event.body.session);
+        break;
+      case "session.soul_changed": {
+        const changed = this.sessions.get(event.body.session);
+        if (changed) this.sessions.set(event.body.session, { ...changed, soul: event.body.soul });
+        break;
+      }
       case "session.profile_changed": {
         const changed = this.sessions.get(event.body.session);
         if (changed) this.sessions.set(event.body.session, { ...changed, profile: event.body.profile });
+        break;
+      }
+      case "council.changed": {
+        const { session, parent } = event.body, changed = this.sessions.get(session);
+        if (changed) this.sessions.set(session, { ...changed, parent });
         break;
       }
       case "session.moved": {

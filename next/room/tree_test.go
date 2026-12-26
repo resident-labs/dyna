@@ -49,9 +49,6 @@ func TestTree(t *testing.T) {
 		{"owner unknown", tree.CanManage(owner, "missing"), false},
 		{"ancestor manages", tree.CanManage(a, "b"), true},
 		{"peer cannot manage", tree.CanManage(a, "c"), false},
-		{"root no goals", tree.HoldsGoals("root"), false},
-		{"child holds goals", tree.HoldsGoals("a"), true},
-		{"unknown no goals", tree.HoldsGoals("missing"), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.got != tt.want {

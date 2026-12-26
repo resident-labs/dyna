@@ -7,6 +7,7 @@ const (
 	MethodTaskList   Method = "task.list"
 	MethodTaskCancel Method = "task.cancel"
 	MethodTaskResume Method = "task.resume"
+	MethodTaskDone   Method = "task.done"
 )
 
 type TaskState string
@@ -49,7 +50,8 @@ type Task struct {
 type TaskStartRequest struct {
 	ClientID string      `json:"clientId"`
 	Room     RoomID      `json:"room,omitempty"`
-	Name     string      `json:"name"`
+	Name     string      `json:"-"` // see SessionStartRequest
+	OldCLI   string      `json:"name,omitempty" desc:"Ignored. Dyna picks the name; a box that still runs an older CLI sends one."`
 	Repo     RepoName    `json:"repo,omitempty"`
 	Profile  ProfileName `json:"profile"`
 	Goal     string      `json:"goal"`
@@ -100,4 +102,12 @@ type TaskResumeRequest struct {
 }
 type TaskResumeResponse struct {
 	Task Task `json:"task"`
+}
+
+// TaskDoneRequest is how a task's lead ends its own task. Summary is the result for whoever started it.
+type TaskDoneRequest struct {
+	Summary string `json:"summary"`
+}
+type TaskDoneResponse struct {
+	CompletedTurn TurnID `json:"completedTurn,omitempty"` // the calling turn, which ends with the task
 }

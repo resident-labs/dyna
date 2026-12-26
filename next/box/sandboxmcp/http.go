@@ -1,8 +1,8 @@
-// Package sandboxmcp serves the box's workspace tools over streamable HTTP MCP for ACP sessions, running each call through
-// the box's tool executor as PiG's do.
+// Package sandboxmcp serves an agent's tool list over streamable HTTP MCP for every harness.
 package sandboxmcp
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
+
+	"github.com/MichaelKinsy/PiG/ai"
 
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/mcphttp"
@@ -32,9 +35,9 @@ type Content = mcphttp.Content
 // Result is an MCP tools/call result.
 type Result = mcphttp.Result
 
-// Server serves the workspace tools over streamable HTTP MCP.
+// Server serves a tool list over streamable HTTP MCP.
 type Server struct {
-	tools     compute.Dispatcher
+	tools     []compute.Tool
 	turn      func() contract.TurnID
 	list      []Tool
 	names     string // the declared tools' names, comma-separated
@@ -42,33 +45,33 @@ type Server struct {
 	capture   atomic.Pointer[func() acp.Sandbox]
 }
 
-// New returns the server of the workspace tools names grants, nil for a session's own, whose calls tools runs in the turn
-// the session runs now.
-func New(tools compute.Dispatcher, turn func() contract.TurnID, names []string) *Server {
+// New returns the server of an agent's tools, whose calls run in the turn the agent runs now.
+func New(tools []compute.Tool, turn func() contract.TurnID) *Server {
 	var list []Tool
-	var named []string
-	for _, definition := range compute.Tools(false, names) {
-		list = append(list, Tool{Name: definition.Name, Description: definition.Description, InputSchema: definition.Parameters})
-		named = append(named, definition.Name)
+	for _, tool := range tools {
+		// PiG reads these (the fork's patch P28). An edit can depend on the text an earlier write or edit of a parallel batch left.
+		meta := map[string]any{"ordered": tool.Name == "write" || tool.Name == "edit"}
+		if tool.ConstrainedSampling != nil {
+			meta["constrainedSampling"] = tool.ConstrainedSampling
+		}
+		list = append(list, Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Parameters, Meta: meta})
 	}
-	return &Server{tools: tools, turn: turn, list: list, names: strings.Join(named, ", ")}
+	return &Server{tools: tools, turn: turn, list: list, names: strings.Join(compute.Names(tools), ", ")}
 }
 
-const coreBashDiscoveryNote = " Run Dyna orchestration (`dyna --help`), GitHub (`gh -R owner/repo ...`), and room MCP tools under `/box/mcp` (discover with `/box/mcp/search <query>`, inspect `<tool> --help`, invoke directly). " + contract.SessionRecovery
+// callTimeout leaves the length of a call to its harness and turn: a workflow agent's bash waits for its command, such as a
+// long build, and never moves it to a job.
+const callTimeout = 24 * time.Hour
 
-// EnableCoreTools marks the five core sandbox tools for eager Antigravity loading
+const coreBashDiscoveryNote = " Run `dyna --help` for Dyna commands, `dyna web QUERY` for web search, `gh -R owner/repo ...` for GitHub and `dyna mcp search QUERY` for room tools. " + contract.SessionRecovery
+
+// EnableCoreTools marks a session's tools for eager Antigravity loading
 // and embeds self-contained CLI/MCP discovery guidance in the bash tool description
 // so it survives automatic intra-turn compaction.
 func (s *Server) EnableCoreTools() {
 	for i := range s.list {
-		if !slices.Contains(contract.CoreTools, s.list[i].Name) {
-			continue
-		}
-		if s.list[i].Meta == nil {
-			s.list[i].Meta = map[string]any{}
-		}
 		s.list[i].Meta["antigravity/alwaysLoad"] = true
-		if s.list[i].Name == "bash" && !strings.Contains(s.list[i].Description, "/box/mcp/search") {
+		if s.list[i].Name == "bash" && !strings.Contains(s.list[i].Description, "dyna mcp search") {
 			s.list[i].Description += coreBashDiscoveryNote
 		}
 	}
@@ -94,7 +97,7 @@ func withEditShapeHint(name, msg string) string {
 	}
 	if strings.Contains(msg, "edits must contain at least one replacement") ||
 		strings.Contains(msg, "oldText must not be empty") ||
-		strings.Contains(msg, "invalid params: json: cannot unmarshal") {
+		strings.Contains(msg, `Validation failed for tool "edit"`) {
 		return msg + editShapeHint
 	}
 	return msg
@@ -104,11 +107,19 @@ func errResult(msg string) Result {
 	return Result{Content: []Content{{Type: "text", Text: msg}}, IsError: true}
 }
 
-func (s *Server) call(ctx context.Context, req contract.ToolRequest, sandbox acp.Sandbox) Result {
-	if sandbox.Start != nil && !sandbox.Start(req) {
-		return errResult(harness.ErrNoTurn.Error())
+func (s *Server) call(ctx context.Context, tool compute.Tool, req contract.ToolRequest, sandbox acp.Sandbox) (Result, json.RawMessage) {
+	if req.Turn == "" || sandbox.Start != nil && !sandbox.Start(req) {
+		return errResult(harness.ErrNoTurn.Error()), nil
 	}
-	result := s.tools.Call(ctx, req)
+	// A call refused for its arguments is still in the transcript.
+	var result contract.ToolResult
+	if args, err := Arguments(tool, req.Args); err != nil {
+		result.Error = err.Error()
+	} else {
+		req.Args = args
+		result = tool.Run(ctx, req)
+	}
+	details := result.Details
 	wire := response(ctx, req.Tool, result, sandbox)
 	if sandbox.Finish != nil {
 		// A refusal (including a model that cannot take the image) is a
@@ -122,7 +133,7 @@ func (s *Server) call(ctx context.Context, req contract.ToolRequest, sandbox acp
 		}
 		sandbox.Finish(req, result)
 	}
-	return wire
+	return wire, details
 }
 
 func response(ctx context.Context, name string, result contract.ToolResult, sandbox acp.Sandbox) Result {
@@ -140,7 +151,7 @@ func response(ctx context.Context, name string, result contract.ToolResult, sand
 				// The structured image repeats the native image and text note in full.
 				result.Structured = nil
 			}
-			if name == "read" && sandbox.SendImage != nil {
+			if sandbox.SendImage != nil {
 				receipt, err := sandbox.SendImage(ctx, block.MimeType, block.Data)
 				if err != nil {
 					return errResult(err.Error())
@@ -163,6 +174,21 @@ func response(ctx context.Context, name string, result contract.ToolResult, sand
 	return Result{Content: parts, IsError: result.IsError, StructuredContent: result.Structured}
 }
 
+// Arguments fits args to the tool's schema and refuses what does not fit, as PiG's agent loop does. The box may
+// prepare them again, which changes nothing.
+func Arguments(tool compute.Tool, args json.RawMessage) (json.RawMessage, error) {
+	if len(args) == 0 || string(args) == "null" {
+		args = json.RawMessage("{}")
+	}
+	if tool.PrepareArguments != nil {
+		var err error
+		if args, err = tool.PrepareArguments(args); err != nil {
+			return nil, err
+		}
+	}
+	return ai.ValidateToolArgumentsJSON(tool.Name, tool.Parameters, args)
+}
+
 // ServeHTTP serves the streamable HTTP MCP endpoint.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	turn := s.turn()
@@ -173,23 +199,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.transport.Serve(w, r, mcphttp.Endpoint{
 		Name:         "sandbox",
 		Version:      "1",
-		Instructions: "Box-local file and shell tools: " + s.names + ".",
+		Instructions: "Your tools: " + s.names + ".",
 		Tools:        s.list,
+		Timeout:      callTimeout,
 		ParseCall: func(params json.RawMessage) (func(context.Context) Result, bool) {
 			var p struct {
 				Name      string          `json:"name"`
 				Arguments json.RawMessage `json:"arguments"`
+				Meta      struct {
+					CallID string `json:"callId"`
+				} `json:"_meta"`
 			}
 			if err := json.Unmarshal(params, &p); err != nil || p.Name == "" {
 				return nil, false
 			}
-			// A tool the server does not declare never reaches the executor, which refuses it too.
-			if !slices.ContainsFunc(s.list, func(t Tool) bool { return t.Name == p.Name }) {
+			i := slices.IndexFunc(s.tools, func(t compute.Tool) bool { return t.Name == p.Name })
+			if i < 0 {
 				return func(context.Context) Result { return errResult("Unknown tool. Valid tools: " + s.names) }, true
 			}
 			return func(ctx context.Context) Result {
-				id := "mcp_" + rand.Text()
-				return s.call(ctx, contract.ToolRequest{Turn: turn, Call: id, Root: id, Tool: p.Name, Args: p.Arguments}, sandbox)
+				id := cmp.Or(p.Meta.CallID, "mcp_"+rand.Text())
+				result, details := s.call(ctx, s.tools[i], contract.ToolRequest{Turn: turn, Call: id, Root: id, Tool: p.Name, Args: p.Arguments}, sandbox)
+				if p.Meta.CallID != "" && details != nil {
+					result.Meta = map[string]any{"details": details}
+				}
+				return result
 			}, true
 		},
 	})

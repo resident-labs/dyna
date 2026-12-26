@@ -10,7 +10,7 @@ import { closeNote, handNote } from "./session-tree.ts";
 export async function confirmClose(session: string, name: string, under: string[], names: (id: string) => string | undefined, opener?: HTMLElement | null): Promise<boolean> {
   const handed = await call("session.responsibilities", { session }).then(({ close }) => handNote(close.handed ?? [], names(close.to) ?? "the parent"), () => "");
   return confirm({ title: `Close ${name}?`, message: handed || undefined, note: closeNote(under.map(id => names(id) ?? id)), action: "Close session", opener,
-    run: () => call("session.close", { session }), failed: "The session did not close. Try again." });
+    run: () => call("session.close", { session, withHelpers: true }), failed: "The session did not close. Try again." });
 }
 
 export const restartCost = "Restart replaces this box. Its old volume and any work that was not pushed are lost. The session, its grants and its history stay.";
@@ -24,7 +24,7 @@ export function confirmRestart(session: string, name: string, opener?: HTMLEleme
     }) });
 }
 
-export const clearNote = "It forgets this conversation; its files, goal and children stay.";
+export const clearNote = "It forgets this conversation; its files, list and children stay.";
 
 export function confirmClear(session: string, name: string, opener?: HTMLElement | null): Promise<boolean> {
   return confirm({

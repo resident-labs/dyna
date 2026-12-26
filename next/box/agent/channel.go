@@ -40,6 +40,9 @@ func (c *Client) Channel(ctx context.Context, binary string, handle func(contrac
 		if err != nil {
 			return err
 		}
+		if c.codemode || c.computeReady != nil {
+			req.Header.Set(contract.CodemodeHeader, "on")
+		}
 		if c.computeReady != nil {
 			if err := c.computeReady(); err != nil {
 				req.Header.Set(contract.ComputeFailureHeader, url.QueryEscape(err.Error()))
@@ -53,6 +56,12 @@ func (c *Client) Channel(ctx context.Context, binary string, handle func(contrac
 			if resp.StatusCode != http.StatusOK {
 				defer resp.Body.Close()
 				return refusal("box channel", resp)
+			}
+			if c.channelOpened != nil {
+				if err := c.channelOpened(resp.Header); err != nil {
+					resp.Body.Close()
+					return err
+				}
 			}
 			delay = backoff{}
 			connected(true)

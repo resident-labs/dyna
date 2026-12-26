@@ -301,10 +301,10 @@ func TestAgyLimitHeldSessionIsPendingNotFailed(t *testing.T) {
 	r.post("b")
 	r.dispatch("b")
 	err := r.s.Write(r.ctx, func(tx *sql.Tx) error {
-		sessions, _, err := r.s.readCheckinRoom(r.ctx, tx, "r")
+		sessions, err := r.s.readCheckinRoom(r.ctx, tx, "r", time.Now())
 		for _, s := range sessions {
-			if s.ID == "b" && (!s.Pending || s.Failure != "") {
-				r.t.Fatalf("b: pending %v, failure %q", s.Pending, s.Failure)
+			if s.ID == "b" && (!s.Wakes || s.Failure != "") {
+				r.t.Fatalf("b: wakes %v, failure %q", s.Wakes, s.Failure)
 			}
 		}
 		return err
@@ -629,7 +629,7 @@ func TestAgyPublishReleasesRetriesParkedOnTheOldAccount(t *testing.T) {
 	}
 }
 
-const dropRoomWants = `ALTER TABLE rooms DROP COLUMN wants;`
+const dropRoomWants = `ALTER TABLE rooms DROP COLUMN wants; ALTER TABLE sessions DROP COLUMN old_name; DROP TABLE todos; ALTER TABLE sessions DROP COLUMN soul; DROP TABLE vote_answers; DROP TABLE votes;`
 const dropAgentResults = `ALTER TABLE agents DROP COLUMN result;
  ALTER TABLE agents DROP COLUMN dispatch_digest;`
 

@@ -44,6 +44,8 @@ var (
 // In 3.2.0 a nonempty enabled_tools is an allowlist. The unified runtime
 // denies builtins without an enabled source tool, even in auto-approve mode.
 // Never derive a glob from a room name (e.g. read_* enables read_file).
+// No server is named dyna any more, but a resumed conversation must find these
+// exact bytes, so the entry stays.
 const tools = `enabled_tools = ["sandbox_*", "dyna_*"]
 `
 const policy = tools + `default_agent = "dyna"
@@ -105,7 +107,7 @@ func Prepare(c Config) (*Harness, error) {
 			return cmd
 		}}
 	for _, s := range h.adapter.Servers {
-		if s.Name != "sandbox" && s.Name != "dyna" {
+		if s.Name != "sandbox" {
 			return nil, ErrSetup
 		}
 	}

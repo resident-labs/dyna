@@ -220,6 +220,10 @@ func TestSessionClearEndToEndFreshConversation(t *testing.T) {
 	}
 	oldFile := h.SessionFile()
 
+	if _, problem := s.TodoSet(ctx, caller, contract.TodoSetRequest{Steps: []contract.TodoStep{{Text: "count the animals", State: contract.TodoOpen}}}); problem != nil {
+		t.Fatal(problem)
+	}
+
 	// Clear the session while idle.
 	if _, problem := s.SessionClear(ctx, owner, contract.SessionClearRequest{Session: worker}); problem != nil {
 		t.Fatal(problem)
@@ -264,7 +268,7 @@ func TestSessionClearEndToEndFreshConversation(t *testing.T) {
 		t.Fatalf("old session file was removed: %v", err)
 	}
 
-	// Verify model requests: Turn 2 had no prior conversation messages, and kept system prompt + goal section.
+	// Verify model requests: Turn 2 had no prior conversation messages, and kept system prompt + list.
 	reqs := model.Requests()
 	if len(reqs) != 2 {
 		t.Fatalf("expected 2 model requests, got %d", len(reqs))
@@ -275,8 +279,8 @@ func TestSessionClearEndToEndFreshConversation(t *testing.T) {
 	if strings.Contains(string(reqs[1].Messages[0]), "giraffe") || strings.Contains(string(reqs[1].Messages[0]), "start") {
 		t.Fatalf("turn 2 leaked prior conversation: %s", reqs[1].Messages[0])
 	}
-	if !strings.Contains(string(reqs[1].System), "dyna_goal") || !strings.Contains(string(reqs[1].System), "goal") {
-		t.Fatalf("turn 2 missing goal context section: %s", reqs[1].System)
+	if !strings.Contains(string(reqs[1].System), "count the animals") {
+		t.Fatalf("turn 2 missing its list: %s", reqs[1].System)
 	}
 
 	// Verify TranscriptRead keeps old turn and marks turn 2 with ClearedAt, clearing the pending flag.
@@ -307,10 +311,9 @@ func TestSessionClearEndToEndFreshConversation(t *testing.T) {
 		t.Fatal("BoxHello should not report Fresh=true after turn 2 consumed the clear")
 	}
 
-	// Session's goal is still active.
-	goals, problem := s.GoalList(ctx, owner, contract.GoalListRequest{Room: room, Session: worker})
-	if problem != nil || len(goals.Goals) != 1 {
-		t.Fatalf("session goal was not preserved: %+v (%v)", goals, problem)
+	// The list is kept.
+	if steps, err := s.store.Todo(ctx, worker); err != nil || len(steps) != 1 {
+		t.Fatalf("the list was not kept: %+v (%v)", steps, err)
 	}
 }
 

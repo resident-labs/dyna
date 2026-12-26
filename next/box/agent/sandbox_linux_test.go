@@ -39,7 +39,7 @@ func TestConcurrentSandboxTranscript(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			dir := t.TempDir()
-			sandbox := sandboxmcp.New(imageCalls{compute.New(nil).Bind(contract.ToolScope{Dir: dir})}, func() contract.TurnID { return "turn" }, nil)
+			sandbox := sandboxmcp.New(compute.Tools(imageCalls{compute.New(nil).Bind(contract.ToolScope{Dir: dir})}, false, nil), func() contract.TurnID { return "turn" })
 			servers := []acp.MCPServer{{Name: "sandbox", URL: "http://127.0.0.1:12345", Headers: map[string]string{"X-Dyna-Conversation": "scoped"}}}
 			var labels []string
 			finished := map[string]bool{}

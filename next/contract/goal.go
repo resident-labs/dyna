@@ -1,20 +1,8 @@
 package contract
 
-import "time"
-
-const (
-	MethodGoalSet     Method = "goal.set"
-	MethodGoalList    Method = "goal.list"
-	MethodGoalItem    Method = "goal.item"
-	MethodGoalDone    Method = "goal.done"
-	MethodGoalJournal Method = "goal.journal"
-)
-
-// Limits for new goal text, in Unicode characters.
-const (
-	GoalTextLimit     = 300 // goal and done condition
-	GoalItemTextLimit = 160
-)
+// GoalTextLimit is the most characters a goal and its done condition may have. An agent starts with them, and its goal is
+// its line in the app.
+const GoalTextLimit = 300
 
 type GoalState string
 
@@ -32,95 +20,7 @@ const (
 	GoalItemDropped GoalItemState = "dropped"
 )
 
-// GoalItem is one entry of a goal's todo list. Parent is the item it is a subtask of; 0 is the top level.
-type GoalItem struct {
-	Number int           `json:"number"`
-	Parent int           `json:"parent,omitempty"`
-	Text   string        `json:"text"`
-	State  GoalItemState `json:"state"`
-}
-
-// Goal is one piece of work with a done condition and a todo list. Session is its holder, which holds no other active
-// goal; a goal with no holder waits for root to assign it.
-type Goal struct {
-	ID       GoalID     `json:"id"`
-	Room     RoomID     `json:"room"`
-	Session  SessionID  `json:"session,omitempty"`
-	Text     string     `json:"text"`
-	DoneWhen string     `json:"doneWhen,omitempty"`
-	State    GoalState  `json:"state"`
-	Summary  string     `json:"summary,omitempty"` // how it ended
-	Items    []GoalItem `json:"items"`
-	Created  time.Time  `json:"created"`
-	Updated  time.Time  `json:"updated"`
-}
-
-// GoalSetRequest creates a goal, or with Goal set edits one or hands it to another holder.
-// An empty Room means the caller's room; an empty Session on a create means the caller.
-type GoalSetRequest struct {
-	ClientID string    `json:"clientId,omitempty"`
-	Room     RoomID    `json:"room,omitempty"`
-	Goal     GoalID    `json:"goal,omitempty"`
-	Session  SessionID `json:"session,omitempty"`
-	Text     string    `json:"text,omitempty"`
-	DoneWhen string    `json:"doneWhen,omitempty"`
-}
-type GoalSetResponse struct {
-	Goal GoalID `json:"goal"`
-}
-
-// GoalListRequest lists a room's active goals, or with All its ended ones too. Session narrows the list to one holder.
-type GoalListRequest struct {
-	Room    RoomID    `json:"room,omitempty"`
-	Session SessionID `json:"session,omitempty"`
-	All     bool      `json:"all,omitempty"`
-}
-type GoalListResponse struct {
-	Goals []Goal `json:"goals"`
-}
-
-// GoalItemRequest adds an item, under Parent for a subtask, or with Item set changes that item's text or state.
-type GoalItemRequest struct {
-	Room   RoomID        `json:"room,omitempty"`
-	Goal   GoalID        `json:"goal"`
-	Item   int           `json:"item,omitempty"`
-	Parent int           `json:"parent,omitempty"`
-	Text   string        `json:"text,omitempty"`
-	State  GoalItemState `json:"state,omitempty"`
-}
-type GoalItemResponse struct {
-	Item int `json:"item"`
-}
-
-// GoalDoneRequest ends a goal as done, or as dropped with Drop.
-type GoalDoneRequest struct {
-	Room    RoomID `json:"room,omitempty"`
-	Goal    GoalID `json:"goal"`
-	Summary string `json:"summary"`
-	Drop    bool   `json:"drop,omitempty"`
-}
-type GoalDoneResponse struct {
-	// Only a task lead ending its own assignment ends the calling turn.
-	CompletedTurn TurnID `json:"completedTurn,omitempty"`
-}
-
-// GoalJournalRequest adds Text to a goal's journal. Without Text it only reads.
-type GoalJournalRequest struct {
-	Room RoomID `json:"room,omitempty"`
-	Goal GoalID `json:"goal"`
-	Text string `json:"text,omitempty"`
-}
-type GoalJournalEntry struct {
-	At   time.Time `json:"at"`
-	By   Principal `json:"by"`
-	Text string    `json:"text"`
-}
-
-// GoalJournalResponse holds the newest 5 entries first. Older counts the entries before them.
-type GoalJournalResponse struct {
-	Entries []GoalJournalEntry `json:"entries"`
-	Older   int                `json:"older,omitempty"`
-}
+// The events below are how a goal's life was recorded when agents kept goals. A task still starts and ends with them.
 
 // GoalSet records a new goal, an edit or a new holder. It wakes a holder that someone else handed the goal to.
 type GoalSet struct {
