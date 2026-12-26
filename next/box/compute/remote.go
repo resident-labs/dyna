@@ -45,16 +45,21 @@ func (r *Remote) Call(ctx context.Context, req contract.ToolRequest) contract.To
 	var result contract.ToolResult
 	respHeaders, err := postWithHeaders(ctx, &client, "/v1/tool.call", req.Turn, req, &result)
 	if _, lost := err.(lostAnswer); lost && replaced != nil {
+		original := err
 		select {
 		case <-ctx.Done():
-			return contract.ToolResult{Error: ctx.Err().Error()}
+			err = ctx.Err()
 		case <-time.After(2 * time.Minute):
+			err = errors.New("no replacement connection within two minutes")
 		case <-replaced:
-			if ctx.Err() != nil {
-				return contract.ToolResult{Error: ctx.Err().Error()}
+			if err = ctx.Err(); err == nil {
+				result = contract.ToolResult{}
+				respHeaders, err = postWithHeaders(ctx, r.link, "/v1/tool.call", req.Turn, req, &result)
 			}
-			result = contract.ToolResult{}
-			respHeaders, err = postWithHeaders(ctx, r.link, "/v1/tool.call", req.Turn, req, &result)
+		}
+		// A refusal on the new link says nothing about the original effect.
+		if err != nil {
+			err = fmt.Errorf("%w; recovery failed: %v", original, err)
 		}
 	}
 	if err != nil {

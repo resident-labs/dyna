@@ -18,7 +18,7 @@ import (
 // A replacement engine assigns a fresh compute ID. The box joins by turn and
 // tool call instead, whether the first answer was delivered or not.
 func TestWorkerRecoversBoxCall(t *testing.T) {
-	for _, mode := range []string{"before headers", "partial body", "before send"} {
+	for _, mode := range []string{"before headers", "partial body", "before send", "recovery refused"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var tr transport
@@ -34,6 +34,11 @@ func TestWorkerRecoversBoxCall(t *testing.T) {
 						var req contract.ToolRequest
 						if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Call != request.Call || req.Turn != request.Turn || req.Root != request.Root || string(req.Args) != string(request.Args) || r.Header.Get(contract.TurnHeader) != string(request.Turn) {
 							t.Errorf("changed request: %+v %v", req, err)
+							return
+						}
+						if id == "new" && mode == "recovery refused" {
+							w.WriteHeader(http.StatusServiceUnavailable)
+							io.WriteString(w, `{"code":"unavailable","message":"engine shutting down, this call did not run"}`)
 							return
 						}
 						box.Handle(t.Context(), contract.ComputeCall{ID: id, Turn: req.Turn, Tool: &req, Workspace: "ws"})
@@ -66,7 +71,17 @@ func TestWorkerRecoversBoxCall(t *testing.T) {
 				default:
 				}
 				attachModelLink(t, &tr, handle("new"))
-				if got := <-done; got.Error != "" || got.TaskCompleted != "turn" || len(got.Content) != 1 || got.Content[0].Text != "done" || effects.Load() != 1 {
+				got := <-done
+				if effects.Load() != 1 {
+					t.Fatalf("ran %d times", effects.Load())
+				}
+				if mode == "recovery refused" {
+					if !strings.Contains(got.Error, "outcome is unknown") || !strings.Contains(got.Error, "recovery failed: engine shutting down") {
+						t.Fatalf("original ran, but worker reported %q", got.Error)
+					}
+					return
+				}
+				if got.Error != "" || got.TaskCompleted != "turn" || len(got.Content) != 1 || got.Content[0].Text != "done" {
 					t.Fatalf("result %+v, effects %d", got, effects.Load())
 				}
 			})
