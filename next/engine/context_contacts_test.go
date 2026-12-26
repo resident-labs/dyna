@@ -9,6 +9,15 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
+func (r *grantRig) parentName(t *testing.T) string {
+	t.Helper()
+	parent, err := r.s.store.Session(t.Context(), r.root.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parent.Name
+}
+
 func TestContextContactsSection(t *testing.T) {
 	r := newGrantRig(t)
 	check := func(who contract.Principal, want string) {
@@ -29,16 +38,12 @@ func TestContextContactsSection(t *testing.T) {
 			}
 		}
 	}
-	parent, err := r.s.store.Session(t.Context(), r.root.Session)
-	if err != nil {
-		t.Fatal(err)
-	}
 	check(r.root, "you: test")
-	check(r.worker, "you: test\nparent: "+parent.Name+" (test)")
+	check(r.worker, "you: test\nparent: "+r.parentName(t)+" (test)")
 	if _, problem := r.s.SessionSetProfile(t.Context(), r.root, contract.SessionSetProfileRequest{Session: r.worker.Session, Profile: "other"}); problem != nil {
 		t.Fatal(problem)
 	}
-	check(r.worker, "you: other\nparent: "+parent.Name+" (test)")
+	check(r.worker, "you: other\nparent: "+r.parentName(t)+" (test)")
 }
 
 func TestContextContactsSiblingCap(t *testing.T) {
@@ -69,11 +74,7 @@ func TestContextContactsSiblingCap(t *testing.T) {
 			if n > 20 {
 				names = append(names, fmt.Sprintf("and %d more (session list)", n-20))
 			}
-			parent, err := r.s.store.Session(ctx, r.root.Session)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := fmt.Sprintf("you: %s\nparent: %s (%s)\nsiblings: %s", profile, parent.Name, profile, strings.Join(names, ", "))
+			want := fmt.Sprintf("you: %s\nparent: %s (%s)\nsiblings: %s", profile, r.parentName(t), profile, strings.Join(names, ", "))
 			for _, section := range []contract.ContextSectionKey{"", contract.ContextContacts} {
 				res, problem := r.s.ContextSnapshot(ctx, r.worker, contract.ContextSnapshotRequest{Section: section})
 				if problem != nil {
@@ -119,7 +120,7 @@ func TestContextContactsIgnoreSiblingActivity(t *testing.T) {
 		return ""
 	}
 	before := snapshot()
-	if want := "you: test\nparent: " + parent.Name + " (test)\nsiblings: sibling (test)"; before != want {
+	if want := "you: test\nparent: " + r.parentName(t) + " (test)\nsiblings: sibling (test)"; before != want {
 		t.Fatalf("contacts = %q, want %q", before, want)
 	}
 	unchanged := func() {
