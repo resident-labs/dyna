@@ -1,5 +1,6 @@
 import { sourceLabel } from "./source.ts";
 import { showsPost, type FeedDepthFilter } from "./feed-depth.ts";
+import { namesUser } from "./mentions.ts";
 import type { JSONData, Attachment, BoxState, Card, Conversation, Event, FailureCause, Principal, PrSummary, PostSource, Question, WorkflowVia } from "./contract.gen.ts";
 import type { BoxFailure } from "./status.ts";
 import type { PendingReason } from "./event.ts";
@@ -182,9 +183,12 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     if (event.type === "post.created") {
       const mentions = event.body.mentions ?? [];
       const replied = (carried.get(event.id) ?? []).filter(target => !mentions.some(mention => sameAuthor(mention, target)));
+      // The engine sends @user to the owner but keeps only sessions in mentions. In a post from another room it names nobody here.
+      const toOwner: Principal[] = home.kind === "feed" && event.from.kind === "session" && !event.body.source && namesUser(event.body.text)
+        && ![...mentions, ...replied].some(target => target.kind === "owner") ? [{ kind: "owner" }] : [];
       if (sameHome(event.body.home, home)) {
         for (const turn of turns.values()) if (turn.session === event.from.session) turn.posted = true;
-        post(`p${event.seq}`, event.seq, event.from, event.at, event.body.text, event.body.attachments ?? [], [...mentions, ...replied], undefined, event.body.source, undefined, event.body.data, event.body.dataAttachment, event.body.via, event.body.rooms ?? []);
+        post(`p${event.seq}`, event.seq, event.from, event.at, event.body.text, event.body.attachments ?? [], [...toOwner, ...mentions, ...replied], undefined, event.body.source, undefined, event.body.data, event.body.dataAttachment, event.body.via, event.body.rooms ?? []);
       } else if (home.kind === "feed" && depth?.commentary && event.body.home.kind === "dm") {
         post(`p${event.seq}`, event.seq, event.from, event.at, event.body.text, event.body.attachments ?? [], [], undefined, event.body.source, undefined, event.body.data, event.body.dataAttachment, event.body.via, [], { dm: event.body.home.session });
       }

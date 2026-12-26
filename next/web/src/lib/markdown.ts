@@ -148,12 +148,18 @@ export function showTextLinks(html: string, { room, references }: { room?: strin
 
 // Joins a rendered text for one room: the name of a session or of another room links to it, and a group such as @everyone or @council has no link. This runs
 // after sanitizing, which removes data-mention, so only this code writes it. A name holds only a mention's characters.
-export function showMentions(parts: string[], room: string, sessions?: ReadonlyMap<string, string>, rooms: ReadonlyMap<string, string> = new Map()): string {
+export function showMentions(parts: string[], room: string, sessions?: ReadonlyMap<string, string>, rooms: ReadonlyMap<string, string> = new Map(), toOwner = false): string {
+  let quotes = 0;
   return parts.map((part, place) => {
-    if (place % 2 === 0) return part;
+    if (place % 2 === 0) {
+      if (toOwner) quotes += part.split("<blockquote>").length - part.split("</blockquote>").length;
+      return part;
+    }
     if (!sessions) return `@${part}`;
     const name = mentionName(part, sessions), punctuation = part.slice(name.length);
     const id = sessions.get(name), group = name.toLowerCase();
+    // An agent that writes to the owner calls her @user. A quote keeps its words.
+    if (name === "user" && toOwner && !quotes) return `<span data-mention="user">@you</span>${punctuation}`;
     // @root is an older word for @council.
     if (!id && ["everyone", "council", "council-all", "root"].includes(group)) return `<span data-mention="${group === "root" ? "council" : group}">@${name}</span>${punctuation}`;
     const other = mentionName(part, rooms), otherID = rooms.get(other);
