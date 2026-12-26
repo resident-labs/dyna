@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/box/compute"
+	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
@@ -178,6 +181,106 @@ func TestACallForAReplacedBoxIsRefused(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(box.dir, "stale.txt")); !os.IsNotExist(err) {
 		t.Fatalf("a replaced box's call ran: %v", err)
+	}
+}
+
+// A lost worker connection cancels the engine's handler, not the tool in
+// the box. A reset of just the request is a real cancellation.
+func TestComputeWorkerDisconnect(t *testing.T) {
+	for _, mode := range []string{"engine closes link", "worker closes link", "worker cancels request"} {
+		t.Run(mode, func(t *testing.T) {
+			s, _, session, ctx := setup(t)
+			caller := contract.Principal{Kind: contract.PrincipalSession, Session: session}
+			box := newComputeBox(t, s, session, "w1")
+			messages, problem := testChannel(t, s, ctx, caller)
+			if problem != nil {
+				t.Fatal(problem)
+			}
+			started, finish := make(chan struct{}), make(chan struct{})
+			box.server.Executor.Script = func(run context.Context, _ contract.ToolScope, _ contract.ToolRequest) contract.ToolResult {
+				close(started)
+				select {
+				case <-run.Done():
+					return contract.ToolResult{Error: "aborted"}
+				case <-finish:
+					return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "finished"}}}
+				}
+			}
+			box.serve(ctx, messages)
+			req := toolRequest("turn_a", "once", contract.ExecTool, map[string]string{"code": "work"})
+			c := conversation(session, "w1")
+			server, peer := net.Pipe()
+			defer server.Close()
+			retired := make(chan struct{})
+			go provider.ServeLink(ctx, server, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(retired)
+				tool(r.Context(), s, c, req)
+			}))
+			link, err := provider.ClientLink(ctx, peer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer link.Close()
+			requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			request, err := http.NewRequestWithContext(requestCtx, "POST", "http://dyna/v1/tool.call", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				if resp, err := link.RoundTrip(request); err == nil {
+					resp.Body.Close()
+				}
+			}()
+			select {
+			case <-started:
+			case <-requestCtx.Done():
+				t.Fatal("tool did not start")
+			}
+			switch mode {
+			case "engine closes link":
+				server.Close()
+			case "worker closes link":
+				link.Close()
+			default:
+				cancel()
+			}
+			select {
+			case <-retired:
+			case <-time.After(5 * time.Second):
+				t.Fatal("handler did not retire")
+			}
+			<-box.calls // original request
+			if mode == "worker cancels request" {
+				select {
+				case next := <-box.calls:
+					if next.Cancel != req.Call {
+						t.Fatalf("missing cancel: %+v", next)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("worker stop did not cancel the call")
+				}
+			} else {
+				if n := s.computePending(session); n != 0 {
+					t.Fatalf("disconnect queued %d requests, want no cancel", n)
+				}
+				close(finish)
+			}
+			// The same identity must yield the original result, not run again.
+			retry, stop := context.WithTimeout(ctx, 5*time.Second)
+			defer stop()
+			got, p := tool(retry, s, c, req)
+			if p != nil {
+				t.Fatal(p)
+			}
+			if mode == "worker cancels request" {
+				if got.Error != "aborted" {
+					t.Fatalf("user stop: %+v", got)
+				}
+			} else if len(got.Content) != 1 || got.Content[0].Text != "finished" {
+				t.Fatalf("lost result: %+v", got)
+			}
+		})
 	}
 }
 
