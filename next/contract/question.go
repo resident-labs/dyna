@@ -44,9 +44,13 @@ type QuestionAskRequest struct {
 type QuestionAskResponse struct {
 	Question Question `json:"question"`
 }
+
+// QuestionAnswerRequest answers a question. Home is where the owner answered, so the session's reply goes there: the
+// room feed, or the session's DM when it is empty.
 type QuestionAnswerRequest struct {
-	ID   QuestionID `json:"id"`
-	Text string     `json:"text"`
+	Home Conversation `json:"home,omitzero"`
+	ID   QuestionID   `json:"id"`
+	Text string       `json:"text"`
 }
 type QuestionAnswerResponse struct{}
 

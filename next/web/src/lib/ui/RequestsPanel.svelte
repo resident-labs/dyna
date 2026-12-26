@@ -71,7 +71,7 @@
   <RequestRow bind:this={() => rows[request.id], value => { if (value) rows[request.id] = value; else delete rows[request.id]; }} row={{ kind: "approval", request }} {admin} {store} {now} {grouped} current={request.id === current} />
 {/snippet}
 {#snippet asked(question: Question)}
-  <QuestionCard {question} name={store.names.get(question.session) ?? closedSession} root={!!store.sessions.get(question.session) && !store.sessions.get(question.session)?.parent} {operate} />
+  <QuestionCard {question} dm={session} name={store.names.get(question.session) ?? closedSession} root={!!store.sessions.get(question.session) && !store.sessions.get(question.session)?.parent} {operate} />
 {/snippet}
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section class="panel" aria-label="Requests" tabindex="-1" style:right={right === undefined ? null : `${right}px`} bind:this={element} onkeydown={keys}>

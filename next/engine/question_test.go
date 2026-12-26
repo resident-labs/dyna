@@ -136,3 +136,27 @@ func TestQuestionSurvivesAnEngineRestart(t *testing.T) {
 		t.Fatalf("input: %+v", start.Inputs)
 	}
 }
+
+func TestAnAnswerInTheFeedIsRepliedToInTheFeed(t *testing.T) {
+	s, room, worker, ctx := setup(t)
+	grantAsk(t, s, ctx, room, worker)
+	feed, dm := contract.Conversation{Kind: contract.ConversationFeed}, contract.Conversation{Kind: contract.ConversationDM, Session: worker}
+	for _, tc := range []struct {
+		home    contract.Conversation
+		surface contract.Surface
+	}{{feed, contract.SurfaceFeed}, {dm, contract.SurfaceDM}, {contract.Conversation{}, contract.SurfaceDM}} {
+		q := ask(t, s, ctx, worker, "which one?")
+		if _, problem := s.QuestionAnswer(ctx, questionOwner, contract.QuestionAnswerRequest{ID: q.ID, Text: "the first", Home: tc.home}); problem != nil {
+			t.Fatal(problem)
+		}
+		var surface contract.Surface
+		if err := s.store.Read().QueryRowContext(ctx, "SELECT surface FROM deliveries WHERE to_id=? ORDER BY seq DESC LIMIT 1", worker).Scan(&surface); err != nil || surface != tc.surface {
+			t.Fatalf("answered in %+v, delivered in %q %v", tc.home, surface, err)
+		}
+	}
+	q := ask(t, s, ctx, worker, "which one?")
+	other := contract.Conversation{Kind: contract.ConversationDM, Session: "ses_other"}
+	if _, problem := s.QuestionAnswer(ctx, questionOwner, contract.QuestionAnswerRequest{ID: q.ID, Text: "no", Home: other}); problem == nil || problem.Code != contract.ErrInvalid {
+		t.Fatalf("another session's DM: %v", problem)
+	}
+}

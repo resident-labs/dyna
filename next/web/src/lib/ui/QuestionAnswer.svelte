@@ -2,14 +2,15 @@
   import { APIError, call } from "../client.ts";
   // The owner's answer to a waiting question. The engine's events take the question out of waiting; onanswered is for a
   // list that wants to say so at once. Enter sends and Shift+Enter adds a line, as in the composer (spec 5.13).
-  let { id, name, onanswered }: { id: string; name: string; onanswered?: (text: string) => void } = $props();
+  // dm is the session whose DM shows the question; anywhere else the reply goes to the room feed.
+  let { id, name, dm, onanswered }: { id: string; name: string; dm?: string; onanswered?: (text: string) => void } = $props();
   let text = $state(""), busy = $state(false), failure = $state("");
   async function send() {
     const answer = text.trim();
     if (!answer || busy) return;
     busy = true;
     failure = "";
-    await call("question.answer", { id, text: answer }).then(() => { text = ""; onanswered?.(answer); }, (error: unknown) => {
+    await call("question.answer", { id, text: answer, home: dm ? { kind: "dm", session: dm } : { kind: "feed" } }).then(() => { text = ""; onanswered?.(answer); }, (error: unknown) => {
       failure = error instanceof APIError && error.detail.code === "conflict" ? "This question is no longer waiting." : "Your answer was not saved. Try again.";
     });
     busy = false;

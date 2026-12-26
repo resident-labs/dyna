@@ -52,7 +52,7 @@ func (s *Service) QuestionAsk(ctx context.Context, caller contract.Principal, re
 	return contract.QuestionAskResponse{Question: question}, nil
 }
 
-// QuestionAnswer ends a question. The session gets the answer as an owner input in its DM, so its reply goes there too.
+// QuestionAnswer ends a question. The session gets the answer as an owner input where the owner gave it, so its reply goes there too.
 func (s *Service) QuestionAnswer(ctx context.Context, caller contract.Principal, req contract.QuestionAnswerRequest) (contract.QuestionAnswerResponse, *contract.Error) {
 	if caller.Kind != contract.PrincipalOwner {
 		return contract.QuestionAnswerResponse{}, forbidden()
@@ -73,8 +73,15 @@ func (s *Service) QuestionAnswer(ctx context.Context, caller contract.Principal,
 	if err != nil {
 		return contract.QuestionAnswerResponse{}, failure(err)
 	}
-	home := contract.Conversation{Kind: contract.ConversationDM, Session: question.Session}
-	deliveries := tree.Deliveries(room.DeliveryInput{Event: event, Surface: contract.SurfaceDM, Recipients: []room.Recipient{{Session: question.Session, Explicit: true}}, Home: home})
+	surface, home := contract.SurfaceDM, contract.Conversation{Kind: contract.ConversationDM, Session: question.Session}
+	switch {
+	case req.Home == (contract.Conversation{}) || req.Home == home:
+	case req.Home == (contract.Conversation{Kind: contract.ConversationFeed}):
+		surface, home = contract.SurfaceFeed, req.Home
+	default:
+		return contract.QuestionAnswerResponse{}, invalid("answer in the room feed or in the session's DM")
+	}
+	deliveries := tree.Deliveries(room.DeliveryInput{Event: event, Surface: surface, Recipients: []room.Recipient{{Session: question.Session, Explicit: true}}, Home: home})
 	if err := s.store.AnswerQuestion(ctx, question.ID, text, event, deliveries); err != nil {
 		return contract.QuestionAnswerResponse{}, failure(err)
 	}
