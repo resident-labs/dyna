@@ -82,6 +82,28 @@ text(output, exit_code, await tools.ls({}))`, "needle /shims\n 3 a.txt\n[exit 0]
 	}
 }
 
+// A function refuses an argument it doesn't take and says what it does take, before it does anything. A command meant for
+// another host or folder must not run here.
+func TestScriptRefusesUnknownArguments(t *testing.T) {
+	b := newAgentScriptBox(t)
+	for _, field := range []string{"host", "cwd"} {
+		b.want(`await tools.bash({ command: "touch ran", `+field+`: "local" })`, `tools.bash: unknown field "`+field+`". It takes {`, "command: string", "timeout?", "[exit 1]")
+	}
+	for _, call := range []string{`read({ path: "a" `, `write({ path: "ran", content: "" `, `edit({ path: "a", edits: [{ oldText: "a", newText: "b" }] `, `grep({ pattern: "a" `, `find({ pattern: "a" `, `ls({ path: "." `} {
+		b.want("await tools."+call+`, elsewhere: true })`, `unknown field "elsewhere". It takes {`, "[exit 1]")
+	}
+	if _, err := os.Stat(filepath.Join(b.scope.Dir, "ran")); err == nil {
+		t.Fatal("a refused call ran")
+	}
+	// Edit still takes the other shape models send.
+	b.want(`await tools.write({ path: "a", content: "one" }); await tools.edit({ path: "a", oldText: "one", newText: "two" }); text(await tools.read({ path: "a" }))`, "two\n[exit 0]")
+
+	// A session's bash does take both.
+	b.scope = contract.ToolScope{Dir: b.dir}
+	b.want(`text((await tools.bash({ command: "pwd", cwd: "/", description: "Where" })).output)`, "/\n")
+	b.want(`await tools.job({ action: "list", elsewhere: true })`, `unknown field "elsewhere"`)
+}
+
 // Nothing wakes a workflow agent, so its script ends inside its call, however long it takes, and leaves no job.
 func TestAgentScriptRunsToItsEnd(t *testing.T) {
 	b := newAgentScriptBox(t)

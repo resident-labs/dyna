@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -560,6 +561,9 @@ var workspaceReturns = map[string]string{
 func workspaceFunctions(files compute.Dispatcher, scope contract.ToolScope) []scriptFunction {
 	var functions []scriptFunction
 	for _, tool := range compute.Tools(files, scope.Worker, scope.Tools) {
+		arguments := schemaArguments(tool.Parameters)
+		var schema struct{ Properties map[string]json.RawMessage }
+		_ = json.Unmarshal(tool.Parameters, &schema) // our own tools' schemas
 		description := tool.Description
 		if tool.Name == "bash" {
 			where := "in your box, or on another machine with host,"
@@ -568,10 +572,20 @@ func workspaceFunctions(files compute.Dispatcher, scope contract.ToolScope) []sc
 			}
 			description = "Runs a command with bash " + where + " and waits until it ends. A failed command doesn't throw, so check exit_code."
 		}
-		functions = append(functions, scriptFunction{Name: "tools." + tool.Name, Description: description, Arguments: schemaArguments(tool.Parameters), Returns: workspaceReturns[tool.Name], run: func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error) {
+		functions = append(functions, scriptFunction{Name: "tools." + tool.Name, Description: description, Arguments: arguments, Returns: workspaceReturns[tool.Name], run: func(ctx context.Context, r *scriptRun, args json.RawMessage) (any, error) {
 			args, err := sandboxmcp.Arguments(tool, args)
 			if err != nil {
 				return nil, err
+			}
+			// The tools ignore what they don't know, so a command meant for another host or folder would run here.
+			var given map[string]json.RawMessage
+			if err := json.Unmarshal(args, &given); err != nil {
+				return nil, err
+			}
+			for _, name := range slices.Sorted(maps.Keys(given)) {
+				if schema.Properties[name] == nil {
+					return nil, fmt.Errorf("unknown field %q. It takes %s", name, arguments)
+				}
 			}
 			switch tool.Name {
 			case "bash":
