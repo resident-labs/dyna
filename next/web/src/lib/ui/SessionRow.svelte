@@ -9,15 +9,15 @@
   // color in that line, and the failure's reason truncates first. mark names the dot when it stands for more than
   // the row, such as a failure in a folded subtree: then dot is that subtree's status, while state and the line stay
   // the row's own. progress is how far its list is.
-  let { name, root, state = "idle", dot = state, line, mark, progress }: {
-    name: string; root: boolean; state?: Status; dot?: Status; line: string; mark?: string; progress?: Progress;
+  let { name, state = "idle", dot = state, line, mark, progress }: {
+    name: string; state?: Status; dot?: Status; line: string; mark?: string; progress?: Progress;
   } = $props();
   // A name whose hue sits next to its status color would read as status, so it shows in the text color instead.
   const statusHues = { waiting: 70, failed: 25, working: 150 };
   let quiet = $derived([state, dot].some(status => status !== "idle" && status !== "background" && Math.abs(((hue(name) - statusHues[status] + 540) % 360) - 180) < 30));
 </script>
 
-<SessionFace {name} {root} {dot} {mark} />
+<SessionFace {name} {dot} {mark} />
 <span class="who"><span class="head"><span class="name" class:quiet style:--hue={hue(name)}>{name}</span>{#if progress}<span class="progress" title={`${progress.done} of ${progress.total} steps done`}>{progress.done}/{progress.total}</span>{/if}</span>
   {#if line || state === "failed"}<span class="line" title={line} class:split={state === "failed"}>{#if state === "failed"}<StatusPill tone="failed" word label="Failed" />{#if line}<span class="reason">{`\u00a0· ${line}`}</span>{/if}{:else}{line}{/if}</span>{/if}</span>
 

@@ -30,7 +30,7 @@
   // offers Try again.
   const requests = new SvelteMap<string, { title: string; body: string; by: Principal; target: Card["target"]; expires?: string }>();
   const questions = new SvelteMap<string, Question>();
-  const sessions = new SvelteMap<string, { name: string; root: boolean; room: string }>();
+  const sessions = new SvelteMap<string, { name: string; room: string }>();
   // Requester IDs a session.list answered for; one it did not name is a closed session.
   const answered = new SvelteSet<string>();
   // Rooms whose session.list answered.
@@ -45,7 +45,7 @@
     void list().then(answer => keep(answer, fresh), () => { for (const id of fresh) asked.delete(id); failed = true; });
   }
   const keepSessions = (room: string) => (list: SessionListResponse, fresh: string[]) => {
-    for (const item of list.sessions ?? []) sessions.set(item.id, { name: item.name, root: !item.parent, room });
+    for (const item of list.sessions ?? []) sessions.set(item.id, { name: item.name, room });
     for (const id of fresh) answered.add(id);
     listed.add(room);
   };
@@ -68,10 +68,10 @@
     [...sets.get(room.id) ?? []].flatMap(id => { const value = known.get(id); return value === undefined ? [] : [{ id, room, value }]; }));
   // A request shows once its requester is named, as in the Requests panel. One decided here stays out while its event comes.
   const named = <T,>(row: T, by: Principal) => {
-    if (by.kind !== "session" || !by.session) return [{ ...row, who: by.kind === "owner" ? "you" : "Dyna", root: false }];
+    if (by.kind !== "session" || !by.session) return [{ ...row, who: by.kind === "owner" ? "you" : "Dyna" }];
     const session = sessions.get(by.session);
     if (!session && !answered.has(by.session)) return [];
-    return [{ ...row, who: session?.name ?? "A closed session", root: session?.root ?? false }];
+    return [{ ...row, who: session?.name ?? "A closed session" }];
   };
   let waiting = $derived(rows(attention.waiting, requests).filter(row => !decided.has(row.id)).flatMap(row => named(row, row.value.by)));
   let asking = $derived(rows(attention.questions, questions).filter(row => !decided.has(row.id)).flatMap(row => named(row, { kind: "session", session: row.value.session })));
@@ -202,8 +202,8 @@
     <div class="list">{#each groups as { room, count } (room.id)}<a class="item fold" href={roomHref(room.id)} onclick={event => { navigate(event); if (event.defaultPrevented) onrequests(); }}>
       <Icon name="chevron" /><Avatar kind="room" name={room.name} label={initials.get(room.name)} size={28} />
       <span class="lines"><span class="title">{room.name}</span><span class="line">{count} waiting</span></span></a>
-    {:else}{#each waiting as { id, room, value, who, root } (id)}{@const soon = expiryTime(value.expires) - now < 5 * 60_000}{@const line = requestLine(value)}<div class="item request">
-      <Avatar kind={value.by.kind} name={who} label={value.by.session ? sessionInitials.get(value.by.session) : undefined} {root} size={28} />
+    {:else}{#each waiting as { id, room, value, who } (id)}{@const soon = expiryTime(value.expires) - now < 5 * 60_000}{@const line = requestLine(value)}<div class="item request">
+      <Avatar kind={value.by.kind} name={who} label={value.by.session ? sessionInitials.get(value.by.session) : undefined} size={28} />
       <!-- The title is the phrase after the asker's name, as on the request card. The body's first line says who gets what for how long, so Approve never hides it; only a line that does not name the host gives way to the host. -->
       <span class="lines"><span class="title"><b class="who">{who}</b> {value.title}</span>
         <span class="line">{#if line.named}{line.text}<code>{line.named}</code>{clause(line.after)}{" · "}{:else if value.target.kind === "host"}on <code>{value.target.name}</code>{" · "}{:else if value.body}{clause(value.body)}{" · "}{:else if value.target.kind !== "room"}on {value.target.kind} {value.target.name}{" · "}{/if}{room.name}{#if value.expires}{" · "}
@@ -212,8 +212,8 @@
       <span class="acts">{#if attention.can("admin")}<button type="button" class="approve" disabled={deciding.has(id)} onclick={event => void decide(id, `${who} ${value.title}`, true, event.currentTarget.closest(".request") ?? event.currentTarget)}>Approve</button>
         <button type="button" disabled={deciding.has(id)} onclick={event => void decide(id, `${who} ${value.title}`, false, event.currentTarget.closest(".request") ?? event.currentTarget)}>Deny</button>{/if}
         <a class="open" href={roomHref(room.id)} onclick={event => { navigate(event); if (event.defaultPrevented) onrequests(); }}>Open</a></span></div>{/each}
-      {#each asking as { id, room, value, who, root } (id)}<div class="item request question">
-        <Avatar kind="session" name={who} label={sessionInitials.get(value.session)} {root} size={28} />
+      {#each asking as { id, room, value, who } (id)}<div class="item request question">
+        <Avatar kind="session" name={who} label={sessionInitials.get(value.session)} size={28} />
         <span class="lines"><span class="title"><b class="who">{who}</b> asks</span><span class="line asked">{value.text}</span>{#if value.meanwhile}<span class="line plan">{questionPlan(value)}</span>{/if}<span class="line">{room.name}<a class="inline-open" href={`${roomHref(room.id)}/s/${encodeURIComponent(value.session)}`} onclick={navigate}>Open</a></span></span>
         <span class="acts"><a class="open" href={`${roomHref(room.id)}/s/${encodeURIComponent(value.session)}`} onclick={navigate}>Open</a></span>
         {#if attention.can("operate")}<div class="reply"><QuestionAnswer {id} name={who} onanswered={() => { decided.set(id, `Answered · ${who}`); }} /></div>{/if}</div>{/each}{/each}

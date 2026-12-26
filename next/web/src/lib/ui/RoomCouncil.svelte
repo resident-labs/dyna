@@ -9,7 +9,6 @@
   import SoulEditor from "./SoulEditor.svelte";
   import WrapText from "./WrapText.svelte";
   // The sessions that run a room, in its settings: who they are, each one's SOUL.md, and who joins or leaves.
-  // A room with one member is run by root as ever, and a second member makes a council.
   let { room, operate }: { room: string; operate: boolean } = $props();
 
   let members: SessionSummary[] = $state([]);
@@ -45,11 +44,11 @@
   </form>
 {/snippet}
 
-<div class="section"><strong class="head">{members.length > 1 ? "Council" : "Run by"}</strong>
+<div class="section"><strong class="head">Council</strong>
   {#if members.length > 1}<p class="small muted">These members run the room as equals. @council reaches whichever one is free.</p>{/if}
   <ul>
     {#each members as member (member.id)}
-      <li><Avatar kind="session" name={member.name} root size={24} />
+      <li><Avatar kind="session" name={member.name} size={24} />
         <span class="who"><span><strong>{member.name}</strong> <small>{member.profile}</small></span>
           {#if member.soul}<div class="muted"><FoldRow>{#snippet head()}<WrapText text={member.soul ?? ""} />{/snippet}</FoldRow></div>{/if}</span>
         {#if operate}<span class="buttons"><button type="button" class="btn" onclick={() => { editing = member; }}>Edit</button>

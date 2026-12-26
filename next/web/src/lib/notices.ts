@@ -288,7 +288,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     // Subscribers hear of server events; no row shows them.
     case "discord.member.joined": case "discord.member.left": case "discord.channel.created": case "discord.channel.updated": case "discord.channel.deleted": case "discord.role.created": case "discord.role.updated": case "discord.role.deleted": return undefined;
     case "grant.expired": return say("request", "A host execution grant expired");
-    // The owner reads this feed; a room's root may also pause it.
+    // The owner reads this feed; a council member may also pause it.
     case "room.paused": case "room.resumed": return say("room", `${event.from.session ? name(event.from.session) : "You"} ${event.type === "room.paused" ? "paused" : "resumed"} the room`, { row: true });
     case "host.switches_changed": {
       const { host, agents, ci } = event.body;

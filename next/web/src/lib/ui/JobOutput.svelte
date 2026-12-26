@@ -8,7 +8,7 @@
   // command capped at 3 lines, then the output, which scrolls in its own pane. A dock tab shows it; on a phone a
   // full-height sheet does, with Back. job is undefined until the session's watch sends it.
   let { session, job, label, onback }: {
-    session: { name: string; root: boolean }; job?: ShellJob; label: string; onback?: () => void;
+    session: { name: string; }; job?: ShellJob; label: string; onback?: () => void;
   } = $props();
 
   let bad = $derived(job !== undefined && failed(job));
@@ -71,7 +71,7 @@
       <h3>{label}</h3>
       {#if job}<button type="button" class="mini" onclick={() => void copy()}><Icon name={copied === "yes" ? "check" : "copy"} size={14} />{copied === "yes" ? "Copied" : copied === "failed" ? "Could not copy" : "Copy command"}</button>{/if}</div>
     {#if job}
-      <p class="meta"><Avatar kind="session" name={session.name} root={session.root} size={16} /><span>{session.name}</span><span class="sep">·</span>
+      <p class="meta"><Avatar kind="session" name={session.name} size={16} /><span>{session.name}</span><span class="sep">·</span>
         <span class:bad>{cause}{time ? ` after ${time}` : ""}</span><span class="sep">·</span>
         <time datetime={job.started}>{new Date(job.started).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time></p>
       <code class="command" class:whole><span bind:this={block}>{job.command}</span></code>

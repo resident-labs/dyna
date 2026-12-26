@@ -12,9 +12,9 @@
   import { ShellWatches, type ShellJob } from "../shell.ts";
   import { wholeTabs } from "../strip.ts";
   // Tabs are app-wide, including Home. The conversation's work bar stays docked independently.
-  type Session = { id: string; name: string; root: boolean };
+  type Session = { id: string; name: string };
   let { homePicker, phone, mainHeight, element = $bindable(), onempty }: { homePicker: boolean; phone: boolean; mainHeight: number; element?: HTMLElement; onempty: () => void } = $props();
-  type Tab = { key: number; label: string; root: boolean; input?: boolean; exited?: { code?: number } } & ({ target: TerminalTarget } | { session: Session; job: string });
+  type Tab = { key: number; label: string; input?: boolean; exited?: { code?: number } } & ({ target: TerminalTarget } | { session: Session; job: string });
   type Pane = { focus(): void; key?: TermPane["key"] };
   let tabs: Tab[] = $state([]);
   let active = $state(0);
@@ -41,7 +41,7 @@
   export function openJob(session: Session, job: ShellJob) {
     const tab = tabs.find(item => "job" in item && item.session.id === session.id && item.job === job.job);
     if (tab) { void show(tab.key); return; }
-    tabs.push({ key: next++, label: jobTitle(job), root: session.root, session, job: job.job });
+    tabs.push({ key: next++, label: jobTitle(job), session, job: job.job });
     void show(tabs[tabs.length - 1].key);
   }
 
@@ -58,18 +58,18 @@
   // Whether the session has a shell open, for the DM's pressed Terminal button.
   export const hasShell = (id: string) => liveShell(id) !== undefined;
   // The DM's Terminal button: it shows the session's shell, or opens one. The picker always opens a new one.
-  export function shell(id: string, name: string, root: boolean) {
+  export function shell(id: string, name: string) {
     const tab = liveShell(id);
-    if (tab) void show(tab.key); else newShell({ box: id }, name, root);
+    if (tab) void show(tab.key); else newShell({ box: id }, name);
   }
-  export function newShell(target: TerminalTarget, label: string, root = false) {
-    tabs.push({ key: next++, target, label, root });
+  export function newShell(target: TerminalTarget, label: string) {
+    tabs.push({ key: next++, target, label });
     void show(tabs[tabs.length - 1].key);
   }
   // A new shell for an exited tab reopens its target under a new key, so its pane starts over.
   function renew(tab: Tab & { target: TerminalTarget }) {
     const index = tabs.findIndex(item => item.key === tab.key);
-    tabs[index] = { key: next++, target: tab.target, label: tab.label, root: tab.root };
+    tabs[index] = { key: next++, target: tab.target, label: tab.label };
     void show(tabs[index].key);
   }
   // Focus moves to the tab that takes the closed one's place, or out of the dock when none is left.
@@ -124,7 +124,7 @@
 <svelte:document onvisibilitychange={() => { visible = document.visibilityState === "visible"; }} />
 
 {#snippet tabList(list: Tab[])}{#each list as tab (tab.key)}{@const job = jobOf(tab)}{@const off = !shownTabs.includes(tabs.indexOf(tab))}<span class="tab" class:active={tab.key === active} class:off>
-  <button type="button" role="tab" aria-selected={tab.key === active} onclick={() => void show(tab.key)}>{#if "target" in tab && "box" in tab.target}<Avatar kind="session" name={tab.label} root={tab.root} size={16} />
+  <button type="button" role="tab" aria-selected={tab.key === active} onclick={() => void show(tab.key)}>{#if "target" in tab && "box" in tab.target}<Avatar kind="session" name={tab.label} size={16} />
     {:else if job && failed(job)}<StatusPill tone="failed" dot label="Failed" />{/if}<span class="label">{tab.label}{"target" in tab ? " shell" : ""}</span>
     {#if tab.exited}<span class="muted">exited{tab.exited.code === undefined ? "" : ` ${tab.exited.code}`}</span>{/if}</button>
   <button type="button" class="x" aria-label={`Close ${tab.label}`} title="Close" onclick={() => void close(tab.key)}><Icon name="close" size={12} /></button></span>{/each}{/snippet}
@@ -134,7 +134,7 @@
   {#snippet header()}
     {#if full && shown}
       <button type="button" aria-label="Back" title="Back" onclick={() => { full = false; }}><Icon name="backChevron" /></button>
-      {#if "target" in shown && "box" in shown.target}<Avatar kind="session" name={shown.label} root={shown.root} size={16} />{:else if jobOf(shown) && failed(jobOf(shown)!)}<StatusPill tone="failed" dot label="Failed" />{/if}
+      {#if "target" in shown && "box" in shown.target}<Avatar kind="session" name={shown.label} size={16} />{:else if jobOf(shown) && failed(jobOf(shown)!)}<StatusPill tone="failed" dot label="Failed" />{/if}
       <strong class="full-title">{shown.label}{"target" in shown ? " shell" : ""}</strong>
       <button type="button" aria-label={`Close ${shown.label}`} title="Close" onclick={() => void close(shown!.key)}><Icon name="close" /></button>
     {:else}

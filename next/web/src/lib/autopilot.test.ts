@@ -27,13 +27,13 @@ test("Autopilot turns every kind on, and off again once they all are", () => {
 
 test("the page lists only the three kinds the engine has", () => {
   assert.deepEqual(rootApprovals.map(item => item.kind), ["addons", "hosts", "pools"]);
-  assert.equal(rootApprovals.find(item => item.kind === "hosts")?.label, "Root changes room host rules");
+  assert.equal(rootApprovals.find(item => item.kind === "hosts")?.label, "Council changes room host rules");
 });
 
 test("Autopilot asks, naming all three and the cost of pools, before turning on, and asks nothing to turn off", () => {
   const ask = autopilotConfirm(room(["hosts"]));
   assert.ok(ask);
-  for (const item of rootApprovals) assert.ok(ask.message.includes(item.label.replace(/^Root /, "")), item.label);
+  for (const item of rootApprovals) assert.ok(ask.message.includes(item.label.replace(/^Council /, "")), item.label);
   assert.match(ask.note, /cost money/);
   assert.equal(autopilotConfirm(room(["addons", "hosts", "pools"])), undefined);
 });

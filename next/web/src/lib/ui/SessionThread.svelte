@@ -406,7 +406,7 @@
   {#if !before || !sameDay(before, at)}<p class="day">{dayLabel(at, clock())}</p>{/if}
 {/snippet}
 
-{#if mediaIndex !== undefined}<MediaViewer room={store.room} items={media} initial={mediaIndex} name={mediaName} root={mediaRoot} onclose={() => mediaIndex = undefined} onjump={jumpMedia} />{/if}
+{#if mediaIndex !== undefined}<MediaViewer room={store.room} items={media} initial={mediaIndex} name={mediaName} onclose={() => mediaIndex = undefined} onjump={jumpMedia} />{/if}
 
 <div class="thread-frame" bind:clientWidth={frameWidth}>
 {#if frameWidth >= 880 && turns.length > 5}<TimelineMinimap turns={minimapTurns} current={currentTurn} onselect={(id) => scroller.querySelector<HTMLElement>(`article[data-turn="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" })} />{/if}
@@ -465,7 +465,7 @@
         {#if operate && (row.label === "Failed" || row.label === "Could not start")}<BoxRestart {session} name={sender("session", session)} onclosed={() => {}} />{/if}</div>
     {/if}
     <!-- A question waits at the end of the thread. Once answered, it is part of the input that answer becomes. -->
-    {#each asking as question (question.id)}<div class="question"><QuestionCard {question} dm={session} name={sender("session", session)} root={!store.sessions.get(session)?.parent} {operate} /></div>{/each}
+    {#each asking as question (question.id)}<div class="question"><QuestionCard {question} dm={session} name={sender("session", session)} {operate} /></div>{/each}
     {#each decided as request (request.id)}<div class="question"><RequestCard {admin} {request} {store} {now} /></div>{/each}
     {#each requesting as request (request.id)}<div class="question"><RequestCard {admin} {request} {store} {now} feed /></div>{/each}
     {#if waitingSince}{@render dayMark(waitingSince, turns.at(-1)?.started)}{/if}

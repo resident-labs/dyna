@@ -150,7 +150,7 @@
               {:else if group.item.kind === "compaction"}<p class="muted">{compactionNote(group.item)}</p>
               {:else if group.item.kind === "too_large"}<p class="muted">This item is too large to show.</p>{/if}
             {/each}
-            {#if mediaIndex !== undefined && media[mediaIndex]}<MediaViewer items={media} initial={mediaIndex} name={() => node.label} root={() => false} room={run.room} onclose={() => mediaIndex = undefined} />{/if}
+            {#if mediaIndex !== undefined && media[mediaIndex]}<MediaViewer items={media} initial={mediaIndex} name={() => node.label} room={run.room} onclose={() => mediaIndex = undefined} />{/if}
             {#if fallback}<Markdown rhythm="thread" {source} text={fallback} />{/if}
             {#if result && "json" in result}<section><h3>Result</h3><PostData value={result.json} /></section>{/if}
             {@render failure()}

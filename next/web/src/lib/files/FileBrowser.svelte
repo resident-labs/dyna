@@ -39,7 +39,7 @@
 </script>
 
 {#if preview}
-  <MediaViewer {...preview} {room} name={() => ""} root={() => false} {onclose}
+  <MediaViewer {...preview} {room} name={() => ""} {onclose}
     onjump={onjump && "source" in request ? () => onjump(request.source.key) : undefined}
     onback={listing ? path => { restore = path; preview = undefined; } : undefined} />
 {:else if failed || showList}

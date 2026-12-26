@@ -1,12 +1,12 @@
 import type { RoomSetRequest, RoomSummary, RootApproval } from "./contract.gen.ts";
 import type { Chip } from "./settings-list.ts";
 
-// The safeguards a room's root can take over from the owner, in the order the page shows them (spec 3.5). short heads the
+// The safeguards a room's council can take over from the owner, in the order the page shows them (spec 3.5). short heads the
 // list's column and names the kind in a narrow row; the label and the note show once, in a room's detail.
 export const rootApprovals: readonly { kind: RootApproval; label: string; short: string; note: string }[] = [
-  { kind: "addons", label: "Root approves global add-ons", short: "Add-ons", note: "Skills, Pi packages and MCP servers a session asks to add for every room." },
-  { kind: "hosts", label: "Root changes room host rules", short: "Host rules", note: "Which hosts this room's new boxes may go to." },
-  { kind: "pools", label: "Root adds node pools", short: "Pools", note: "New machines from a node pool. Pools run scripts that can cost money." },
+  { kind: "addons", label: "Council approves global add-ons", short: "Add-ons", note: "Skills, Pi packages and MCP servers a session asks to add for every room." },
+  { kind: "hosts", label: "Council changes room host rules", short: "Host rules", note: "Which hosts this room's new boxes may go to." },
+  { kind: "pools", label: "Council adds node pools", short: "Pools", note: "New machines from a node pool. Pools run scripts that can cost money." },
 ];
 
 // Whether the owner has turned a kind on for the room. The engine lists the kinds that are on.
@@ -26,7 +26,7 @@ export const autopilotRequest = (room: RoomSummary) => request(room, () => !auto
 // What the Autopilot button asks before it turns the kinds on: the owner reads each one, and what pools can cost. Turning them off asks nothing.
 export const autopilotConfirm = (room: RoomSummary) => autopilotOn(room) ? undefined : {
   title: `Turn on Autopilot for ${room.name}?`,
-  message: `The root of ${room.name} will decide these requests, and you still can: ${rootApprovals.map(item => item.label.replace(/^Root /, "")).join("; ")}.`,
+  message: `The council of ${room.name} will decide these requests, and you still can: ${rootApprovals.map(item => item.label.replace(/^Council /, "")).join("; ")}.`,
   note: "Node pools run scripts that can cost money.",
   action: "Turn on Autopilot",
 };

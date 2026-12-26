@@ -48,7 +48,7 @@
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") { event.preventDefault(); void submit(); }
   }}>
     <h1>{first ? "Create your first room" : "Create a room"}</h1>
-    <p class="intro">Each room is one feed with its own root session. Root starts as soon as the room exists.</p>
+    <p class="intro">Each room has one chat and a council of agents that runs it. The first member starts as soon as the room exists, and you can add more.</p>
     {#if !created}
       <div class="field">
         <label for="room-name">Name</label>
@@ -57,7 +57,7 @@
           {#if attempted && problem}{problem}{:else if trimmedName}Agents address it as <span class="mono">#{trimmedName}</span>.{:else}Use letters, digits, dots, underscores or hyphens.{/if}
         </span>
       </div>
-      <ProfileSelector bind:value={profile} label="Root profile" />
+      <ProfileSelector bind:value={profile} label="First member's profile" />
     {/if}
     <div class="field">
       <label for="room-repo">Repository <span>· optional</span></label>

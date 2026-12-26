@@ -174,8 +174,6 @@
   const recipients = ({ to, rooms = [] }: Extract<Row, { kind: "post" }>) => [
     ...to.filter(target => !rooms.length || !target.session || store.names.has(target.session)).map(author),
     ...rooms.map(id => roomName(id) ?? "another room")].join(", ");
-  // The root session is the open session with no parent.
-  const root = (session?: string) => { const open = session ? store.sessions.get(session) : undefined; return open !== undefined && !open.parent; };
   // Request expiry times refresh each half minute; this reads nothing from the engine.
   let now = $state(Date.now());
   onMount(() => {
@@ -264,7 +262,7 @@
 
 <svelte:window onkeydown={event => { if (event.key === "Escape" && !event.defaultPrevented) clearNew(); }} />
 
-{#if mediaIndex !== undefined}<MediaViewer room={store.room} items={media} initial={mediaIndex} {name} {root} onclose={() => mediaIndex = undefined} onjump={jumpMedia} />{/if}
+{#if mediaIndex !== undefined}<MediaViewer room={store.room} items={media} initial={mediaIndex} {name} onclose={() => mediaIndex = undefined} onjump={jumpMedia} />{/if}
 
 {#if short && view.hasOlder}
   <button type="button" class="jump" onclick={older}>Show older posts</button>
@@ -273,25 +271,25 @@
   <VirtualList bind:this={list} {items} key={item => item.key} label="Feed" {estimate} follow={view.atPresent} bind:element
     onstart={() => void view.loadOlder(() => list?.scrollSettled() ?? Promise.resolve())} onend={() => void view.loadNewer()} onbottom={shown => { if (shown) markRead(); }}>
     {#snippet row(item: Item)}
-      {#if item.kind === "post"}<div class:ring={item.key === `p${ring}`}><PostRow receipts={receipts.get(Number(item.key.slice(1))) ?? []} linked={!item.source || hasRoom(item.source.room)} last={lastPosts.has(item.key)} room={store.room} {navigate} onmedia={position => openMedia(item.key, position)} row={item} belowNew={item.key === belowNew} author={item.discordAuthor ?? (item.source ? sourceLabel(item.source) : author(item.from))} to={home.kind === "dm" ? undefined : item.target ?? recipients(item)} root={root(item.from.session)}
+      {#if item.kind === "post"}<div class:ring={item.key === `p${ring}`}><PostRow receipts={receipts.get(Number(item.key.slice(1))) ?? []} linked={!item.source || hasRoom(item.source.room)} last={lastPosts.has(item.key)} room={store.room} {navigate} onmedia={position => openMedia(item.key, position)} row={item} belowNew={item.key === belowNew} author={item.discordAuthor ?? (item.source ? sourceLabel(item.source) : author(item.from))} to={home.kind === "dm" ? undefined : item.target ?? recipients(item)}
         onretry={id => void view.retry(id)} ondiscard={id => view.discard(id)} swipeDisabled={waiting?.at === item.at && waiting.author === author(item.from)} onforward={operate ? () => onforward({ author: item.source ? sourceLabel(item.source) : author(item.from), at: item.at, text: item.text, data: item.data, attachments: visibleAttachments(item.attachments, item.dataAttachment).map(({ file }) => file) }) : undefined} /></div>
       {:else if item.kind === "notice" && item.event.type === "hook.digest"}<details class="digest"><summary class="divider"><span>{notice(item.event, { name })?.line} · <time datetime={item.event.at}>{formatTime(item.event.at)}</time></span></summary>{#each item.event.body.events ?? [] as text}<pre>{text}</pre>{/each}{#if item.event.body.more}<pre>and {item.event.body.more} more</pre>{/if}</details>
       {:else if item.kind === "notice" && (item.event.type === "vote.asked" || item.event.type === "vote.closed")}<details class="digest"><summary class="divider vote"><span><b>{notice(item.event, { name })?.line}</b> · <time datetime={item.event.at}>{formatTime(item.event.at)}</time></span><span class="failure-chevron"><Icon name="chevron" size={12} /></span></summary>
         <div class="vote-text"><Markdown rhythm="thread" text={item.event.body.question} />{#if item.event.type === "vote.closed"}{#each item.event.body.answers ?? [] as answer (answer.session)}<Markdown rhythm="thread" text={voteAnswer(answer)} />{/each}{/if}</div></details>
       {:else if item.kind === "notice" && item.event.type === "session.restarted"}<div class="restart-warning"><span class="restart-mark"><StatusPill tone="warning" label="Box replaced" dot triangle /></span><p>{notice(item.event, { name })?.line} <time datetime={item.event.at}>{formatTime(item.event.at)}</time></p></div>
       {:else if item.kind === "notice"}<p class="divider"><span>{#if item.event.type === "engine.restarted"}<EngineRestartNotice event={item.event.body} />{:else}{notice(item.event, { name })?.line}{/if}{#if item.resumedAt}{" "}for {Math.round((Date.parse(item.resumedAt) - Date.parse(item.event.at)) / 60_000) < 1 ? "under a minute" : `${Math.round((Date.parse(item.resumedAt) - Date.parse(item.event.at)) / 60_000)} min`}{/if} · <time datetime={item.event.at}>{formatTime(item.event.at)}</time></span></p>
-      {:else if item.kind === "failed"}<FailedTurnRow row={item} author={name(item.session)} root={root(item.session)}
+      {:else if item.kind === "failed"}<FailedTurnRow row={item} author={name(item.session)}
         onseen={item.label === "Turn failed" ? () => store.see(home, item.seq) : undefined}>
         {#if canRestart(item)}<BoxRestart session={item.session} name={name(item.session)} {onclosed} />{/if}</FailedTurnRow>
       {:else if item.kind === "more-failures"}<div class="more-failures"><button type="button" aria-expanded={opened.has(item.key)} onclick={() => toggle(item.key)}>and {item.failures.length} more {item.failures.every(failure => failure.label === "Turn failed") ? `failed ${item.failures.length === 1 ? "turn" : "turns"}` : item.failures.length === 1 ? "failure" : "failures"} <time datetime={item.failures[0].at}>{item.failures.length > 1 ? timeSpan(item.failures[0].at, item.failures.at(-1)!.at) : formatTime(item.failures[0].at)}</time><span class="failure-chevron" class:open={opened.has(item.key)}><Icon name="chevron" size={14} /></span></button></div>
-        {#if opened.has(item.key)}{#each item.failures as failed (failed.key)}<FailedTurnRow row={failed} author={name(failed.session)} root={root(failed.session)} onseen={failed.label === "Turn failed" ? () => store.see(home, failed.seq) : undefined}>{#if canRestart(failed)}<BoxRestart session={failed.session} name={name(failed.session)} {onclosed} />{/if}</FailedTurnRow>{/each}{/if}
+        {#if opened.has(item.key)}{#each item.failures as failed (failed.key)}<FailedTurnRow row={failed} author={name(failed.session)} onseen={failed.label === "Turn failed" ? () => store.see(home, failed.seq) : undefined}>{#if canRestart(failed)}<BoxRestart session={failed.session} name={name(failed.session)} {onclosed} />{/if}</FailedTurnRow>{/each}{/if}
       <!-- The store knows every request that waited when the room opened and every later one. A request the window
         shows as waiting that the store lacks was decided outside the window, so it gets no buttons. -->
       {:else if item.kind === "request"}{@const live = store.requests.get(item.request.id)}
         <RequestCard {admin} request={live ?? item.request} gone={!live && item.request.state === "pending"} {store} {now} feed />
       <!-- A question the store no longer lists was settled outside the window, so it gets no answer box. -->
       {:else if item.kind === "question"}{@const live = store.questions.get(item.question.id)}
-        <QuestionCard feed question={live ?? (item.question.state === "pending" ? { ...item.question, state: "withdrawn" } : item.question)} name={name(item.question.session)} root={root(item.question.session)} {operate} />
+        <QuestionCard feed question={live ?? (item.question.state === "pending" ? { ...item.question, state: "withdrawn" } : item.question)} name={name(item.question.session)} {operate} />
       {:else if item.kind === "work"}<WorkRow row={item} {name} {opened} ontoggle={toggle} {transcripts} {transcriptOf} {onjobs} prs={store.prs} onmedia={openStep} />
       {:else if item.kind === "new"}<p class="new"><span>New</span></p>
       {:else if item.kind === "day"}<p class="day"><span>{dayLabel(item.at, Date.now())}</span></p>

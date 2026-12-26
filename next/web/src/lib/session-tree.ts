@@ -86,12 +86,12 @@ const folds: Record<Status, string> = { waiting: "A folded session waits for you
 export function sessionTree(sessions: SessionStarted[], own: Map<string, Status>, starting: (id: string) => boolean,
   focus: string | undefined, folded: ReadonlySet<string>, openIdle: ReadonlySet<string>): TreeRow[] {
   const council = sessions.filter(item => !item.parent);
-  // A room that several members run lists them first and then their crew, whose top level is whoever a member started.
-  const members = new Set(council.length > 1 ? council.map(item => item.session) : []);
+  // The council comes first and then its crew, whose top level is whoever a member started.
+  const members = new Set(council.map(item => item.session));
   const byId = new Map(sessions.map(item => [item.session, item]));
   const children = new Map<string | undefined, SessionStarted[]>();
   for (const item of sessions) {
-    const parent = item.parent && byId.has(item.parent) ? members.has(item.parent) ? "crew" : item.parent : undefined;
+    const parent = !item.parent ? undefined : byId.has(item.parent) && !members.has(item.parent) ? item.parent : "crew";
     const siblings = children.get(parent) ?? [];
     siblings.push(item);
     children.set(parent, siblings);
@@ -138,8 +138,7 @@ export function sessionTree(sessions: SessionStarted[], own: Map<string, Status>
       if (!hidden) walk(item.session, depth + 1);
     }
   }
-  if (!members.size) { walk(undefined, 0); return guided(rows); }
-  rows.push({ kind: "heading", label: "Council" });
+  if (council.length) rows.push({ kind: "heading", label: "Council" });
   for (const session of council) {
     const state = own.get(session.session) ?? "idle";
     rows.push({ kind: "session", session, depth: 0, parent: false, hidden: 0, state, dot: state });

@@ -143,7 +143,7 @@
               <span class="name">{#each marks(item.room.name, mode.query, Infinity) as part}{#if part.hit}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}</span>
               {#if item.room.paused || item.room.sessions !== undefined}<span class="sub">{item.room.paused ? "Paused" : ""}{item.room.paused && item.room.sessions !== undefined ? " · " : ""}{item.room.sessions !== undefined ? `${item.room.sessions} ${item.room.sessions === 1 ? "session" : "sessions"}` : ""}</span>{/if}
             {:else if item.kind === "session"}
-              <Avatar kind="session" name={item.session.name} root={item.session.root} size={22} />
+              <Avatar kind="session" name={item.session.name} size={22} />
               <span class="name">{#each marks(item.session.name, mode.query, Infinity) as part}{#if part.hit}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}</span>
               <span class="sub">{item.session.closed ? "Closed · " : item.session.working ? "Working · " : ""}{item.session.roomName}</span>
             {:else if item.kind === "action"}

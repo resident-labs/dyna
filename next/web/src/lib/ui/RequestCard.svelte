@@ -18,9 +18,7 @@
   const outcome: Record<OpState, string> = {
     pending: "", approved: "approved", running: "approved", denied: "denied", expired: "expired", withdrawn: "withdrawn", done: "approved", failed: "approved",
   };
-  // The root session is the open session with no parent.
   let open = $derived(request.by.session ? store.sessions.get(request.by.session) : undefined);
-  let root = $derived(open !== undefined && !open.parent);
   // The body's first line says what runs; the lines after it, such as the reason, are muted.
   let pending = $derived(request.state === "pending" && !gone);
   let [lead = "", ...rest] = $derived((request.card.body ?? "").split("\n"));
@@ -61,8 +59,8 @@
   }
 </script>
 
-{#snippet who()}<Avatar kind={request.by.kind} name={name(request.by)} {root} size={pending ? 24 : 20} />
-  <strong class={request.by.kind} class:root style:--hue={hue(name(request.by))}>{name(request.by)}</strong>
+{#snippet who()}<Avatar kind={request.by.kind} name={name(request.by)} size={pending ? 24 : 20} />
+  <strong class={request.by.kind} style:--hue={hue(name(request.by))}>{name(request.by)}</strong>
   <span class="title">{#if pending}{request.card.title}{#if named && !line.named} on <code>{named}</code>{/if}{:else}{asked}{/if}</span>{/snippet}
 
 {#snippet ask()}{#if line.named}{line.text}<code>{line.named}</code>{clause(line.after)}{:else}{clause(lead)}{/if}{/snippet}
@@ -123,7 +121,7 @@
   .top, .line { display: flex; align-items: center; gap: 8px; min-width: 0; }
   strong { flex: none; font-weight: 600; color: oklch(var(--id-name) var(--hue)); }
   strong.owner { color: var(--focus); }
-  strong.engine, strong.root { color: var(--text); }
+  strong.engine { color: var(--text); }
   .title { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
   /* Only the host is mono, as it is a name the owner may type. */
   code { font: 13px var(--mono); color: var(--text); }

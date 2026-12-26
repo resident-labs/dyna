@@ -2,16 +2,16 @@
 // is sent as typed; recipients are the mentions field. An @name is a mention when it starts the text or
 // follows a space or "(". A mention may end in punctuation ("@lead," is lead). Names inside `code`,
 // after a letter (an email), or of no open session stay plain text. Outside code, "\@" sends a plain "@".
-// Each name counts once. The engine resolves a bare name in the post's room. It reads @parent, @children
-// @siblings and @everyone as groups and @root as the room's root, so a session with a group name, or a session
-// named root that is not the room's root, gets no mention.
+// Each name counts once. The engine resolves a bare name in the post's room. It reads @parent, @children,
+// @siblings and @everyone as groups and @root as @council, so a session with one of these names gets no mention.
 import { mentionOf } from "./name-problem.ts";
-const groups = new Set(["council", "council-all", "parent", "children", "siblings", "everyone"]);
-export const mentionable = ({ name, parent }: { name: string; parent?: string }) => !groups.has(name) && !(name === "root" && parent);
+const groups = new Set(["root", "council", "council-all", "parent", "children", "siblings", "everyone"]);
+export const mentionable = ({ name }: { name: string }) => !groups.has(name);
 const opensName = (before: string | undefined) => !before || /[\s(]/.test(before);
 // The name an @ opens, given the character before it and the text after it. Empty when it opens none.
 export function mentionCandidate(before: string | undefined, after: string): string {
-  return opensName(before) ? /^[A-Za-z0-9._:-]+/.exec(after)?.[0] ?? "" : "";
+  // A name that goes on as a path, an address or a longer word is none, as in the engine.
+  return opensName(before) ? /^[A-Za-z0-9._:-]+(?![A-Za-z0-9._:/\\@+~=#%$-])/.exec(after)?.[0] ?? "" : "";
 }
 // A final dot can belong to the session itself. Never turn an exact name like
 // "everyone." into a broadcast by treating its dot as sentence punctuation.
@@ -41,7 +41,7 @@ export function mentionTargets(names: Iterable<[string, string]>, sessions: Read
 // The other rooms an @name can reach, as id by name. A name that an agent here has or had stays with the agent, as in the
 // engine, which would refuse the whole post for one that closed today.
 export function roomMentions(rooms: Iterable<{ id: string; name: string }>, own: string, here: Iterable<string>): Map<string, string> {
-  const held = new Set(["root", ...groups, ...[...here].map(name => name.toLowerCase())]);
+  const held = new Set([...groups, ...[...here].map(name => name.toLowerCase())]);
   return new Map([...rooms].filter(({ id, name }) => id !== own && !held.has(name.toLowerCase())).map(({ id, name }) => [name, id]));
 }
 // Both the composer and the send path consume the same ranges. Keep escaped @s
@@ -74,8 +74,7 @@ export function parseMentions(draft: string, sessions: Iterable<{ name: string; 
   const open = [...sessions];
   const names = new Set([...oldNames, ...open.filter(mentionable).map(({ name }) => name)].map(mentionOf));
   for (const name of rooms) names.add(name);
-  if (open.length) names.add("everyone");
-  if (open.filter(({ parent }) => !parent).length > 1) names.add("council").add("council-all").add("root");
+  if (open.length) names.add("everyone").add("council").add("council-all").add("root");
   const { text, hits } = draftMentions(draft, names);
   return { text: text.trim(), mentions: [...new Set(hits.map(hit => hit.name))] };
 }

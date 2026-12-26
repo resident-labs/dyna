@@ -7,9 +7,9 @@ test("a draft mentions open sessions by v1's rule, once each, and leaves other @
   const names = [{ name: "root" }, { name: "lead-web", parent: "s1" }, { name: "parent", parent: "s1" }];
   assert.deepEqual(parseMentions("@root, @lead-web please check (@root) and @lead-web.", names),
     { text: "@root, @lead-web please check (@root) and @lead-web.", mentions: ["root", "lead-web"] });
-  // The engine reads @parent as a group and @root as the room's root, so these stay plain text.
+  // The engine reads @parent as a group, which the owner has none of. @root is another word for @council.
   assert.deepEqual(parseMentions("ask @parent", names), { text: "ask @parent", mentions: [] });
-  assert.deepEqual(parseMentions("ask @root", [{ name: "root", parent: "s1" }]), { text: "ask @root", mentions: [] });
+  assert.deepEqual(parseMentions("ask @root or @council", [{ name: "Ada" }]).mentions, ["root", "council"]);
   assert.deepEqual(parseMentions("@ghost mail me@root.dev, see `@root` or \\@root", names),
     { text: "@ghost mail me@root.dev, see `@root` or @root", mentions: [] });
   assert.deepEqual(parseMentions("@root", names), { text: "@root", mentions: ["root"] });
@@ -25,7 +25,7 @@ test("a name counts in any letter case, and a renamed session's old name still r
 test("a shown name opens its open session, or a closed one the room still knows, and groups open nothing", () => {
   const names: [string, string][] = [["s1", "lead"], ["s2", "lead"], ["s3", "gone"], ["s4", "root"], ["s5", "parent"], ["s6", "root"]];
   const open = new Map([["s2", { name: "lead", parent: "s4" }], ["s4", { name: "root" }], ["s5", { name: "parent", parent: "s4" }], ["s6", { name: "root", parent: "s4" }]]);
-  assert.deepEqual(Object.fromEntries(mentionTargets(names, open)), { lead: "s2", gone: "s3", root: "s4" });
+  assert.deepEqual(Object.fromEntries(mentionTargets(names, open)), { lead: "s2", gone: "s3" });
 });
 
 test("the mention list opens on an @word that ends at the caret, by the mention rule", () => {
@@ -112,4 +112,9 @@ test("an agent here is offered before a room, unless the room's whole name is ty
   const items = [{ name: "ai", room: true }, { name: "Maine" }, { name: "Aiden" }];
   assert.deepEqual(matchMentions(items, "a").map(item => item.name), ["Aiden", "Maine", "ai"]);
   assert.equal(matchMentions(items, "ai")[0].name, "ai");
+});
+
+test("a name that goes on as a path, an address or a longer word is no mention", () => {
+  for (const text of ["@ai/src", "@ai\\\\src", "@ai+x", "@ai@host", "@ai=1", "@ai-tools"]) assert.deepEqual(parseMentions(text, [{ name: "Ada" }], [], ["ai"]).mentions, [], text);
+  for (const text of ["@ai", "@ai.", "(@ai)", "@ai's", "@ai, look"]) assert.deepEqual(parseMentions(text, [{ name: "Ada" }], [], ["ai"]).mentions, ["ai"], text);
 });

@@ -9,9 +9,9 @@
   import type { Point, Size, View } from "../zoom.ts";
   import { hasSource, mediaKind, mediaSrc, mediaStep, sourceToggle, type MediaItem } from "../media.ts";
 
-  let { items, initial, name, root, room, onclose, onjump, onback }: {
+  let { items, initial, name, room, onclose, onjump, onback }: {
     items: MediaItem[]; initial: number; name: (session: string) => string;
-    root: (session?: string) => boolean; room: string; onclose: () => void; onjump?: (key: string) => void; onback?: (path: string) => void;
+    room: string; onclose: () => void; onjump?: (key: string) => void; onback?: (path: string) => void;
   } = $props();
   const showFolder = sharedFolder();
   let imageFailed = $state(false);
@@ -102,7 +102,7 @@
   <div class="panel">
     <header>
       {#snippet identity()}
-        <Avatar kind={item.from.kind} name={author} root={root(item.from.session)} size={24} />
+        <Avatar kind={item.from.kind} name={author} size={24} />
         <span class="identity"><strong>{author}</strong><time datetime={item.at}>{formatTime(item.at)}</time></span>
       {/snippet}
       {#if item.sharedPath !== undefined}
