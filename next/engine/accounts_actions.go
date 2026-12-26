@@ -665,5 +665,5 @@ func (s *AccountActions) stopLastAccount(ctx context.Context, row store.Provider
 			return err
 		}
 	}
-	return st.ForgetStoppedAccount(ctx, row.Activation)
+	return st.ForgetStoppedAccount(ctx, row.Activation, s.service.now())
 }

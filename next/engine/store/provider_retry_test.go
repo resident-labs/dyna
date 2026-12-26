@@ -135,3 +135,36 @@ func TestProviderSwitchKeepsRetryWithoutProvenAccountChange(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoveLastAccountReleasesParkedRetry(t *testing.T) {
+	r := newHandoffRig(t)
+	r.computeHello("compute")
+	if err := r.s.AddAgyAccount(r.ctx, "old", "old", r.now); err != nil {
+		t.Fatal(err)
+	}
+	old := r.s.activateForTurn(t, contract.ProviderAgy, "old", r.now)
+	r.owner("work")
+	first, initial := r.dispatch("first", ConversationBinding{Harness: contract.HarnessAgy, Activation: old}, false)
+	r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, OneWake: true, ModelRetryAfterSeconds: 3600})
+	r.now = r.now.Add(time.Minute)
+	if err := r.s.HoldLastAccount(r.ctx, old, r.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.ProviderRuntimeStopped(r.ctx, old, r.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.ForgetStoppedAccount(r.ctx, old, r.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.RemoveAgyAccount(r.ctx, "old"); err != nil {
+		t.Fatal(err)
+	}
+	fresh := r.s.activateForTurn(t, contract.ProviderAgy, "new", r.now)
+	if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {
+		t.Fatal(err)
+	}
+	_, work := r.dispatch("second", ConversationBinding{Harness: contract.HarnessAgy, Activation: fresh}, false)
+	if len(work) != 1 || work[0].Seq != initial[0].Seq {
+		t.Fatalf("wrong work after removal: %+v", work)
+	}
+}

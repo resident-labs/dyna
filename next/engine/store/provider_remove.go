@@ -37,10 +37,14 @@ func (s *Store) HoldLastAccount(ctx context.Context, current private.Activation,
 }
 
 // ForgetStoppedAccount drops only the stopped generation. Never reset the generation sequence.
-func (s *Store) ForgetStoppedAccount(ctx context.Context, current private.Activation) error {
+func (s *Store) ForgetStoppedAccount(ctx context.Context, current private.Activation, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `DELETE FROM provider_activations WHERE provider=? AND account=? AND generation=? AND state=? AND live_account='' AND target=''`, current.Provider, current.Account, current.Generation, contract.ProviderHeld)
 		if err := noRows(result, err, ErrSwitchLost); err != nil {
+			return err
+		}
+		// No later switch can find this generation to release its parked inputs.
+		if err := releaseModelRetries(ctx, tx, now, true, &current.Generation); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM runtime_workers WHERE provider=? AND account=? AND activation=?", current.Provider, current.Account, current.Generation); err != nil {
