@@ -169,6 +169,20 @@ func TestATurnsLastMessageAlsoReachesWhomItNames(t *testing.T) {
 	}
 }
 
+func TestAChildAnswersALastMessageThatNamesIt(t *testing.T) {
+	k, helper := workerTalk(t)
+	child := addSession(t, k.s, k.ctx, k.room, k.caller, "checker")
+	k.say("m1", "@checker is it ready? @helper too", "stop", false)
+	k.end(contract.TurnCompleted, "@checker is it ready? @helper too")
+	for id, want := range map[contract.SessionID]contract.ReplyKind{child: contract.ReplyFinal, helper: contract.ReplyPost} {
+		var kind contract.ReplyKind
+		var target contract.SessionID
+		if err := k.s.store.Read().QueryRowContext(k.ctx, `SELECT d.reply_kind,d.reply_target_id FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_id=? AND e.type='turn.ended'`, id).Scan(&kind, &target); err != nil || kind != want || target != k.caller.Session {
+			t.Fatalf("%s: reply %s to %s, %v, want %s", id, kind, target, err, want)
+		}
+	}
+}
+
 func TestAMessageATurnWentOnAfterGoesOutThen(t *testing.T) {
 	k, helper := workerTalk(t)
 	k.say("m1", "@helper first", "stop", false)
