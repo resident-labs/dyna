@@ -74,9 +74,8 @@ export type SessionAction = "rename" | "move" | "stop" | "clear" | "restart" | "
 
 // The actions the engine takes for a session now. Root has no parent, so it stays where it is and stays open.
 // Any idle session can have its conversation cleared; a running or stopping turn must finish stopping first.
-// The engine keeps the name of a session called root.
-export function sessionActions(name: string, parent: string | undefined, stoppable: boolean, box?: BoxState, busy = stoppable): SessionAction[] {
-  return [...(name !== "root" ? ["rename"] as const : []), ...(parent ? ["move"] as const : []), ...(stoppable ? ["stop"] as const : !busy ? ["clear"] as const : []), ...(box === "failed" ? ["restart"] as const : []), ...(parent ? ["close"] as const : [])];
+export function sessionActions(parent: string | undefined, stoppable: boolean, box?: BoxState, busy = stoppable): SessionAction[] {
+  return ["rename", ...(parent ? ["move"] as const : []), ...(stoppable ? ["stop"] as const : !busy ? ["clear"] as const : []), ...(box === "failed" ? ["restart"] as const : []), ...(parent ? ["close"] as const : [])];
 }
 
 type Summary = { size: number; top: Status; quiet: boolean; inside: Status };
