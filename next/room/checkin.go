@@ -114,14 +114,14 @@ func Unfinished(steps []contract.TodoStep) (open []contract.TodoStep) {
 	return open
 }
 
-// waitingSince is when the first step that waits for something other than the user began to. waiting also counts those for the user.
+// waitingSince is when the first waiting step began to wait, if there is one.
 func waitingSince(steps []contract.TodoStep) (since time.Time, waiting bool) {
 	for _, step := range steps {
 		if step.State != contract.TodoWaiting {
 			continue
 		}
 		waiting = true
-		if !step.ForUser() && (since.IsZero() || step.Since.Before(since)) {
+		if since.IsZero() || step.Since.Before(since) {
 			since = step.Since
 		}
 	}
@@ -305,7 +305,7 @@ func (r TodoReport) ReportText(now time.Time, names map[contract.SessionID]strin
 			continue
 		}
 		for _, step := range s.Steps {
-			if step.State == contract.TodoWaiting && !step.ForUser() {
+			if step.State == contract.TodoWaiting {
 				lines = append(lines, fmt.Sprintf("%s has been waiting for %s on “%s”: %s", name, minutes(now.Sub(step.Since)), step.Text, sentence(step.For)))
 			}
 		}

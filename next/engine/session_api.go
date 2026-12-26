@@ -49,7 +49,7 @@ func checkSessionName(name string) *contract.Error {
 		return invalid("session name cannot be a session ID")
 	}
 	switch name {
-	case "root", "council", "parent", "children", "siblings", "everyone":
+	case "root", "council", "council-all", "parent", "children", "siblings", "everyone":
 		// room.ParseAddress reads these names as roles, so no one could mention the session by its name.
 		return invalid("session name " + name + " is reserved for a mention role")
 	}

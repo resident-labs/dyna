@@ -190,7 +190,7 @@
     <div class="mentions" class:profiles={commandMatches.length > 0} id="{id}-list" role="listbox" aria-label={commandMatches.length ? "Profiles" : "Sessions"}>
       <p class="head" aria-hidden="true">{commandMatches.length ? "Profiles" : "Sessions"}</p>
       {#each matches as session, i (session.name)}
-        {@const everyone = !commandMatches.length && (session.name === "everyone" || session.name === "council")}
+        {@const everyone = !commandMatches.length && (["everyone", "council", "council-all"].includes(session.name))}
         <button type="button" id="{id}-{i}" class="option" class:active={i === pick} role="option" aria-selected={i === pick} tabindex="-1"
           onmousedown={event => event.preventDefault()} onmousemove={() => { pick = i; }} onclick={() => void complete(session.name)}>
           {#if everyone}<span class="group"><Icon name="people" size={18} /></span>
@@ -228,7 +228,7 @@
   {#if problem || commandError}<p class="note" id="{id}-problem" role="status">{problem || commandError}</p>{/if}
   <div class="inputline">
   {#if mirror}
-    <div class="underlay" aria-hidden="true" bind:this={underlay}>{#each mirror as part}<span class:invalid={part.invalid} class:mention={part.name} class:everyone={part.name === "everyone"} style:--hue={part.name && hue(part.name)}>{part.text}</span>{/each}</div>
+    <div class="underlay" aria-hidden="true" bind:this={underlay}>{#each mirror as part}<span class:invalid={part.invalid} class:mention={part.name} class:everyone={["everyone", "council", "council-all"].includes(part.name ?? "")} style:--hue={part.name && hue(part.name)}>{part.text}</span>{/each}</div>
   {/if}
   <textarea class:mirrored={!!mirror} data-conversation-draft={commandContext ? "" : undefined} readonly={sending} disabled={commandBusy} aria-invalid={!!problem} aria-describedby={commandHint || problem || commandError ? [commandHint ? `${id}-command` : "", problem || commandError ? `${id}-problem` : ""].filter(Boolean).join(" ") : undefined} rows="2" aria-label={files ? "Message" : placeholder} bind:this={element} bind:value onkeydown={keydown} onpaste={paste} {placeholder}
     onscroll={() => { scrollTop = element?.scrollTop ?? 0; }} oninput={() => { dismissed = -1; track(); }} onclick={track} onkeyup={track} onblur={dismiss} onfocus={() => { dismissed = -1; if (commandContext && !profilesLoaded) void loadProfiles(); }}

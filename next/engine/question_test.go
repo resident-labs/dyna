@@ -75,6 +75,22 @@ func TestAskNeedsTheGrant(t *testing.T) {
 	}
 }
 
+func TestCouncilSharesAskOwnerGrant(t *testing.T) {
+	r := setupCouncil(t)
+	ask(t, r.s, r.ctx, r.b, "New member?")
+	if _, e := r.s.CouncilAdd(r.ctx, ari, contract.CouncilAddRequest{Room: r.room, Session: r.worker}); e != nil {
+		t.Fatal(e)
+	}
+	ask(t, r.s, r.ctx, r.worker, "Promoted member?")
+	if _, e := r.s.CouncilRemove(r.ctx, ari, contract.CouncilRemoveRequest{Session: r.a}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := r.s.QuestionAsk(r.ctx, as(r.a), contract.QuestionAskRequest{Text: "Former member?", Meanwhile: "the next item"}); e == nil || e.Code != contract.ErrNoGrant {
+		t.Fatalf("former member: %v", e)
+	}
+	ask(t, r.s, r.ctx, r.c, "After the original root left?")
+}
+
 func TestQuestionSurvivesAnEngineRestart(t *testing.T) {
 	dir := t.TempDir()
 	now := func() time.Time { return time.Unix(1000, 0) }
@@ -118,5 +134,29 @@ func TestQuestionSurvivesAnEngineRestart(t *testing.T) {
 	answer(t, after, ctx, q.ID, "yes")
 	if start := nextTurn(t, after, ctx, root); !strings.Contains(start.Inputs[0].Text, "yes") {
 		t.Fatalf("input: %+v", start.Inputs)
+	}
+}
+
+func TestAnAnswerInTheFeedIsRepliedToInTheFeed(t *testing.T) {
+	s, room, worker, ctx := setup(t)
+	grantAsk(t, s, ctx, room, worker)
+	feed, dm := contract.Conversation{Kind: contract.ConversationFeed}, contract.Conversation{Kind: contract.ConversationDM, Session: worker}
+	for _, tc := range []struct {
+		home    contract.Conversation
+		surface contract.Surface
+	}{{feed, contract.SurfaceFeed}, {dm, contract.SurfaceDM}, {contract.Conversation{}, contract.SurfaceDM}} {
+		q := ask(t, s, ctx, worker, "which one?")
+		if _, problem := s.QuestionAnswer(ctx, questionOwner, contract.QuestionAnswerRequest{ID: q.ID, Text: "the first", Home: tc.home}); problem != nil {
+			t.Fatal(problem)
+		}
+		var surface contract.Surface
+		if err := s.store.Read().QueryRowContext(ctx, "SELECT surface FROM deliveries WHERE to_id=? ORDER BY seq DESC LIMIT 1", worker).Scan(&surface); err != nil || surface != tc.surface {
+			t.Fatalf("answered in %+v, delivered in %q %v", tc.home, surface, err)
+		}
+	}
+	q := ask(t, s, ctx, worker, "which one?")
+	other := contract.Conversation{Kind: contract.ConversationDM, Session: "ses_other"}
+	if _, problem := s.QuestionAnswer(ctx, questionOwner, contract.QuestionAnswerRequest{ID: q.ID, Text: "no", Home: other}); problem == nil || problem.Code != contract.ErrInvalid {
+		t.Fatalf("another session's DM: %v", problem)
 	}
 }

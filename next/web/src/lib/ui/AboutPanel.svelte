@@ -11,7 +11,6 @@
   import SubscriptionsList from "./SubscriptionsList.svelte";
   import WrapText from "./WrapText.svelte";
   import { fromNow, fullTime } from "../feed.ts";
-  import { forUser, waitingFor } from "../todos.ts";
   import { call } from "../client.ts";
   import { confirmClear, confirmClose } from "../session-confirms.ts";
   import { serviceSummary } from "../services.ts";
@@ -139,7 +138,7 @@
   {#if steps.length}
     <section>
       <h3>Todos<span class="hold-count">{steps.filter(step => step.state === "done").length}/{steps.length}</span></h3>
-      <ul class="todo">{#each steps as step, index (index)}<li class:quiet={step.state === "done"} class:asks={forUser(step)}><span class="mark {step.state}" role="img" aria-label={marks[step.state]}>{#if step.state === "done"}<Icon name="check" size={14} />{/if}</span><div><WrapText text={step.text} />{#if step.state === "waiting"}<p class="when"><WrapText text={waitingFor(step)} /></p>{/if}</div></li>{/each}</ul>
+      <ul class="todo">{#each steps as step, index (index)}<li class:quiet={step.state === "done"}><span class="mark {step.state}" role="img" aria-label={marks[step.state]}>{#if step.state === "done"}<Icon name="check" size={14} />{/if}</span><div><WrapText text={step.text} />{#if step.state === "waiting"}<p class="when"><WrapText text={`Waiting for ${step.for ?? ""}`} /></p>{/if}</div></li>{/each}</ul>
     </section>
   {/if}
   {#if held.length || subs.count || svcs.count}
@@ -223,7 +222,6 @@
   .mark.doing::before { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
   .mark.waiting::before { border-style: dashed; }
   /* A step that waits for the user is the one thing here they have to do. */
-  .asks .mark, .asks .when { color: var(--attention); }
   a, button { padding: 0; border: 0; border-radius: 4px; background: none; color: var(--focus); font: inherit; text-decoration: none; cursor: pointer; }
   .endnote { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 12px; }
   .end-actions { display: flex; flex-wrap: wrap; gap: 4px 12px; }

@@ -254,7 +254,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			names[address.Name] = session.ID
 		}
 		ids, group := tree.Resolve(caller.Session, address, names)
-		explicit := !group || (caller.Kind == contract.PrincipalOwner && address.Kind == room.AddressEveryone)
+		explicit := !group || (caller.Kind == contract.PrincipalOwner && (address.Kind == room.AddressEveryone || address.Kind == room.AddressCouncil))
 		for _, target := range ids {
 			recipients = append(recipients, room.Recipient{Session: target, Explicit: explicit})
 			if _, seen := groupOnly[target]; !seen {

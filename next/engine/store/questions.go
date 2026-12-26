@@ -50,7 +50,9 @@ func (s *Store) AskQuestion(ctx context.Context, q contract.Question, event cont
 			return err
 		}
 		var granted bool
-		err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM grants WHERE kind=? AND to_kind=? AND to_id=? AND revoked_at IS NULL AND expired_at IS NULL)", contract.GrantAskOwner, contract.PrincipalSession, q.Session).Scan(&granted)
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM grants WHERE room=?1 AND kind=?2 AND to_kind=?3 AND `+sharedGrant("?4")+`
+			AND revoked_at IS NULL AND expired_at IS NULL AND (expires_at IS NULL OR expires_at>?5))`,
+			q.Room, contract.GrantAskOwner, contract.PrincipalSession, q.Session, q.Asked.UnixMilli()).Scan(&granted)
 		if err != nil {
 			return err
 		}

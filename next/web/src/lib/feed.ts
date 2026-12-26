@@ -1,6 +1,6 @@
 import { sourceLabel } from "./source.ts";
 import { showsPost, type FeedDepthFilter } from "./feed-depth.ts";
-import type { JSONData, Attachment, BoxState, Card, Conversation, Event, FailureCause, Principal, PrSummary, PostSource, WorkflowVia } from "./contract.gen.ts";
+import type { JSONData, Attachment, BoxState, Card, Conversation, Event, FailureCause, Principal, PrSummary, PostSource, Question, WorkflowVia } from "./contract.gen.ts";
 import type { BoxFailure } from "./status.ts";
 import type { PendingReason } from "./event.ts";
 import type { Request } from "./room.svelte.ts";
@@ -15,6 +15,7 @@ export type Row =
   // inputs are the events that woke the row's turns, as far as the window holds them.
   | { kind: "work"; key: string; events: Event[]; inputs: Event[]; failedSessions: string[]; until?: string }
   | { kind: "request"; key: string; at: string; request: Request }
+  | { kind: "question"; key: string; at: string; question: Question }
   | { kind: "day"; key: string; at: string }
   | { kind: "new"; key: string };
 
@@ -80,6 +81,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
   // first row of a day not shown yet: a day row never repeats, and its key stays unique.
   const days = new Set<string>();
   const requests = new Map<string, Extract<Row, { kind: "request" }>>();
+  const questions = new Map<string, Extract<Row, { kind: "question" }>>();
   const byId = new Map(events.map(event => [event.id, event]));
   const decided = new Set(events.flatMap(event => event.type === "op.decided" ? [event.body.id] : []));
   const dated = (at: string) => {
@@ -134,6 +136,21 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     }
   }
   for (const event of events) {
+    // A question to the owner stands in the feed where it was asked, and its answer updates that row. The DM draws its own.
+    if (home.kind === "feed" && event.type === "question.asked") {
+      flush();
+      dated(event.at);
+      fresh(event.seq, event.from);
+      const row = { kind: "question" as const, key: `q${event.seq}`, at: event.at, question: { ...event.body, room: event.room ?? "", state: "pending" as const, asked: event.at } };
+      questions.set(event.body.id, row);
+      rows.push(row);
+      continue;
+    }
+    if (home.kind === "feed" && (event.type === "question.answered" || event.type === "question.withdrawn")) {
+      const row = questions.get(event.body.id);
+      if (row) row.question = event.type === "question.answered" ? { ...row.question, state: "answered", answer: event.body.answer, answered: event.at } : { ...row.question, state: "withdrawn" };
+      continue;
+    }
     // The notice catalog says which events the feed shows and which stand in a row of their own.
     const said = notice(event, unnamed);
     if (!said?.feed) continue;

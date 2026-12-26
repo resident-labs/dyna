@@ -892,6 +892,10 @@ func seedRoom(ctx context.Context, s *engine.Service, st *store.Store, posts, ag
 			log.Fatal(e.Message)
 		}
 	}
+	if _, e := s.CouncilAdd(ctx, owner, contract.CouncilAddRequest{Room: room.Room, Soul: "You count what each change costs."}); e != nil {
+		log.Fatal(e.Message)
+	}
+	post(owner, contract.PostRequest{Text: "@council please pick one, and @council-all say hello.", Mentions: []string{"council-all"}})
 	post(owner, contract.PostRequest{Text: "Welcome to the web studio. Please build a clear room view."})
 	post(contract.Principal{Kind: contract.PrincipalSession, Session: lead.Session}, contract.PostRequest{Text: "The **feed** and session tree are ready for review.\n\n- Check the layout\n- Review `inline code` and [the guide](https://example.com/guide)\n\n```typescript\nconst example = 'A long line that should stay inside its code block without making the whole page scroll sideways';\n```\n\n| Item | Description | Owner | Status |\n| --- | --- | --- | --- |\n| Responsive layout | A deliberately long description for a wide table with several columns | Web team | Ready for review |"})
 	post(contract.Principal{Kind: contract.PrincipalSession, Session: child.Session}, contract.PostRequest{Text: "I am checking the attachment previews."})

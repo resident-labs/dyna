@@ -15,6 +15,7 @@
   import WorkRow from "./WorkRow.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
+  import QuestionCard from "./QuestionCard.svelte";
   import RequestCard from "./RequestCard.svelte";
   import StatusPill from "./StatusPill.svelte";
   import { boxRow, closedSession, formatTime, shortPaths, dayLabel, feedRows, visibleAttachments, timeSpan, type Quote, type Row } from "../feed.ts";
@@ -47,6 +48,7 @@
   const mentioned = (names: string[]) => names.includes("everyone")
     ? [...store.sessions.keys()].map(session => ({ kind: "session" as const, session }))
     : names.flatMap(name => {
+      if (name === "council-all") return [...store.sessions.values()].filter(open => !open.parent).map(({ session }) => ({ kind: "session" as const, session }));
       const session = [...store.sessions.values()].find(open => open.name === name)?.session;
       return session ? [{ kind: "session" as const, session }] : [];
     });
@@ -281,6 +283,9 @@
         shows as waiting that the store lacks was decided outside the window, so it gets no buttons. -->
       {:else if item.kind === "request"}{@const live = store.requests.get(item.request.id)}
         <RequestCard {admin} request={live ?? item.request} gone={!live && item.request.state === "pending"} {store} {now} feed />
+      <!-- A question the store no longer lists was settled outside the window, so it gets no answer box. -->
+      {:else if item.kind === "question"}{@const live = store.questions.get(item.question.id)}
+        <QuestionCard feed question={live ?? (item.question.state === "pending" ? { ...item.question, state: "withdrawn" } : item.question)} name={name(item.question.session)} root={root(item.question.session)} {operate} />
       {:else if item.kind === "work"}<WorkRow row={item} {name} {opened} ontoggle={toggle} {transcripts} {transcriptOf} {onjobs} prs={store.prs} onmedia={openStep} />
       {:else if item.kind === "new"}<p class="new"><span>New</span></p>
       {:else if item.kind === "day"}<p class="day"><span>{dayLabel(item.at, Date.now())}</span></p>

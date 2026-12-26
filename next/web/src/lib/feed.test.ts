@@ -522,3 +522,14 @@ test("an account switch reaches the collapsed line beside a model change", () =>
   assert.ok(moved && profile);
   assert.equal(workSummary([moved, profile], id => id), "builder is now on opus · builder switched to Claude 2");
 });
+
+test("a question stands in the feed where it was asked and keeps its answer, and a DM draws its own", () => {
+  const asked = event(1, { type: "question.asked", body: { id: "q", session: "builder", text: "Which one?" } });
+  const other = event(2, { type: "question.asked", body: { id: "r", session: "builder", text: "And here?" } });
+  const answered = event(3, { type: "question.answered", body: { id: "q", session: "builder", question: "Which one?", answer: "The first" } });
+  const gone = event(4, { type: "question.withdrawn", body: { id: "r", session: "builder" } });
+  const shown = (events: Event[]) => feedRows(events, { kind: "feed" }).flatMap(row => row.kind === "question" ? [[row.question.id, row.question.state, row.question.answer]] : []);
+  assert.deepEqual(shown([asked, other]), [["q", "pending", undefined], ["r", "pending", undefined]]);
+  assert.deepEqual(shown([asked, other, answered, gone]), [["q", "answered", "The first"], ["r", "withdrawn", undefined]]);
+  assert.ok(!feedRows([asked], { kind: "dm", session: "builder" }).some(row => row.kind === "question"));
+});

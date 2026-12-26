@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +110,31 @@ func TestCouncilPicksAFreeMemberAndAFollowUpReachesTheSameOne(t *testing.T) {
 	}
 	if to := r.post(ari, contract.PostRequest{Text: "Nice", ReplyTo: said.Event}); to != r.b {
 		t.Fatalf("the reply went to %s, not %s", to, r.b)
+	}
+}
+
+func TestCouncilAllReachesEveryMemberAndNoCrew(t *testing.T) {
+	r := setupCouncil(t)
+	for _, tc := range []struct {
+		from contract.Principal
+		want []contract.SessionID
+	}{
+		{ari, []contract.SessionID{r.a, r.b, r.c}},
+		{as(r.b), []contract.SessionID{r.a, r.c}},
+	} {
+		posted, e := r.s.Post(r.ctx, tc.from, contract.PostRequest{Room: r.room, Text: "Hello", Mentions: []string{"council-all"}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, id := range []contract.SessionID{r.a, r.b, r.c, r.worker} {
+			var got int
+			if err := r.s.store.Read().QueryRowContext(r.ctx, "SELECT count(*) FROM deliveries WHERE seq=? AND to_kind='session' AND to_id=? AND wake=1", posted.Seq, id).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if want := slices.Contains(tc.want, id); (got == 1) != want {
+				t.Fatalf("from %v: %s got %d deliveries, want one: %v", tc.from, id, got, want)
+			}
+		}
 	}
 }
 
