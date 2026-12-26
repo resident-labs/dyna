@@ -1033,6 +1033,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodTranscriptAppend, a.service.TranscriptAppend)
 	call(t, contract.MethodTranscriptFetch, a.service.TranscriptFetch)
 	call(t, contract.MethodTranscriptRead, a.service.TranscriptRead)
+	call(t, contract.MethodTranscriptCommentary, a.service.TranscriptCommentary)
 	call(t, contract.MethodSessionWork, a.service.SessionWork)
 	call(t, contract.MethodShellJobEnded, a.service.ShellJobEnded)
 	call(t, contract.MethodShellJobRunning, a.service.ShellJobRunning)

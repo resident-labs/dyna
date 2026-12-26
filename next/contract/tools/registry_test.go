@@ -213,6 +213,7 @@ func TestOwnerOnlyMethodsWithoutTheirOwnCheck(t *testing.T) {
 		contract.MethodPostSearch, contract.MethodProfileList, contract.MethodProfileSet, contract.MethodProfileRemove,
 		contract.MethodSessionAccount, contract.MethodSessionSetAccount, contract.MethodSessionSetBranch, contract.MethodSessionSearch, contract.MethodSessionWork,
 		contract.MethodTranscriptRead,
+		contract.MethodTranscriptCommentary,
 		contract.MethodServiceSet, contract.MethodServiceList, contract.MethodServiceShow, contract.MethodServiceLogs, contract.MethodServiceRestart, contract.MethodServiceStop,
 		contract.MethodServiceStart, contract.MethodServiceUpdate, contract.MethodServiceRollback, contract.MethodServiceRemove, contract.MethodServiceSecretSet,
 	} {
