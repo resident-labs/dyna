@@ -169,7 +169,7 @@ func (s *AccountActions) runAccountAction(ctx context.Context, caller contract.P
 			if errors.Is(result.err, agylogin.ErrNoAttempt) {
 				return accountActionResult{}, &contract.Error{Code: contract.ErrNotFound, Message: result.err.Error()}
 			}
-			if errors.Is(result.err, errAgyBusy) || errors.Is(result.err, errAccountActive) || errors.Is(result.err, errAccountSignedOut) {
+			if errors.Is(result.err, store.ErrRefreshBusy) || errors.Is(result.err, store.ErrRefreshHandoff) || errors.Is(result.err, errAgyBusy) || errors.Is(result.err, errAccountActive) || errors.Is(result.err, errAccountSignedOut) {
 				return accountActionResult{}, &contract.Error{Code: contract.ErrConflict, Message: result.err.Error()}
 			}
 			if errors.Is(result.err, errAccountMissing) {
@@ -329,16 +329,34 @@ func (s *AccountActions) AccountsRemove(ctx context.Context, caller contract.Pri
 		if err != nil {
 			return accountActionResult{err: err}
 		}
+		agy, err := s.service.store.AgyAccountExists(ctx, req.AccountID)
+		if err != nil {
+			return accountActionResult{err: err}
+		}
+		if agy {
+			end, ok := s.service.AgyExclusive()
+			if !ok {
+				return accountActionResult{err: errAgyBusy}
+			}
+			defer end()
+		}
 		for _, row := range activations.Providers {
-			if row.Account == req.AccountID || row.Attempt.Account == req.AccountID || row.Live.Account == req.AccountID {
+			if row.Account != req.AccountID && row.Attempt.Account != req.AccountID && row.Live.Account != req.AccountID {
+				continue
+			}
+			// Only isolated providers have no legacy fallback when their route disappears.
+			isolated := row.Provider == contract.ProviderVibe || row.Provider == contract.ProviderAgy
+			if !req.StopLast || !isolated || row.Account != req.AccountID || row.Attempt.Account != "" || s.runtimes == nil || !s.switchMu.TryLock() {
 				return accountActionResult{err: errAccountActive}
 			}
-		}
-		if added, err := s.service.store.AgyAccountExists(ctx, req.AccountID); err != nil || added {
-			if err == nil {
-				err = s.removeAgy(ctx, req.AccountID)
+			defer s.switchMu.Unlock()
+			if err := s.stopLastAccount(ctx, row); err != nil {
+				return accountActionResult{err: err}
 			}
-			return accountActionResult{err: err}
+			ctx = context.WithoutCancel(ctx)
+		}
+		if agy {
+			return accountActionResult{err: s.removeAgy(ctx, req.AccountID)}
 		}
 		if added, err := s.service.store.VibeAccountExists(ctx, req.AccountID); err != nil || added {
 			if err == nil {
@@ -609,13 +627,6 @@ func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage 
 
 // removeAgy deletes an added Antigravity account: its token file, then its row. A missing file is not an error.
 func (s *AccountActions) removeAgy(ctx context.Context, id contract.AccountID) error {
-	// AccountsRemove checked published, attempted and live accounts under
-	// removeMu. Exclude sign-in publication and activation until removal ends.
-	end, ok := s.service.AgyExclusive()
-	if !ok {
-		return errAgyBusy
-	}
-	defer end()
 	if err := os.Remove(s.service.layout.HostAgyToken(string(id))); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -629,4 +640,30 @@ func (s *AccountActions) removeAgy(ctx context.Context, id contract.AccountID) e
 		return err
 	}
 	return nil
+}
+
+// The caller holds removeMu and switchMu. Fence requests and dispatch together,
+// as for an idle refresh. After the fence, retrying removal can finish a stopped runtime.
+func (s *AccountActions) stopLastAccount(ctx context.Context, row store.ProviderActivation) error {
+	s.flights.mu.Lock()
+	if len(s.flights.running[row.Provider]) != 0 {
+		s.flights.mu.Unlock()
+		return store.ErrRefreshBusy
+	}
+	st := s.service.store
+	err := st.HoldLastAccount(ctx, row.Activation, s.service.now())
+	s.flights.mu.Unlock()
+	if errors.Is(err, store.ErrSwitchLost) {
+		return errAccountActive
+	}
+	if err != nil {
+		return err
+	}
+	ctx = context.WithoutCancel(ctx)
+	if row.Live.Account != "" {
+		if err := s.stopLive(ctx, row.Live, s.runtimes.StopPublished); err != nil {
+			return err
+		}
+	}
+	return st.ForgetStoppedAccount(ctx, row.Activation, s.service.now())
 }

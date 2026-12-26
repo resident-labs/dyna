@@ -162,3 +162,82 @@ func TestVibeMissingSignInOrHeldRuntimeNeverFallsBack(t *testing.T) {
 		t.Fatal("mismatched runtime serves")
 	}
 }
+
+func TestRemoveLastVibeAccount(t *testing.T) {
+	r, id, other := newVibeGateRig(t)
+	a := r.actions
+	if _, p := r.activate(id); p != nil {
+		t.Fatal(p)
+	}
+	first := r.runtimes.started[0]
+	req := contract.AccountsRemoveRequest{AccountID: id, StopLast: true}
+	remove := func() *contract.Error { _, p := a.AccountsRemove(r.ctx, owner, req); return p }
+	if p := remove(); p == nil || p.Code != contract.ErrConflict {
+		t.Fatal("removed while another sign-in exists", p)
+	}
+	if _, p := a.AccountsRemove(r.ctx, owner, contract.AccountsRemoveRequest{AccountID: other}); p != nil {
+		t.Fatal(p)
+	}
+	if _, p := a.AccountsRemove(r.ctx, owner, contract.AccountsRemoveRequest{AccountID: id}); p == nil {
+		t.Fatal("removed without explicit confirmation")
+	}
+	if _, p := a.AccountsRemove(r.ctx, boxCaller("s1"), req); p == nil || p.Code != contract.ErrForbidden {
+		t.Fatal(p)
+	}
+	sqlExec(t, r.st, `INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('turn','s3',0,'','',0,0,0,0)`)
+	if p := remove(); p == nil || p.Code != contract.ErrConflict || !a.service.vibeAvailable(r.ctx) {
+		t.Fatal("busy", p)
+	}
+	sqlExec(t, r.st, "UPDATE turns SET ended_at=1 WHERE id='turn'")
+	sqlExec(t, r.st, "INSERT INTO runtime_workers VALUES('closed','','gen','vibe',?,?)", id, first.Generation)
+	blocked := func() {
+		t.Helper()
+		admission, err := a.admitModel(r.ctx, r.sessions["s1"], admitTarget{Harness: contract.HarnessVibe})
+		if err != nil || admission.Hold == "" || admission.Activation.Account != "" {
+			t.Fatal(admission, err)
+		}
+		if p := a.service.harnessPlacement(r.ctx, contract.HarnessVibe); p == nil || p.Message != vibeUnavailable {
+			t.Fatal(p)
+		}
+	}
+	r.runtimes.probe = func(string) { blocked() }
+	r.runtimes.failStop = true
+	if p := remove(); p == nil || !a.service.vibeSignedIn(id) {
+		t.Fatal("failed stop lost sign-in", p)
+	}
+	r.runtimes.failStop = false
+	if p := remove(); p != nil {
+		t.Fatal(p)
+	}
+	blocked()
+	if a.service.vibeSignedIn(id) || rows(t, r.st, "SELECT count(*) FROM vibe_accounts") != 0 || rows(t, r.st, "SELECT count(*) FROM provider_activations WHERE provider='vibe'") != 0 || rows(t, r.st, "SELECT count(*) FROM runtime_workers WHERE session='closed'") != 0 {
+		t.Fatal("account, runtime or retirement left behind")
+	}
+	r.runtimes.probe = nil
+	if err := r.st.AddVibeAccount(r.ctx, other, "again", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	dir := a.service.layout.HostVibeToken(string(other))
+	writeFile(t, filepath.Join(dir, ".env"), "MISTRAL_API_KEY=FAKE_SENTINEL")
+	writeFile(t, filepath.Join(dir, "auth_mechanism.json"), `{"version":1,"mechanism":"api_key"}`)
+	if out, p := r.activate(other); p != nil || r.runtimes.started[1].Generation <= first.Generation {
+		t.Fatal(out, p)
+	}
+}
+
+func TestRemoveLastAgyAccount(t *testing.T) {
+	r, id := newAgyGateRig(t)
+	if err := r.actions.service.ConfigureOperations(r.ctx, map[contract.OpKind]approve.Entry{"accounts.action": r.actions.Entry()}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	if _, p := r.activate(id); p != nil {
+		t.Fatal(p)
+	}
+	if _, p := r.actions.AccountsRemove(r.ctx, owner, contract.AccountsRemoveRequest{AccountID: id, StopLast: true}); p != nil {
+		t.Fatal(p)
+	}
+	if got := r.admit("s4"); got.Hold != contract.ProviderHoldAgyRetired {
+		t.Fatal(got)
+	}
+}

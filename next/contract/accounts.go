@@ -366,6 +366,7 @@ type AccountsImportOAuthResponse struct {
 }
 type AccountsRemoveRequest struct {
 	AccountID AccountID `json:"accountId"`
+	StopLast  bool      `json:"stopLast,omitempty"`
 }
 type AccountsRemoveResponse struct{}
 type AccountsSetLimitsRequest struct {
