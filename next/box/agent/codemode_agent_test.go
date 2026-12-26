@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -95,8 +96,20 @@ func TestAgentScriptRunsToItsEnd(t *testing.T) {
 
 // Stopping the agent ends its script and the commands in it before the call returns, even one that ignores SIGTERM.
 func TestStoppedAgentStopsItsScript(t *testing.T) {
+	t.Run("stopped", func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		stopScript(t, ctx, stop)
+	})
+	t.Run("out of time", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		stopScript(t, ctx, func() { <-ctx.Done() })
+	})
+}
+
+func stopScript(t *testing.T, ctx context.Context, stop func()) {
 	b := newAgentScriptBox(t)
-	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan contract.ToolResult, 1)
 	go func() {
 		done <- b.call(ctx, b.scope, `await Promise.all([clock.sleep(60_000), tools.bash({ command: "trap '' TERM; while true; do echo x >> beat; sleep 0.02; done" })])`)
@@ -110,6 +123,9 @@ func TestStoppedAgentStopsItsScript(t *testing.T) {
 		return info.Size()
 	}
 	for size() == 0 {
+		if ctx.Err() != nil {
+			t.Fatal("the command did not start in time")
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	stop()
@@ -125,6 +141,41 @@ func TestStoppedAgentStopsItsScript(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	if size() != at {
 		t.Fatal("the command went on")
+	}
+}
+
+// A call that ignores its end, such as a read of a pipe nobody writes to, doesn't hold up a stopped agent.
+func TestStoppedAgentLeavesABlockedReadBehind(t *testing.T) {
+	b := newAgentScriptBox(t)
+	pipe := filepath.Join(b.scope.Dir, "pipe")
+	if err := syscall.Mkfifo(pipe, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	done := make(chan contract.ToolResult, 1)
+	go func() {
+		done <- b.call(ctx, b.scope, `const read = tools.read({ path: "pipe" }); await tools.write({ path: "reading", content: "" }); await read`)
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(b.scope.Dir, "reading")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond) // the read has opened the pipe
+	stop()
+	select {
+	case result := <-done:
+		if !strings.Contains(result.Error, "stopped") {
+			t.Errorf("%+v", result)
+		}
+	case <-time.After(4 * time.Second):
+		t.Error("the read held up the stop")
+	}
+	// Let the read end.
+	if release, err := os.OpenFile(pipe, os.O_RDWR, 0); err == nil {
+		_ = release.Close()
 	}
 }
 

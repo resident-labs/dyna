@@ -42,11 +42,13 @@ const (
 	longestSleep   = 12 * time.Hour
 	// A sleeping agent holds its turn and its place in the run.
 	longestAgentSleep = 10 * time.Minute
-	keptCalls         = 256  // calls a script's transcript row lists, as many as the reader shows
-	answerDepth       = 2    // levels of objects that ALL_TOOLS shows of an answer
-	wholeType         = -1   // a request's type, with every level
-	longestAnswer     = 1500 // characters of an MCP tool's output type
-	keptArgument      = 200  // bytes of each text argument it keeps
+	// How long an ended script's open calls have to return: well within the time a stopped agent has to settle.
+	openCallGrace = 2 * time.Second
+	keptCalls     = 256  // calls a script's transcript row lists, as many as the reader shows
+	answerDepth   = 2    // levels of objects that ALL_TOOLS shows of an answer
+	wholeType     = -1   // a request's type, with every level
+	longestAnswer = 1500 // characters of an MCP tool's output type
+	keptArgument  = 200  // bytes of each text argument it keeps
 
 	oldBox = "This box started before codemode, so it can't run exec. It needs a restart: ask the user or your parent to run `dyna session refresh` for you."
 )
@@ -186,7 +188,8 @@ func (t *codemodeTool) Call(ctx context.Context, scope contract.ToolScope, req c
 func (r *scriptRun) forAgent() bool { return r.scope.Tools != nil }
 
 // runToEnd runs a workflow agent's script inside its call, as the agent's bash runs a command: nothing wakes the agent
-// later. Ending ctx, as a stopped turn does, stops the script and what it runs before the call returns.
+// later. Ending ctx, as a stopped turn does, kills the script and the commands it waits for before the call returns. A call that
+// ignores its end, such as a read of a pipe nobody writes to, is left behind.
 func (r *scriptRun) runToEnd(ctx context.Context, code, title string) contract.ToolResult {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -203,7 +206,15 @@ func (r *scriptRun) runToEnd(ctx context.Context, code, title string) contract.T
 		r.out = out
 		return r.execute(ctx, code)
 	}})
-	r.open.Wait()
+	returned := make(chan struct{})
+	go func() {
+		r.open.Wait()
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(openCallGrace):
+	}
 	if ctx.Err() != nil {
 		return contract.ToolResult{Error: "The turn was stopped, and this script with it."}
 	}
@@ -249,7 +260,7 @@ func (r *scriptRun) execute(ctx context.Context, code string) int {
 		return r.fail(err.Error())
 	}
 	// A call goes on until ctx ends it, and the sandbox returns only once every call has, so one that is slow to stop is left
-	// behind. An agent's call waits for those too.
+	// behind. An agent's call gives those a moment too.
 	detached := func(ctx context.Context, call func() (any, error)) (json.RawMessage, error) {
 		type outcome struct {
 			value json.RawMessage
