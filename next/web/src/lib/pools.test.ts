@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { enqueue, fieldChange, idleMinutes, poolLine, poolNodes, poolOrder, poolSummary, refusedField, requestFields } from "./pools.ts";
+import { enqueue, fieldChange, idleMinutes, poolLine, poolNodes, poolOrder, refusedField, requestFields } from "./pools.ts";
 import type { HostSummary, Pool } from "./contract.gen.ts";
 
 const pool = (name: string, more: Partial<Pool> = {}): Pool => ({ name, max: 4, nodes: 0, idle: 1_800_000, ...more });
@@ -37,11 +37,6 @@ test("a pool's nodes are the hosts of its pool by name with digits as numbers, a
   assert.equal(poolNodes(pool("boats", { nodes: 1 }), hosts).creating, 0);
   assert.equal(poolNodes(pool("boats", { nodes: 2 }), hosts).creating, 0);
   assert.equal(poolNodes(pool("boats", { nodes: 3 }), hosts).creating, 1);
-});
-
-test("the summary counts the pools, adds every pool's nodes and counts those failing", () => {
-  assert.deepEqual(poolSummary([pool("a", { nodes: 3 }), pool("b", { nodes: 5, problem: "no capacity left" }), pool("c", { problem: "" })]), { pools: 3, nodes: 8, failing: 1 });
-  assert.deepEqual(poolSummary([]), { pools: 0, nodes: 0, failing: 0 });
 });
 
 test("At most sends a whole number unlike the pool's, and leaves anything else to be put back", () => {

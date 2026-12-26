@@ -4,7 +4,7 @@
   import { confirm } from "../modal.ts";
   import { count, fileSize } from "../feed.ts";
   import { watchHosts } from "../hosts.ts";
-  import { fileList, imageGroup, imageKey, imageLine, imageOrder, imageSummary, imageText, runnerFailures, runnerImage } from "../images.ts";
+  import { fileList, imageGroup, imageKey, imageLine, imageOrder, imageText, runnerFailures, runnerImage } from "../images.ts";
   import type { HostSummary, ImageShowResponse, RoomImage, RoomSummary } from "../contract.gen.ts";
   import Icon from "./Icon.svelte";
   import StatusPill from "./StatusPill.svelte";
@@ -58,7 +58,6 @@
     onclose();
     await reload();
   }
-  const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
 </script>
 
 {#snippet row(x: RoomImage)}
@@ -95,15 +94,9 @@
   <div class="detail">{#if item}{#key imageKey(item)}{@render image(item)}{/key}{:else}<p class="muted">That image is gone, or the link is wrong.</p>{/if}</div>
 {/snippet}
 
-{#snippet summary()}
-  {#if items}{@const sum = imageSummary(items, hosts)}<p class="muted"><span class="fact">{plural(sum.images, "image", "images")}</span> <span class="fact">in {plural(sum.rooms, "room", "rooms")}</span>
-    </p>{#if sum.failed}<p class="muted">{plural(sum.failed, "CI runner image", "CI runner images")} failed to build.</p>{/if}
-    <p class="small muted">Rooms with no image have no group.</p>{/if}
-{/snippet}
-
 {#snippet header()}{@render bar("Images", items?.length, undefined)}{/snippet}
 
-<ListDetail bar={header} empty={items?.length === 0} label="Images" title={item ? item.name : "Not found"} open={!!items && selected !== undefined} {onselect} {onclose} {list} {detail} {summary} />
+<ListDetail bar={header} label="Images" title={item ? item.name : "Not found"} open={!!items && selected !== undefined} {onselect} {onclose} {list} {detail} />
 
 <style>
   .icon { display: grid; flex: none; color: var(--muted); }

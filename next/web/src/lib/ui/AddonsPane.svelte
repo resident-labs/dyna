@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from "svelte";
   import { APIError, call, SignedOut } from "../client.ts";
-  import { addonAdded, addonChips, addonDetail, addonKey, addonKind, addonKinds, addonOrder, addonScope, addonSummary, addonWhere, draftReady, draftScope, emptyDraft,
+  import { addonAdded, addonChips, addonDetail, addonKey, addonKind, addonKinds, addonOrder, addonScope, addonWhere, draftReady, draftScope, emptyDraft,
     mcpRequest, packageRequest, runOnChoices, runOnHosts, skillRequest, type AddonDraft } from "../addons.ts";
   import { hostLabel } from "../hosts.ts";
   import { confirm } from "../modal.ts";
@@ -27,7 +27,6 @@
   let ordered = $derived(items && addonOrder(items, rooms));
   let item = $derived(items?.find(each => addonKey(each) === selected));
   let where = $derived(draftScope(draft.where, rooms));
-  let counts = $derived(addonSummary(items ?? []));
   const words = (error: unknown) => error instanceof APIError ? error.detail.message : "That did not work. Try again.";
   // Whether a call failed for a sign-out, which the app takes over; every other failure is the page's to show.
   function gone(error: unknown) { if (error instanceof SignedOut) signedout(); return error instanceof SignedOut; }
@@ -188,15 +187,10 @@
   {/if}
 {/snippet}
 
-{#snippet summary()}
-  {#if items}<p class="muted"><span class="fact">{counts.builtIn.toLocaleString("en")} built in</span> <span class="fact">· {counts.global.toLocaleString("en")} for all rooms</span>
-    <span class="fact">· {counts.inRooms.toLocaleString("en")} in {fact(counts.rooms, "room", "rooms")}</span></p><p class="small muted">Rooms with nothing added have no group.</p>{/if}
-{/snippet}
-
 {#snippet action()}{#if admin}<button type="button" class="btn add" onclick={() => void start()}>Add</button>{/if}{/snippet}
 {#snippet header()}{@render bar("Skills & tools", items?.length, action)}{/snippet}
 
-<ListDetail bar={header} empty={ordered?.length === 0} label="Skills & tools" title={creating ? "Add" : item?.name ?? "Not found"} open={creating || (!!items && selected !== undefined)} onselect={select} onclose={close} {list} {detail} {summary} />
+<ListDetail bar={header} label="Skills & tools" title={creating ? "Add" : item?.name ?? "Not found"} open={creating || (!!items && selected !== undefined)} onselect={select} onclose={close} {list} {detail} />
 
 <style>
   .add { margin-left: auto; }

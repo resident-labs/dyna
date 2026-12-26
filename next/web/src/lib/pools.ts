@@ -20,9 +20,6 @@ export function poolNodes(p: Pool, hosts: readonly HostSummary[]): { hosts: Host
   return { hosts: own, creating: Math.max(0, p.nodes - own.length) };
 }
 
-export const poolSummary = (pools: readonly Pool[]) =>
-  ({ pools: pools.length, nodes: pools.reduce((sum, p) => sum + p.nodes, 0), failing: pools.filter(p => p.problem).length });
-
 // The pool.set for a field's text, or undefined when it holds no number (At most takes a whole one) or the pool already
 // has that value as the field shows it, so the field is put back or left alone; an idle time the field rounds, such as
 // 100 ms, stays unless the minutes change. A time above zero is at least 1 ms, as 0 would make 30 minutes. The engine

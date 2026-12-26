@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { APIError } from "./client.ts";
 import type { RoomSummary } from "./contract.gen.ts";
-import { pauseProblem, railRooms, roomChips, roomLine, roomPill, roomSummary, settingsRooms } from "./rooms.ts";
+import { pauseProblem, railRooms, roomChips, roomLine, roomPill, settingsRooms } from "./rooms.ts";
 
 const room = (overrides: Partial<RoomSummary> = {}): RoomSummary => ({
   id: "room_1", name: "studio", paused: false, created: "2026-12-01T00:00:00Z", lastRead: 0,
@@ -48,10 +48,6 @@ test("roomLine describes paused rooms and active room workload", () => {
   assert.equal(roomLine(room({ paused: true, working: ["s1"] })), "Paused · no session starts a new turn");
   assert.equal(roomLine(room()), "Active");
   assert.equal(roomLine(room({ working: ["s1", "s2"], waiting: ["op1"], questions: ["q1"], failed: 1 })), "2 working · 2 waiting · 1 failed");
-});
-
-test("roomSummary counts total and paused rooms", () => {
-  assert.deepEqual(roomSummary([room({ paused: false }), room({ paused: true }), room({ paused: true })]), { total: 3, paused: 2 });
 });
 
 test("pauseProblem surfaces APIError messages and falls back otherwise", () => {

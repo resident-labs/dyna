@@ -2,7 +2,7 @@
   import type { Snippet } from "svelte";
   import { call, SignedOut } from "../client.ts";
   import type { RoomSummary } from "../contract.gen.ts";
-  import { pauseProblem, roomChips, roomLine, roomPill, roomSummary, settingsRooms } from "../rooms.ts";
+  import { pauseProblem, roomChips, roomLine, roomPill, settingsRooms } from "../rooms.ts";
   import Avatar from "./Avatar.svelte";
   import RoomCouncil from "./RoomCouncil.svelte";
   import StatusPill from "./StatusPill.svelte";
@@ -32,7 +32,6 @@
     toggling = undefined;
   }
 
-  const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
 </script>
 
 {#snippet row(each: RoomSummary)}{@const pill = roomPill(each)}
@@ -65,15 +64,9 @@
   {/if}
 {/snippet}
 
-{#snippet summary()}
-  {#if items}{@const sum = roomSummary(items)}
-    <p class="muted"><span class="fact">{plural(sum.total, "room", "rooms")}</span>
-      {#if sum.paused}<span class="fact">· <StatusPill tone="warning" label={`${sum.paused.toLocaleString("en")} paused`} /></span>{/if}</p>{/if}
-{/snippet}
-
 {#snippet header()}{@render bar("Rooms", items?.length, undefined)}{/snippet}
 
-<ListDetail bar={header} empty={items?.length === 0} label="Rooms" title={item?.name ?? "Not found"} open={!!items && selected !== undefined} {onselect} {onclose} {list} {detail} {summary} />
+<ListDetail bar={header} label="Rooms" title={item?.name ?? "Not found"} open={!!items && selected !== undefined} {onselect} {onclose} {list} {detail} />
 
 <style>
   .toggle { flex: none; min-height: 28px; padding: 0 10px; font-size: 12.5px; white-space: nowrap; }

@@ -3,7 +3,7 @@
   import { APIError, call, SignedOut } from "../client.ts";
   import { confirm } from "../modal.ts";
   import { watch, watchHosts } from "../hosts.ts";
-  import { enqueue, fieldChange, idleMinutes, poolLine, poolNodes, poolOrder, poolSummary, refusedField, requestFields, type PoolField } from "../pools.ts";
+  import { enqueue, fieldChange, idleMinutes, poolLine, poolNodes, poolOrder, refusedField, requestFields, type PoolField } from "../pools.ts";
   import type { HostSummary, Pool, PoolSetRequest } from "../contract.gen.ts";
   import Icon from "./Icon.svelte";
   import StatusPill from "./StatusPill.svelte";
@@ -162,15 +162,10 @@
   </div>
 {/snippet}
 
-{#snippet summary()}
-  {#if items}{@const sum = poolSummary(items)}<p class="muted"><span class="fact">{plural(sum.pools, "pool", "pools")}</span> <span class="fact">· {plural(sum.nodes, "node", "nodes")} now</span>
-    {#if sum.failing}<span class="fact">· {sum.failing.toLocaleString("en")} failing</span>{/if}</p>{/if}
-{/snippet}
-
 {#snippet action()}<button type="button" class="btn add" onclick={start}>{#if phone}<Icon name="plus" size={16} />Add{:else}Add a pool{/if}</button>{/snippet}
 {#snippet header()}{@render bar("Pools", items?.length, action)}{/snippet}
 
-<ListDetail bar={header} empty={items?.length === 0} label="Pools" title={creating ? "Add a pool" : item ? item.name : "Not found"} open={creating || (!!items && selected !== undefined)} onselect={select} onclose={close} {list} {detail} {summary} />
+<ListDetail bar={header} label="Pools" title={creating ? "Add a pool" : item ? item.name : "Not found"} open={creating || (!!items && selected !== undefined)} onselect={select} onclose={close} {list} {detail} />
 
 <style>
   .add { margin-left: auto; gap: 4px; }

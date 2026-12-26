@@ -130,7 +130,6 @@
     create_failed: "Box creation failed three times in a row here, so no new session box is made here. Boxes already here keep running. Clear it once the host is fixed.",
     share_unavailable: "The shared folder cannot be mounted here, so no session box starts here; CI runners still may. Fix FUSE on the host, then clear it.",
   };
-  const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
 </script>
 
 {#snippet row(h: HostSummary, compact: boolean)}{@const state = hostState(h)}{@const bars = compact ? [] : hostBars(h)}
@@ -208,15 +207,10 @@
   </div>
 {/snippet}
 
-{#snippet summary()}
-  {#if items}<p class="muted"><span class="fact">{plural(items.length, "host", "hosts")}</span> <span class="fact">· {items.filter(h => !h.reachable).length.toLocaleString("en")} unreachable</span>
-    <span class="fact">· {items.filter(diskLow).length.toLocaleString("en")} low on disk</span></p>{/if}
-{/snippet}
-
 {#snippet action()}<button type="button" class="btn add" onclick={start}>{#if phone}<Icon name="plus" size={16} />Add{:else}Add a host{/if}</button>{/snippet}
 {#snippet header()}{@render bar("Hosts", items?.length, action)}{/snippet}
 
-<ListDetail bar={header} empty={items?.length === 0} label="Hosts" title={creating ? "Add a host" : item ? hostName(item) : "Not found"} open={creating || (!!items && selected !== undefined)} onselect={select} onclose={close} {list} {detail} {summary} />
+<ListDetail bar={header} label="Hosts" title={creating ? "Add a host" : item ? hostName(item) : "Not found"} open={creating || (!!items && selected !== undefined)} onselect={select} onclose={close} {list} {detail} />
 
 <style>
   select { width: auto; min-height: 30px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }

@@ -40,12 +40,6 @@ export function addonDetail(item: Addon): string {
 
 export const addonAdded = (item: Addon, now: number) => `by ${item.by === "owner" ? "you" : item.by || "someone unknown"}${item.at ? `, ${fromNow(item.at, now)}` : ""}`;
 
-export function addonSummary(items: readonly Addon[]) {
-  const inRooms = items.filter(item => !item.builtIn && item.room);
-  return { builtIn: items.filter(item => item.builtIn).length, global: items.filter(item => !item.builtIn && !item.room).length, inRooms: inRooms.length,
-    rooms: new Set(inRooms.map(item => item.room)).size };
-}
-
 // The hosts a skill may run on: host.list's registered hosts, without the engine's own control-plane entry, and any the
 // skill still names that host.list no longer has, so turning one off stays possible.
 export const runOnChoices = (listed: readonly string[], current: readonly string[] | null | undefined) =>

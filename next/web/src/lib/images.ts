@@ -40,8 +40,5 @@ export function runnerFailures(image: RoomImage, hosts: readonly HostSummary[]):
     .map(problem => ({ host: h.name, reason: problem.reason }))).sort((a, b) => a.host.localeCompare(b.host, "en", { numeric: true }));
 }
 
-export const imageSummary = (images: readonly RoomImage[], hosts: readonly HostSummary[]) =>
-  ({ images: images.length, rooms: new Set(images.map(image => image.room)).size, failed: images.filter(image => runnerFailures(image, hosts).length).length });
-
 // An image may hold hundreds of files; the detail lists the first 40 and counts the rest.
 export const fileList = (files: readonly string[] | null) => ({ shown: (files ?? []).slice(0, 40), more: Math.max(0, (files ?? []).length - 40) });

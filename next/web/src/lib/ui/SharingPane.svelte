@@ -165,7 +165,6 @@
     onclose();
     await reload();
   }
-  const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
 </script>
 
 {#snippet row(each: SharingItem)}
@@ -286,17 +285,13 @@
   </div>
 {/snippet}
 
-{#snippet summary()}
-  {#if items && devices}<p class="muted"><span class="fact">{plural(items.length - devices.length, "way in", "ways in")}</span> <span class="fact">· {plural(devices.length, "device", "devices")}</span></p>{/if}
-{/snippet}
-
 {#snippet action()}<button type="button" class="btn add" disabled={!devices} onclick={start}>{#if phone}<Icon name="plus" size={16} />Pair{:else}Pair a device{/if}</button>{/snippet}
 {#snippet header()}{@render bar("Sharing & access", items?.length, action)}{/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions: Esc is caught on its way down, before ListDetail closes the detail with it. -->
 <div class="keys" onkeydowncapture={escape}>
-<ListDetail bar={header} empty={items?.length === 0} label="Sharing & access" title={pairing ? "Pair a device" : item?.kind === "device" ? item.device.name : item?.name ?? "Not found"}
-  open={pairing || (!!items && selected !== undefined)} onselect={select} onclose={close} {list} {detail} {summary} />
+<ListDetail bar={header} label="Sharing & access" title={pairing ? "Pair a device" : item?.kind === "device" ? item.device.name : item?.name ?? "Not found"}
+  open={pairing || (!!items && selected !== undefined)} onselect={select} onclose={close} {list} {detail} />
 </div>
 
 <style>

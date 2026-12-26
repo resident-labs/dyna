@@ -29,9 +29,5 @@ export function roomLine(room: RoomSummary): string {
   return parts.length ? parts.join(" · ") : "Active";
 }
 
-export function roomSummary(rooms: readonly RoomSummary[]): { total: number; paused: number } {
-  return { total: rooms.length, paused: rooms.filter(room => room.paused).length };
-}
-
 export const pauseProblem = (error: unknown): string =>
   error instanceof APIError ? error.detail.message : "The room did not change. Try again.";
