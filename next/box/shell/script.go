@@ -146,13 +146,20 @@ func (j *job) waitsFor() *job {
 	}
 }
 
-// tellEnds adds the ends the script has read to its output, so they reach the agent whatever the script prints.
+// tellEnds adds the ends the script has read to its output, so they reach the agent whatever the script prints. A read that is
+// still open can bring another end later, which this answer does not name. The agent can read a failed job's output again.
 func (j *job) tellEnds() {
 	j.mu.Lock()
-	ends := slices.Clone(j.ends)
+	j.told = slices.Clone(j.ends)
 	j.mu.Unlock()
-	for _, other := range ends {
-		_, _ = fmt.Fprintf(j, "[job %s: %s]\n", other.id, other.status())
+	for _, other := range j.told {
+		again := ""
+		other.mu.Lock()
+		if other.end.Kind != contract.ShellJobExited || other.exit != 0 {
+			other.read, again = 0, ". job output shows its output again"
+		}
+		other.mu.Unlock()
+		_, _ = fmt.Fprintf(j, "[job %s: %s%s]\n", other.id, other.status(), again)
 	}
 }
 
@@ -174,7 +181,7 @@ func (s *Server) told(j *job) bool {
 			return false
 		}
 		script.mu.Lock()
-		told := !script.stopped && slices.Contains(script.ends, j)
+		told := !script.stopped && slices.Contains(script.told, j)
 		script.mu.Unlock()
 		if told {
 			return true

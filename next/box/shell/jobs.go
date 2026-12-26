@@ -188,6 +188,8 @@ type job struct {
 	follows       *job                // the job a script asked for last
 	asking        int                 // a script's job output calls running
 	ends          []*job              // the followed jobs whose end a script has read
+	told          []*job              // those of them that its answer names
+	reporting     bool                // it has ended, and the engine has not heard so yet
 	aside         *contract.Interrupt // the sender whose message ended the foreground wait
 	stopped       bool
 	timedOut      int            // the timeout in seconds, when it stopped the job
@@ -624,12 +626,16 @@ func (s *Server) wait(j *job, onExit func()) {
 		j.end = &contract.ShellJobEnd{Kind: contract.ShellJobStopped}
 	}
 	report := j.background
+	j.reporting = report
 	j.answered = j.waiting > 0
 	j.mu.Unlock()
 	close(j.done)
 	j.sending.Wait()
 	if report {
 		s.report(j)
+		j.mu.Lock()
+		j.reporting = false
+		j.mu.Unlock()
 	}
 }
 
@@ -795,14 +801,16 @@ func (s *Server) stop(j *job) {
 	<-j.done
 }
 
-// Running names the jobs that have not ended and which of them run on a host.
+// Running names the jobs that the engine still counts and which of them run on a host: a job that ended is one until its end is
+// reported. Without it the turn's end would not count the job, and the report would then take another one off the count.
 func (s *Server) Running() (jobs, hosts []contract.ShellJobID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, j := range s.jobs {
-		select {
-		case <-j.done:
-		default:
+		j.mu.Lock()
+		counts := !j.finished || j.reporting
+		j.mu.Unlock()
+		if counts {
 			jobs = append(jobs, j.id)
 			if j.host != "" {
 				hosts = append(hosts, j.id)

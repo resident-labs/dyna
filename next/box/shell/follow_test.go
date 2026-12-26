@@ -121,6 +121,65 @@ func TestAScriptWaitsForAJob(t *testing.T) {
 	}
 }
 
+// While a job's notice waits for the script, the box still names the job, as the engine counts it until the notice comes. The
+// agent can read a failed job's output that the script did not print. A read that outlives the script tells nobody anything.
+func TestAHeldNotice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		proc := &fakeProc{exit: make(chan int, 1), signals: make(chan syscall.Signal, 4), killOn: syscall.SIGTERM}
+		reports := make(chan contract.ShellJobEndedRequest, 4)
+		s := New(Config{After: time.After,
+			Report: func(r contract.ShellJobEndedRequest) error { reports <- r; return nil },
+			start: func(_, _, _ string, out io.Writer) (process, error) {
+				_, err := io.WriteString(out, "it broke\n")
+				return proc, err
+			},
+		})
+		defer s.Close()
+		build, err := s.Run(t.Context(), Run{Command: "make"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(10*time.Second, func() { proc.exit <- 1 })
+		time.AfterFunc(15*time.Second, func() {
+			if running, _ := s.Running(); len(running) != 2 {
+				t.Errorf("running = %v", running)
+			}
+		})
+		answer, err := s.Run(t.Context(), Run{Command: "script", Script: func(ctx context.Context, out io.Writer) int {
+			_, _ = s.ScriptJob(ctx, out, JobCall{Action: "output", Job: build.Job})
+			time.Sleep(10 * time.Second)
+			return 0
+		}})
+		if err != nil || !strings.Contains(answer.Output, ": exit 1. job output shows its output again]") {
+			t.Fatalf("script = %+v, %v", answer, err)
+		}
+		if report := <-reports; report.Job != build.Job || !report.Silent {
+			t.Fatalf("report = %+v", report)
+		}
+		synctest.Wait()
+		if running, _ := s.Running(); len(running) != 0 {
+			t.Fatalf("running = %v", running)
+		}
+		again, err := s.Job(t.Context(), JobCall{Action: "output", Job: build.Job})
+		if err != nil || again.(Result).Output != "it broke\n" {
+			t.Fatalf("again = %+v, %v", again, err)
+		}
+	})
+}
+
+func TestAReadThatOutlivesItsScriptSilencesNothing(t *testing.T) {
+	s := New(Config{After: time.After})
+	ended := &job{id: "job_1", finished: true, end: &contract.ShellJobEnd{Kind: contract.ShellJobExited}}
+	script := &job{id: "job_2", done: make(chan struct{}), now: time.Now}
+	ended.followers = []*job{script}
+	script.tellEnds()
+	close(script.done)
+	script.ends = append(script.ends, ended) // the open read returns now
+	if s.told(ended) {
+		t.Fatal("the script's answer does not name the job")
+	}
+}
+
 // A stopped script brings nothing to the agent, so the job it had read sends its notice.
 func TestAStoppedScriptLeavesTheJobsNotice(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

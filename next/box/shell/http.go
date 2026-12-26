@@ -259,7 +259,7 @@ func result(j *job) Result {
 		if j.end.Kind == contract.ShellJobExited {
 			out.ExitCode = &j.exit
 		}
-		out.WakeSkipped = len(j.ends) > 0
+		out.WakeSkipped = len(j.told) > 0
 	}
 	return out
 }
