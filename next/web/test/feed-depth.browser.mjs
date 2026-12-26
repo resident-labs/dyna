@@ -32,13 +32,25 @@ function events(room) {
   return [...posts, { seq: 9, id: `${room}-start`, at, room, type: "turn.started", from: { kind: "engine" }, body: { session: `${room}-deep-builder`, turn: "turn", inputs: [] } },
     { seq: 10, id: `${room}-end`, at: "2026-11-06T10:06:00Z", room, type: "turn.ended", from: { kind: "engine" }, body: { session: `${room}-deep-builder`, turn: "turn", outcome: "stopped", usage: { model: "m", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } } }];
 }
-const rooms = ["room-a", "room-b"].map((id, i) => ({ id, name: i ? "horizon" : "dyna", paused: false, created: at, lastRead: 100, waiting: [], questions: [], working: [], failed: 0, hostless: 0 }));
+// Room C has DMs and work comments for the "Include commentary" switch.
+const say = (seq, from, home, text, mentions) => ({ seq, id: `c-${seq}`, at: `2026-11-06T10:0${seq}:00Z`, room: "room-c", type: "post.created", from, body: { home, text, mentions } });
+const talk = [
+  say(1, owner, { kind: "feed" }, "Can you check why the upload is slow?", [principal("room-c-root")]),
+  say(3, owner, { kind: "dm", session: "room-c-build-lead" }, "Did the tests pass on the phone?"),
+  say(4, principal("room-c-build-lead"), { kind: "dm", session: "room-c-build-lead" }, "Yes, all of them passed."),
+  say(6, principal("room-c-root"), { kind: "feed" }, "The upload is fast again.", [owner]),
+];
+const comments = [["root", 1, "I'll compare the upload with and without the cache."], ["deep-builder", 2, "Reading the cache settings."], ["root", 4, "The cache was off. I'm turning it back on."]]
+  .map(([name, seq, text], i) => ({ id: `comment-${i}`, session: `room-c-${name}`, turn: "t", seq, at: `2026-11-06T10:0${seq}:30Z`, text }));
+const streams = new Set();
+const rooms = ["room-a", "room-b", "room-c"].map((id, i) => ({ id, name: ["dyna", "horizon", "upload"][i], paused: false, created: at, lastRead: 100, waiting: [], questions: [], working: [], failed: 0, hostless: 0 }));
 function answer(method, request) {
   switch (method) {
     case "room.list": return { rooms, seq: 10 };
     case "device.scopes": return { scopes: ["read", "operate", "admin"] };
     case "session.list": return { sessions: sessions(request.room ?? "room-a"), seq: 10 };
-    case "events.list": return { events: events(request.room).filter(event => request.beforeSeq ? event.seq < request.beforeSeq : event.seq > request.afterSeq), names: { "closed-session": "closed-builder", "room-b-root": "horizon:root" } };
+    case "events.list": return { events: (request.room === "room-c" ? talk : events(request.room)).filter(event => request.beforeSeq ? event.seq < request.beforeSeq : event.seq > request.afterSeq), names: { "closed-session": "closed-builder", "room-b-root": "horizon:root" } };
+    case "transcript.commentary": return { items: request.room === "room-c" ? comments.filter(({ seq }) => seq >= request.fromSeq) : [] };
     case "workflow.list": return { runs: [] };
     case "op.list": return { operations: [] };
     case "question.list": return { questions: [] };
@@ -54,6 +66,7 @@ const server = http.createServer(async (request, response) => {
   if (url.pathname === "/v1/events") {
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     response.write('event: hello\ndata: {"build":"feed-depth-fixture"}\n\n');
+    streams.add(response); response.on("close", () => streams.delete(response));
     return;
   }
   if (url.pathname.startsWith("/v1/")) {
@@ -85,7 +98,7 @@ try {
   await page.goto(`${base}/r/room-a`);
   await select.waitFor();
   assert.equal(await select.inputValue(), "all", "All is the default");
-  assert.deepEqual(await select.locator("option").allTextContents(), ["Root", "Leads", "All"]);
+  assert.deepEqual(await select.locator("option").allTextContents(), ["Council", "Leads", "All"]);
   await count(8);
   await select.selectOption("root"); await count(3);
   assert.equal(await page.getByText("The change is ready for independent review.", { exact: true }).count(), 0, "lead to lead hidden in Root");
@@ -118,6 +131,28 @@ try {
   }
   await page.evaluate(() => localStorage.setItem("dyna.feed-depth:room-a", "invalid"));
   await page.reload(); await select.waitFor(); assert.equal(await select.inputValue(), "all");
+  await page.evaluate(() => localStorage.setItem("dyna.theme", "carbon"));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${base}/r/room-c`);
+  const include = page.getByRole("button", { name: "Include commentary" });
+  const shows = expected => page.waitForFunction(expected => document.querySelectorAll("article.post").length === expected, expected);
+  await include.waitFor(); assert.equal(await include.getAttribute("aria-pressed"), "false"); await shows(2);
+  await page.screenshot({ path: `${output}/commentary-off-dark-1280.png` });
+  await include.click(); await shows(7);
+  await select.selectOption("root"); await shows(6);
+  assert.equal(await page.getByText("Reading the cache settings.").count(), 0, "a helper's comment stays out of Council");
+  await page.reload(); await include.waitFor(); assert.equal(await include.getAttribute("aria-pressed"), "true"); await shows(6);
+  comments.push({ ...comments[2], id: "comment-live", seq: 6, at: "2026-11-06T10:07:00Z", text: "Now I'm watching the next upload." });
+  for (const stream of streams) stream.write(`data: ${JSON.stringify({ seq: 0, id: "live", at, room: "room-c", from: principal("room-c-root"), type: "transcript.changed", body: { session: "room-c-root", turn: "t" } })}\n\n`);
+  await shows(7);
+  for (const theme of ["carbon", "light"]) for (const width of [1280, 390]) {
+    await page.evaluate(theme => { localStorage.setItem("dyna.theme", theme); }, theme);
+    await page.setViewportSize({ width, height: 800 }); await page.reload(); await shows(7);
+    await page.evaluate(() => document.fonts.ready);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "no horizontal overflow");
+    await page.screenshot({ path: `${output}/commentary-on-${theme === "carbon" ? "dark" : theme}-${width}.png` });
+  }
+  await include.click(); await shows(2);
   assert.deepEqual(errors, []);
   console.log("PASS: real App default All, exact Root/Leads/unknown predicates, activity, room switch, reload persistence, keyboard and four theme/viewport screenshots.");
   await context.close();

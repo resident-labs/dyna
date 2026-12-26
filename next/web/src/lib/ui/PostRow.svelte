@@ -14,8 +14,8 @@
   import { beginSwipe, moveSwipe, releaseSwipe, ignoredSwipeTarget, type Swipe } from "../swipe.ts";
   import { canForwardPost } from "../forward-state.ts";
   import { SwipeForward } from "../swipe-forward.ts";
-  let { receipts = [], row, linked = true, last = false, author, to, room, navigate, onretry, ondiscard, onforward, swipeDisabled = false, belowNew = false, onmedia }: {
-    receipts?: PostReceipt[]; room: string; linked?: boolean; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; row: Extract<Row, { kind: "post" }>; last?: boolean; author: string; to?: string; onretry: (id: number) => void; ondiscard: (id: number) => void; onforward?: () => void; swipeDisabled?: boolean; belowNew?: boolean; onmedia: (position: number) => void;
+  let { receipts = [], row, linked = true, last = false, author, to, aside, room, navigate, onretry, ondiscard, onforward, swipeDisabled = false, belowNew = false, onmedia }: {
+    receipts?: PostReceipt[]; room: string; linked?: boolean; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; row: Extract<Row, { kind: "post" }>; last?: boolean; author: string; to?: string; aside?: string; onretry: (id: number) => void; ondiscard: (id: number) => void; onforward?: () => void; swipeDisabled?: boolean; belowNew?: boolean; onmedia: (position: number) => void;
   } = $props();
   let shownAttachments = $derived(visibleAttachments(row.attachments, row.dataAttachment));
   let distance = $state(0), dragging = $state(false), ready = $state(false);
@@ -125,7 +125,7 @@
 <!-- A long press opens the action sheet; a right swipe forwards on release. -->
 <div class="swipe" class:mention={row.from.kind !== "owner" && row.to.some(target => target.kind === "owner")} use:swipe>
   {#if dragging && !row.pending}<div class="cue" class:ready class:first={row.first} aria-hidden="true"><Icon name="forward" /></div>{/if}
-<article style:transform="translateX({distance}px)" class:dragging class="post" class:first={row.first} class:last class:tucked={belowNew} class:pending={row.pending && row.pending.seq === undefined} aria-busy={row.pending && !row.pending.failed && row.pending.seq === undefined} tabindex="-1"
+<article style:transform="translateX({distance}px)" class:dragging class="post" class:first={row.first} class:last class:quiet={!!aside} class:tucked={belowNew} class:pending={row.pending && row.pending.seq === undefined} aria-busy={row.pending && !row.pending.failed && row.pending.seq === undefined} tabindex="-1"
   style:--lift="{lift}px" onpointerdown={press} onpointermove={drift} onpointerup={release} onpointercancel={release}
   oncontextmenu={event => { if (sheet) event.preventDefault(); }}>
   {#if !row.pending}<div class="bar"><span class="status" role="status">{copied}</span>
@@ -139,7 +139,7 @@
     {@const workflow = workflowLink(room, row)}
     <Avatar kind={row.from.kind} name={author} size={40} />
     <p class="name">{#if row.from.session && linked}<a href={`/r/${encodeURIComponent(row.source?.room ?? room)}/s/${encodeURIComponent(row.from.session)}`} onclick={navigate} style:--hue={hue(author)}>{author}</a>{:else}<strong class={row.from.kind} style:--hue={hue(author)}>{author}</strong>{/if}
-      <time datetime={row.at} title={fullTime(row.at)}>{formatTime(row.at)}</time>{#if to}<PostTarget {to} />{/if}{#if workflow}<a class="via" href={workflow.href} onclick={navigate} title={workflow.label}>{workflow.label}</a>{/if}</p>
+      <time datetime={row.at} title={fullTime(row.at)}>{formatTime(row.at)}</time>{#if to}<PostTarget {to} />{/if}{#if aside}<span class="aside">{aside}</span>{/if}{#if workflow}<a class="via" href={workflow.href} onclick={navigate} title={workflow.label}>{workflow.label}</a>{/if}</p>
   {:else}
     <time class="follow-time" datetime={row.at} title={fullTime(row.at)}>{clock(row.at)}</time>
   {/if}
@@ -216,6 +216,9 @@
   .name a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   /* A name stays whole up to 60% of the line, so "you" never truncates; the recipient list takes the rest. */
   time { flex: none; }
+  /* Commentary reads behind the room's own posts. */
+  .quiet > :global(.markdown) { color: var(--muted); }
+  .aside { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12.5px; }
   /* A workflow's input to its owner names the run and node it came from, a link to the run's graph. */
   .via { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12.5px; text-decoration: none; }
   .via:hover { color: var(--text); text-decoration: underline; }

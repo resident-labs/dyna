@@ -26,7 +26,7 @@
   import { linkCode } from "./lib/devices.ts";
   import Feed from "./lib/ui/Feed.svelte";
   import FeedDepthControl from "./lib/ui/FeedDepthControl.svelte";
-  import { loadFeedDepth, saveFeedDepth, sessionDepths, type FeedDepth } from "./lib/feed-depth.ts";
+  import { loadCommentary, loadFeedDepth, saveCommentary, saveFeedDepth, sessionDepths, type FeedDepth } from "./lib/feed-depth.ts";
   import SessionThread from "./lib/ui/SessionThread.svelte";
   import StatusPill from "./lib/ui/StatusPill.svelte";
   import Composer from "./lib/ui/Composer.svelte";
@@ -233,6 +233,13 @@
   let store = $derived(room ? new RoomStore(room, events.connect) : undefined);
   const chosenDepths = new SvelteMap<string, FeedDepth>();
   let feedDepth = $derived(room ? chosenDepths.get(room) ?? loadFeedDepth(room, () => localStorage) : "all");
+  const chosenCommentary = new SvelteMap<string, boolean>();
+  let commentary = $derived(room ? chosenCommentary.get(room) ?? loadCommentary(room, () => localStorage) : false);
+  function chooseCommentary(on: boolean) {
+    if (!room) return;
+    chosenCommentary.set(room, on);
+    saveCommentary(room, on, () => localStorage);
+  }
   let depths = $derived(sessionDepths([...store?.sessions.values() ?? []]));
   function chooseDepth(value: FeedDepth) {
     if (!room) return;
@@ -897,7 +904,7 @@
         {#if store?.ready && !session}<span class="count narrow">{count(store.members.length, "session")}</span>{/if}</span>
       {#if store && !unavailable}
         {#if room}<VoiceWidget {room} name={roomName} {composer} />{/if}
-        {#if !session}<FeedDepthControl value={feedDepth} onchange={chooseDepth} />{/if}
+        {#if !session}<FeedDepthControl value={feedDepth} onchange={chooseDepth} {commentary} oncommentary={chooseCommentary} tight={mainWidth <= 1000} />{/if}
         {#if session}<span class="session-spacer"></span>{/if}
         {#if session && !closed && attention.can("computers") && store.boxes.get(session) === "ready"}<button type="button" class="tool" aria-label="Computer" title={watching === session ? "Show this session's computer" : "Open this session's computer"} aria-pressed={watching === session} onclick={event => watch(session, event.currentTarget)}><Icon name="monitor" /></button>{/if}
         {#key session}<HeaderActions {store} {session} {attention} {closed} phone={phone.current} {paused} panelShown={panelShown} requestsOpen={section === "requests"}
@@ -925,7 +932,7 @@
       {:else if !room}<Home {attention} {initials} loaded={roomsLoaded} {navigate} onrequests={() => { section = "requests"; }} covered={inSettings} />
       {:else if unavailable === "unreachable" || unavailable === "sign-in-unavailable" || unavailable === "renew-wait"}<Blocked kind={unavailable} onretry={reopen} />
       {:else if store && !unavailable}
-        {#if session}{#key session}<SessionThread bind:this={thread} {store} {hasRoom} {session} {roomName} {navigate} admin={attention.can("admin")} operate={attention.can("operate")} startingBrief={startingBriefs[session]} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle} onpostlocation={(room, seq) => openLocation(room, undefined, seq)} />{/key}{:else}{#key key}<Feed bind:this={view} depth={{ mode: feedDepth, depths }} {store} {hasRoom} roomName={id => attention.rooms.get(id)?.name} {home} {navigate} admin={attention.can("admin")} operate={attention.can("operate") && !closed} waiting={quotes[key]} target={jumpSeq} ontarget={() => jumpSeq = undefined} bind:element={feed} {intro} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle}
+        {#if session}{#key session}<SessionThread bind:this={thread} {store} {hasRoom} {session} {roomName} {navigate} admin={attention.can("admin")} operate={attention.can("operate")} startingBrief={startingBriefs[session]} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle} onpostlocation={(room, seq) => openLocation(room, undefined, seq)} />{/key}{:else}{#key key}<Feed bind:this={view} depth={{ mode: feedDepth, depths, commentary }} {store} {hasRoom} roomName={id => attention.rooms.get(id)?.name} {home} {navigate} admin={attention.can("admin")} operate={attention.can("operate") && !closed} waiting={quotes[key]} target={jumpSeq} ontarget={() => jumpSeq = undefined} bind:element={feed} {intro} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle}
           onforward={forward} onclosed={() => composer?.focus()} onjobs={item => void jobsTool?.show(item)}
           />{/key}{/if}
         <!-- The open thread or feed stays mounted behind the error, as it tells the page the session has no history. -->

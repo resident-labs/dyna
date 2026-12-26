@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { feedRows } from "./feed.ts";
-import { loadFeedDepth, saveFeedDepth, sessionDepths, showsPost, type FeedDepth } from "./feed-depth.ts";
+import { loadCommentary, loadFeedDepth, saveCommentary, saveFeedDepth, sessionDepths, showsPost, type FeedDepth } from "./feed-depth.ts";
 import type { Event, Principal } from "./contract.gen.ts";
 
 const session = (session: string): Principal => ({ kind: "session", session });
@@ -16,6 +16,42 @@ const post = (seq: number, from: Principal, mentions: Principal[]): Event => ({
   id: `event-${seq}`, seq, at: "2026-11-06T10:00:00Z", room: "room-a", from,
   type: "post.created", body: { home: { kind: "feed" }, text: `post-${seq}`, mentions },
 });
+test("commentary adds both sides of a DM to every audience, once, and never moves the New line", () => {
+  const home = { kind: "dm" as const, session: "deep" };
+  const dm = (seq: number, from: Principal): Event => ({ id: `dm-${seq}`, seq, at: "2026-11-06T10:00:00Z", room: "room-a", from, type: "post.created", body: { home, text: `dm-${seq}` } });
+  const ended = (seq: number, feedToo: boolean): Event => ({ id: `end-${seq}`, seq, at: "2026-11-06T10:00:00Z", room: "room-a", from: { kind: "engine" }, type: "turn.ended", body: {
+    session: "deep", turn: `turn-${seq}`, outcome: "completed", final: `final-${seq}`, usage: { model: "m", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    replies: [{ reply: { kind: "final", home, target: owner } }, ...feedToo ? [{ reply: { kind: "final" as const, home: { kind: "feed" as const }, target: owner } }] : []],
+  } });
+  const events = [dm(1, owner), dm(2, session("deep")), ended(3, false), ended(4, true)];
+  const rows = (mode: FeedDepth, commentary: boolean) => feedRows(events, { kind: "feed" }, [], 1, new Set(), { mode, depths, commentary });
+  for (const mode of ["root", "leads", "all"] as const) {
+    assert.deepEqual(rows(mode, false).flatMap(row => row.kind === "post" ? [row.text] : []), ["final-4"]);
+    assert.deepEqual(rows(mode, true).flatMap(row => row.kind === "post" ? [[row.text, row.aside?.dm]] : []), [["dm-1", "deep"], ["dm-2", "deep"], ["final-3", "deep"], ["final-4", undefined]]);
+  }
+  const shown = rows("all", true);
+  const next = shown[shown.findIndex(row => row.kind === "new") + 1];
+  assert.equal(next.kind === "post" && next.text, "final-4");
+});
+
+test("a work comment stands after the event it followed and obeys the audience", () => {
+  const events = [post(1, owner, [session("root")]), post(5, session("root"), [owner])];
+  const comments = [{ id: "b", session: "deep", at: "2026-11-06T10:00:00Z", seq: 5, text: "deep" }, { id: "a", session: "root", at: "2026-11-06T10:00:00Z", seq: 1, text: "council" }];
+  const texts = (mode: FeedDepth) => feedRows(events, { kind: "feed" }, [], 0, new Set(), { mode, depths, commentary: true }, comments).flatMap(row => row.kind === "post" ? [row.text] : []);
+  assert.deepEqual(texts("all"), ["post-1", "council", "post-5", "deep"]);
+  assert.deepEqual(texts("root"), ["post-1", "council", "post-5"]);
+});
+
+test("the commentary choice stays per room and starts off", () => {
+  const kept = new Map<string, string>();
+  const storage = () => ({ getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); } });
+  assert.equal(loadCommentary("a", storage), false);
+  saveCommentary("a", true, storage);
+  assert.equal(loadCommentary("a", storage), true); assert.equal(loadCommentary("b", storage), false);
+  saveCommentary("a", false, storage);
+  assert.equal(loadCommentary("a", storage), false);
+});
+
 const posts = (events: Event[], mode: FeedDepth) => feedRows(events, { kind: "feed" }, [], 0, new Set(), { mode, depths }).filter(row => row.kind === "post");
 
 test("Root hides lead-to-lead despite their shallow depth; Leads includes it", () => {
