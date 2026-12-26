@@ -105,9 +105,10 @@
   const decided = new SvelteMap<string, string>();
   const deciding = new SvelteSet<string>();
   const refused = new SvelteMap<string, string>();
-  // Focus that was on the decided row moves to the next request's Approve, or to the Needs you heading when none is
-  // left, so a keyboard owner keeps their place. It is read before the buttons disable, which drops focus.
-  let needsHeading: HTMLElement | undefined = $state();
+  // Focus that was on the decided row moves to the next request's Approve, or to the Needs you card when none is
+  // left, so a keyboard owner keeps their place. The card stays, with what was decided, while the sentence above it can wait
+  // for usage. It is read before the buttons disable, which drops focus.
+  let needsCard: HTMLElement | undefined = $state();
   async function decide(id: string, title: string, approve: boolean, row: HTMLElement) {
     const held = row.contains(document.activeElement);
     const sibling = (next: Element | null) => next?.classList.contains("request") ? next : undefined;
@@ -122,7 +123,7 @@
     if (!held) return;
     await tick();
     if (!saved) { row.querySelector<HTMLElement>(".approve")?.focus(); return; }
-    (neighbor?.isConnected ? neighbor.querySelector<HTMLElement>(".approve") : needsHeading)?.focus();
+    (neighbor?.isConnected ? neighbor.querySelector<HTMLElement>(".approve") : needsCard)?.focus();
   }
   // A list shows while the store has items, as in v1's Home a failed load is never "all clear";
   // its count is the rows shown.
@@ -210,9 +211,9 @@
 <div class="home" data-page-ready={loaded && (!!hosts || hostsFailed) && (!!accounts || accountsFailed)}>
   <!-- Until room.list answers, and usage too if nothing else needs the owner, the sentence is a skeleton of the same height: Home never claims nothing waits before it knows. -->
   {#if !loaded || (!needs && !accounts && !accountsFailed)}<p class="hero skeleton" aria-hidden="true"><i></i><i></i></p>
-  {:else}<h2 class="hero" tabindex="-1" bind:this={needsHeading}>{needs ? `${count(needs, "thing")} need${needs === 1 ? "s" : ""} you` : "Nothing needs you"}</h2>{/if}
+  {:else}<h2 class="hero">{needs ? `${count(needs, "thing")} need${needs === 1 ? "s" : ""} you` : "Nothing needs you"}</h2>{/if}
   <!-- What needs the owner shows while anything does, as one card with one column of rows. -->
-  {#if needs || decided.size}<div class="top"><section class="card" class:needs={needs > 0} aria-label="Needs you">
+  {#if needs || decided.size}<div class="top"><section class="card" class:needs={needs > 0} aria-label="Needs you" tabindex="-1" bind:this={needsCard}>
     <div class="list">{#each groups as { room, count } (room.id)}<a class="item fold" href={roomHref(room.id)} onclick={event => { navigate(event); if (event.defaultPrevented) onrequests(); }}>
       <Icon name="chevron" /><Avatar kind="room" name={room.name} label={initials.get(room.name)} size={28} />
       <span class="lines"><span class="title">{room.name}</span><span class="line">{count} waiting</span></span></a>
@@ -277,8 +278,9 @@
   /* 340 px columns keep three metric tiles' figures on one line. */
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 12px; margin: 0 8px; }
   .top { display: grid; gap: 12px; margin: 0 8px; }
-  .hero { display: grid; gap: 4px; margin: 8px 8px 12px; font-size: 20px; font-weight: 600; line-height: 1.25; outline: none; }
-  .hero:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 4px; }
+  .hero { display: grid; gap: 4px; margin: 8px 8px 12px; font-size: 20px; font-weight: 600; line-height: 1.25; }
+  .top .card:focus { outline: none; }
+  .top .card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .skeleton i { width: min(280px, 70%); height: 25px; border-radius: 6px; background: var(--hover); }
   .label { margin: 24px 8px 8px; color: var(--muted); font-size: 14px; font-weight: 600; line-height: 1.25; }
   /* What waits for the owner carries the same bar as a message to her. */

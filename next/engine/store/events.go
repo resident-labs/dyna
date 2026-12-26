@@ -127,7 +127,7 @@ func (s *Store) EventsPage(ctx context.Context, room contract.RoomID, afterSeq, 
 	return s.eventsPage(ctx, room, afterSeq, beforeSeq, limit, types, dm, false)
 }
 
-var ownerStreamTypes = []contract.EventType{"op.requested", "op.decided", "op.ran", "question.asked", "question.answered", "question.withdrawn", "turn.started", "turn.ended", "session.started", "session.closed", "box.changed", "room.paused", "room.resumed"}
+var ownerStreamTypes = []contract.EventType{"op.requested", "op.decided", "op.ran", "post.created", "question.asked", "question.answered", "question.withdrawn", "turn.started", "turn.ended", "session.started", "session.closed", "box.changed", "room.paused", "room.resumed"}
 
 // OwnerEvents pages the cross-room attention events.
 func (s *Store) OwnerEvents(ctx context.Context, afterSeq int64, limit int) ([]contract.Event, error) {
@@ -263,7 +263,7 @@ func StreamMatches(event contract.Event, room contract.RoomID) bool {
 	switch event.Body.EventType() {
 	case "op.requested", "op.decided", "op.ran":
 		return true
-	case "question.asked", "question.answered", "question.withdrawn", "turn.started", "turn.ended", "session.started", "session.closed", "box.changed", "room.paused", "room.resumed":
+	case "post.created", "question.asked", "question.answered", "question.withdrawn", "turn.started", "turn.ended", "session.started", "session.closed", "box.changed", "room.paused", "room.resumed":
 		return event.Room != ""
 	default:
 		return false

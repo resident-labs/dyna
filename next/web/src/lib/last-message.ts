@@ -1,11 +1,12 @@
 import type { Event, Principal } from "./contract.gen.ts";
+import { namesUser } from "./mentions.ts";
 
 // The newest message between the owner and a room's agents, for the room's row on Home.
 export type LastMessage = { seq: number; at: string; from: Principal; text: string };
 
-// Whether a text that also went to agents opens with the owner's name, as in "@user @Milo it works". One that only mentions
-// her further on is theirs.
-const opensWithUser = (text: string) => /^\s*(?:@[\w.:-]+[\s,]+)*@user\b/.test(text);
+// Whether a text that also went to agents names the owner first, as in "@user @Milo it works" or "Hi @user, it works. @Milo
+// please review". One that names an agent first is theirs, unless she is among the names it opens with.
+const namesUserFirst = (text: string) => namesUser(/^\s*(?:@\S+\s+)*/.exec(text)![0]) || namesUser(text.split(/@(?!user\b)/)[0]);
 
 // The message an event carries to or from the owner in the room chat. What agents write to each other or to another room is
 // theirs, so it never fills the row.
@@ -13,7 +14,7 @@ export function ownerMessage(event: Event): LastMessage | undefined {
   if (event.type === "post.created") {
     const { home, source, mentions, rooms, text } = event.body;
     if (home.kind !== "feed" || source) return undefined;
-    const toOwner = event.from.kind === "owner" || event.from.kind === "session" && (!mentions?.length && !rooms?.length || mentions?.some(({ kind }) => kind === "owner") || opensWithUser(text));
+    const toOwner = event.from.kind === "owner" || event.from.kind === "session" && (!mentions?.length && !rooms?.length || mentions?.some(({ kind }) => kind === "owner") || namesUserFirst(text));
     return toOwner ? { seq: event.seq, at: event.at, from: event.from, text } : undefined;
   }
   if (event.type !== "turn.ended" || !event.body.final) return undefined;

@@ -11,7 +11,10 @@ test("only a message to or from the owner in the room chat counts", () => {
   assert.equal(post(owner, "hi", { mentions: [nora] })?.text, "hi");
   assert.equal(post(nora, "it works")?.text, "it works");
   assert.equal(post(nora, "@user @Milo it works", { mentions: [milo] })?.text, "@user @Milo it works");
+  assert.ok(post(nora, "@Milo @user it works", { mentions: [milo] }));
+  assert.ok(post(nora, "Hi @user, this is ready. @Milo please review", { mentions: [milo] }));
   assert.equal(post(nora, "please review", { mentions: [milo] }), undefined);
+  for (const text of ["@user-guide please review", "@user/pkg is here", "@user.dev hi", "mail me@user please"]) assert.equal(post(nora, text, { mentions: [milo] }), undefined, text);
   assert.equal(post(nora, "@Milo I'll answer @user, you go on", { mentions: [milo] }), undefined);
   assert.equal(post(nora, "@dyna a bug", { rooms: ["r2"] }), undefined);
   assert.equal(post(nora, "a bug", { source: { room: "r2", roomName: "b", sessionName: "Otto" } }), undefined);
