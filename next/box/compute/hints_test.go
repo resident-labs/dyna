@@ -1,10 +1,13 @@
 package compute
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
@@ -45,7 +48,8 @@ func hintBox(t *testing.T, files map[string]string) (Dispatcher, string) {
 }
 
 func TestAFailedEditShowsTheTextThatIsThere(t *testing.T) {
-	d, dir := hintBox(t, map[string]string{"pool.go": source, "win.txt": "one\r\ntwo\r\nthree\r\n"})
+	d, dir := hintBox(t, map[string]string{"pool.go": source, "win.txt": "one\r\ntwo\r\nthree\r\n",
+		"main.go": "package main\n\nfunc main() {}\n", "say.txt": "a\nsay(\"ok\")\nb\nsay(“ok”)\nc\nsay(\"ok\")\n", "quote.txt": "title = “Lamps”\nwatts = 40\ncolour = warm\n"})
 	for name, c := range map[string]struct {
 		path  string
 		edits edits
@@ -61,11 +65,21 @@ func TestAFailedEditShowsTheTextThatIsThere(t *testing.T) {
 		"one word of one line is wrong": {"pool.go", edits{{"oldText": "return release(name, 4)", "newText": "x"}},
 			[]string{"The closest place is line 14.", "\treturn release(name, 3)"}, ""},
 		"nothing like it": {"pool.go", edits{{"oldText": "SELECT everything FROM somewhere", "newText": "x"}},
-			[]string{"Nothing in the file is like it. The file has 16 lines."}, "closest place"},
+			[]string{"Nothing in the file is like it. The file has 15 lines."}, "closest place"},
 		"the second of two": {"pool.go", edits{{"oldText": "package pool", "newText": "package pond"}, {"oldText": "func shut(name string) error {", "newText": "x"}},
 			[]string{"Could not find edits[1] in", "None of the 2 edits were applied."}, ""},
 		"windows line ends": {"win.txt", edits{{"oldText": "one\r\ntwoo\r\nthree", "newText": "x"}},
 			[]string{"The closest place is line 1. Line 2 is the first that differs. oldText has:\ntwoo\n"}, "\r"},
+		"a line before the file's first": {"main.go", edits{{"oldText": "// Copyright\npackage main\n\nfunc main() {}", "newText": "x"}},
+			[]string{"The closest place is line 1. This line of oldText isn't there:\n// Copyright\nThe file's lines 1 to 3:\npackage main\n"}, "ends before"},
+		"a line after the file's last": {"main.go", edits{{"oldText": "package main\n\nfunc main() {}\nfunc more() {}", "newText": "x"}},
+			[]string{"The closest place is line 1. The file ends before this line of oldText:\nfunc more() {}\n"}, "isn't there"},
+		"a line too many": {"pool.go", edits{{"oldText": "func close(name string) error {\n\tlock()\n\tif name == \"\" {\n\t\treturn errEmpty\n\t}\n\treturn release(name, 3)", "newText": "x"}},
+			[]string{"The closest place is line 10. Line 11 is the first that differs. oldText has:\n\tlock()\n"}, "isn't there"},
+		"quotes that count as equal": {"quote.txt", edits{{"oldText": "title = \"Lamps\"\nwatts = 60\ncolour = warm", "newText": "x"}},
+			[]string{"Line 2 is the first that differs. oldText has:\nwatts = 60\n", "title = “Lamps”\nwatts = 40"}, "Line 1 is"},
+		"found with other quotes": {"say.txt", edits{{"oldText": "say(\"ok\")", "newText": "x"}},
+			[]string{"Found 3 occurrences", "It starts at:\nline 2, after: a\nline 4, after: b\nline 6, after: c"}, ""},
 		"found twice": {"pool.go", edits{{"oldText": "\t\treturn errEmpty", "newText": "x"}},
 			[]string{"Found 2 occurrences", "It starts at:\nline 5, after: \tif name == \"\" {\nline 12, after: \tif name == \"\" {"}, "None of"},
 	} {
@@ -100,6 +114,34 @@ func TestAFailedEditOfALongFileStaysShort(t *testing.T) {
 	}
 }
 
+func TestAHintStopsWhenItCostsTooMuch(t *testing.T) {
+	var old strings.Builder
+	for i := range 40000 {
+		fmt.Fprintf(&old, "word%d ", i)
+	}
+	d, dir := hintBox(t, map[string]string{"flat.txt": strings.Repeat("return false\n", 80000)})
+	started := time.Now()
+	r := call(t, d, "turn_a", "edit", map[string]any{"path": "flat.txt", "edits": edits{{"oldText": old.String(), "newText": "x"}}})
+	if took := time.Since(started); !r.IsError || took > 2*time.Second {
+		t.Errorf("edit took %v: %.200s", took, text(r))
+	}
+	for i := range 3 * folderEntries {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("part%05d", i)), nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	search := nearbySearch{until: time.Now().Add(time.Minute), left: nearbyEntries, read: map[string][]fs.DirEntry{}}
+	if entries, all := search.list(dir); len(entries) != folderEntries || all || search.left != nearbyEntries-folderEntries {
+		t.Errorf("read %d entries, all %v, %d left", len(entries), all, search.left)
+	}
+	if late := (&nearbySearch{until: time.Now(), left: nearbyEntries, read: map[string][]fs.DirEntry{}}); len(late.find(dir, "flat.txt")) != 0 || late.left != nearbyEntries {
+		t.Error("searched after its time")
+	}
+	if _, more, _ := strings.Cut(text(call(t, d, "turn_a", "read", map[string]string{"path": "nope"})), "\n"); more != "" {
+		t.Errorf("a partly read folder: %q", more)
+	}
+}
+
 func TestAMissingFileSaysWhatExists(t *testing.T) {
 	d, dir := hintBox(t, map[string]string{
 		"repo/src/scene/mod.rs": "", "repo/src/lamps.rs": "", "repo/src/draw/colour.rs": "", "repo/README.md": "", "notes/a.txt": "",
@@ -107,7 +149,14 @@ func TestAMissingFileSaysWhatExists(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "empty"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	for link, target := range map[string]string{"notes/gone.txt": "nowhere.txt", "notes/old": "/nowhere"} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for path, want := range map[string]string{
+		"notes/gone.txt":                dir + "/notes/gone.txt is a broken link to nowhere.txt.",
+		"notes/old/a.txt":               dir + "/notes/old is a broken link to /nowhere.",
 		"repo/src/scene.rs":             "The folder has: draw/, lamps.rs, scene/.",
 		"src/draw/colour.rs":            "The same name exists at: " + dir + "/repo/src/draw/colour.rs.",
 		"repo/src/lights/colour.rs":     "The nearest folder that exists is " + dir + "/repo/src. The folder has: draw/, lamps.rs, scene/. The same name exists at: " + dir + "/repo/src/draw/colour.rs.",

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,8 +15,10 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/MichaelKinsy/PiG/coding/extension"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -24,14 +27,14 @@ import (
 // near it. An agent then corrects the call without another read or search.
 
 const (
-	hintFileBytes = 2 << 20 // larger files get no hint
-	hintLines     = 14      // lines of the file that a failed edit shows
-	hintLineChars = 240     // characters of each
-	hintPlaces    = 6       // places or paths that a hint lists
-	hintFolders   = 100     // folders at one level that the search for a moved path tries
-	nearbyDepth   = 4       // levels that the search for a file of the same name goes down
-	nearbyEntries = 4000    // entries it looks at
-	nearbyTime    = 150 * time.Millisecond
+	hintTime      = 150 * time.Millisecond // all the work of one hint; when it runs out, the hint leaves out what it could not check
+	hintFileBytes = 1 << 20                // larger files get no hint
+	hintLines     = 14                     // lines of the file that a failed edit shows
+	hintLineChars = 240                    // characters of each
+	hintPlaces    = 6                      // places or paths that a hint lists
+	nearbyDepth   = 4                      // levels that the search for a file of the same name goes down
+	nearbyEntries = 4000                   // entries it looks at
+	folderEntries = 1000                   // entries it reads of one folder
 )
 
 // hint adds to the text of a failed call of a file tool. The tool's own words stay first.
@@ -59,15 +62,18 @@ func hint(tool extension.ToolDefinition, dir string, args json.RawMessage, resul
 		return result
 	}
 	var more string
+	until := time.Now().Add(hintTime)
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		more = missingHint(path)
-	} else if piece, found, ok := failedPiece(*said); ok && tool.Name == "edit" && piece < len(input.Edits) {
-		if text, ok := hintFile(path); ok {
+		more = missingHint(path, until)
+	} else if failed := failedPiece.FindStringSubmatch(*said); failed != nil && tool.Name == "edit" {
+		times, _ := strconv.Atoi(failed[1])
+		piece, _ := strconv.Atoi(failed[2])
+		if text, ok := hintFile(path); ok && piece < len(input.Edits) && len(input.Edits[piece].OldText) <= hintFileBytes {
 			old := strings.ReplaceAll(input.Edits[piece].OldText, "\r\n", "\n")
-			if found {
-				more = repeatedHint(text, old)
+			if times > 0 {
+				more = repeatedHint(text, old, times)
 			} else {
-				more = closestHint(text, old)
+				more = closestHint(text, old, until)
 			}
 		}
 		if len(input.Edits) > 1 {
@@ -80,68 +86,92 @@ func hint(tool extension.ToolDefinition, dir string, args json.RawMessage, resul
 	return result
 }
 
-var pieceNumber = regexp.MustCompile(`^(?:Could not find|Found \d+ occurrences of) edits\[(\d+)\]`)
-
-// failedPiece reads which piece of an edit failed, and whether it was found several times rather than not at all.
-func failedPiece(text string) (piece int, found, ok bool) {
-	found = strings.HasPrefix(text, "Found ")
-	if match := pieceNumber.FindStringSubmatch(text); match != nil {
-		piece, _ = strconv.Atoi(match[1])
-		return piece, found, true
-	}
-	return 0, found, strings.HasPrefix(text, "Could not find the exact text") || found && strings.Contains(text, "occurrences of the text")
-}
+// failedPiece reads how often the text of a failed edit was found, if at all, and which piece it was of several.
+var failedPiece = regexp.MustCompile(`^(?:Could not find|Found (\d+) occurrences of) (?:edits\[(\d+)\]|the (?:exact )?text)`)
 
 func hintFile(path string) (string, bool) {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > hintFileBytes {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
 		return "", false
 	}
-	data, err := os.ReadFile(path)
-	return strings.ReplaceAll(string(data), "\r\n", "\n"), err == nil
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(file, hintFileBytes+1))
+	return strings.ReplaceAll(string(data), "\r\n", "\n"), err == nil && len(data) <= hintFileBytes
 }
 
-// repeatedHint lists where the text stands, each place with the line before it, which tells the places apart.
-func repeatedHint(text, old string) string {
+// matched is the text as PiG's edit compares it: without spaces at the ends of lines, and with typographic quotes, dashes and
+// spaces as plain ones. It has the same lines.
+func matched(text string) string {
+	lines := strings.Split(norm.NFKC.String(text), "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRightFunc(line, unicode.IsSpace)
+	}
+	return plain.Replace(strings.Join(lines, "\n"))
+}
+
+var plain = strings.NewReplacer("‘", "'", "’", "'", "‚", "'", "‛", "'", "“", "\"", "”", "\"", "„", "\"", "‟", "\"",
+	"\u2010", "-", "\u2011", "-", "\u2012", "-", "\u2013", "-", "\u2014", "-", "\u2015", "-", "\u2212", "-")
+
+// repeatedHint lists where the text stands, each place with the line before it, which tells the places apart. It lists nothing
+// if it does not find the text as often as the edit did.
+func repeatedHint(text, old string, times int) string {
+	lines := strings.Split(text, "\n")
+	text, old = matched(text), matched(old)
+	if old == "" || strings.Count(text, old) != times {
+		return ""
+	}
 	var places []string
-	total := 0
-	for from := 0; old != ""; total++ {
-		i := strings.Index(text[from:], old)
-		if i < 0 {
-			break
-		}
-		at := from + i
+	for from := 0; len(places) < min(times, hintPlaces); {
+		at := from + strings.Index(text[from:], old)
 		from = at + len(old)
-		if total >= hintPlaces {
-			continue
-		}
 		line := strings.Count(text[:at], "\n")
 		place := "line " + strconv.Itoa(line+1)
 		if line > 0 {
-			before := strings.Split(text[:at], "\n")[line-1]
-			place += ", after: " + short(before)
+			place += ", after: " + short(lines[line-1])
 		}
 		places = append(places, place)
 	}
-	if total < 2 {
-		return ""
-	}
-	if total > hintPlaces {
-		places = append(places, fmt.Sprintf("and %d more", total-hintPlaces))
+	if times > hintPlaces {
+		places = append(places, fmt.Sprintf("and %d more", times-hintPlaces))
 	}
 	return "It starts at:\n" + strings.Join(places, "\n")
 }
 
 // closestHint shows the place in the file that is most like the text, from just before the first line that differs.
-func closestHint(text, old string) string {
-	file, want := strings.Split(text, "\n"), strings.Split(strings.Trim(old, "\n"), "\n")
-	start, ok := closest(file, want)
-	if !ok {
+func closestHint(text, old string, until time.Time) string {
+	old = strings.Trim(old, "\n")
+	rawFile, rawWant := strings.Split(strings.TrimSuffix(text, "\n"), "\n"), strings.Split(old, "\n")
+	file, want := strings.Split(matched(strings.TrimSuffix(text, "\n")), "\n"), strings.Split(matched(old), "\n")
+	if len(file) != len(rawFile) || len(want) != len(rawWant) {
+		return ""
+	}
+	start, like, done := closest(file, want, until)
+	if !done {
+		return ""
+	}
+	if !like {
 		return fmt.Sprintf("Nothing in the file is like it. The file has %d lines.", len(file))
 	}
+	same := func(at, i int) bool {
+		return at >= 0 && at < len(file) && sameLine(file[at], want[i], i == 0, i == len(want)-1)
+	}
+	// A line too many or too few further down moves the place the other lines agree on, so the text starts at its first line.
+	for away := range min(len(want), 50) {
+		if same(start-away, 0) {
+			start -= away
+			break
+		}
+		if same(start+away, 0) {
+			start += away
+			break
+		}
+	}
 	differs := -1
-	for i, line := range want {
-		if at := start + i; at < 0 || at >= len(file) || !sameLine(file[at], line, i == 0, i == len(want)-1) {
+	for i := range want {
+		if !same(start+i, i) {
 			differs = i
 			break
 		}
@@ -149,97 +179,106 @@ func closestHint(text, old string) string {
 	if differs < 0 {
 		return ""
 	}
-	var b strings.Builder
 	at := start + differs
+	var b strings.Builder
+	fmt.Fprintf(&b, "The closest place is line %d. ", max(start, 0)+1)
 	switch {
-	case at < 0 || at >= len(file):
-		fmt.Fprintf(&b, "The closest place is line %d, and the file ends before this line of oldText:\n%s\n", max(start, 0)+1, short(want[differs]))
+	case at < 0:
+		fmt.Fprintf(&b, "This line of oldText isn't there:\n%s\n", short(rawWant[differs]))
+	case at >= len(file):
+		fmt.Fprintf(&b, "The file ends before this line of oldText:\n%s\n", short(rawWant[differs]))
 	case strings.Join(strings.Fields(file[at]), " ") == strings.Join(strings.Fields(want[differs]), " "):
-		fmt.Fprintf(&b, "The closest place is line %d. Line %d differs only in its spaces: the file has %q, oldText has %q.\n", max(start, 0)+1, at+1, short(file[at]), short(want[differs]))
+		fmt.Fprintf(&b, "Line %d differs only in its spaces: the file has %q, oldText has %q.\n", at+1, short(rawFile[at]), short(rawWant[differs]))
 	default:
-		fmt.Fprintf(&b, "The closest place is line %d. Line %d is the first that differs. oldText has:\n%s\n", max(start, 0)+1, at+1, short(want[differs]))
+		fmt.Fprintf(&b, "Line %d is the first that differs. oldText has:\n%s\n", at+1, short(rawWant[differs]))
 	}
 	first := max(0, min(at, len(file)-1)-3)
 	last := min(len(file), first+hintLines, max(start+len(want)+1, at+3))
 	fmt.Fprintf(&b, "The file's lines %d to %d:\n", first+1, last)
-	for _, line := range file[first:last] {
+	for _, line := range rawFile[first:last] {
 		b.WriteString(short(line) + "\n")
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// sameLine says whether the edit takes the two lines as equal: it ignores spaces at a line's end, and its text may begin in
-// the middle of its first line and stop in the middle of its last.
+// sameLine says whether the edit takes the two lines as equal: its text may begin in the middle of its first line and stop in
+// the middle of its last.
 func sameLine(file, want string, first, last bool) bool {
-	file = strings.TrimRight(file, " \t")
-	switch trimmed := strings.TrimRight(want, " \t"); {
+	switch {
 	case first && last:
-		return strings.Contains(file, trimmed)
+		return strings.Contains(file, want)
 	case first:
-		return strings.HasSuffix(file, trimmed)
+		return strings.HasSuffix(file, want)
 	case last:
-		return strings.HasPrefix(file, trimmed)
+		return strings.HasPrefix(file, want)
 	default:
-		return file == trimmed
+		return file == want
 	}
 }
 
-// closest finds where in the file the wanted lines would start. Each wanted line votes for the starts at which the file has the
-// same line, and a rare line's vote weighs more. With no such line, the longest wanted line picks the line that shares most of
-// its words.
-func closest(file, want []string) (int, bool) {
+// closest finds where in the file the wanted lines would start, if anything is like them. Each wanted line votes for the starts
+// at which the file has the same line, and a rare line's vote weighs more. If too little of the text agrees on one start, the
+// longest wanted line picks the line that shares most of its words. It is not done if the time ran out.
+func closest(file, want []string, until time.Time) (start int, like, done bool) {
+	late := func(i int) bool { return i%256 == 0 && time.Now().After(until) }
+	bare := func(line string) string { return strings.Join(strings.Fields(line), " ") }
 	at := map[string][]int{}
 	for i, line := range file {
-		if line = strings.Join(strings.Fields(line), " "); len(line) > 2 {
+		if late(i) {
+			return 0, false, false
+		}
+		if line = bare(line); len(line) > 2 && len(at[line]) < 200 {
 			at[line] = append(at[line], i)
 		}
 	}
-	votes := map[int]float64{}
+	votes, agree := map[int]float64{}, map[int]int{}
+	total, longest := 0, 0
 	for i, line := range want {
-		places := at[strings.Join(strings.Fields(line), " ")]
-		for _, place := range places[:min(len(places), 200)] {
-			votes[place-i] += float64(min(len(line), 80)) / float64(len(places))
+		if late(i) {
+			return 0, false, false
 		}
-	}
-	best, most := 0, 0.0
-	for start, weight := range votes {
-		if weight > most || weight == most && start < best {
-			best, most = start, weight
-		}
-	}
-	if most > 0 {
-		return best, true
-	}
-	longest := 0
-	for i, line := range want {
-		if len(strings.TrimSpace(line)) > len(strings.TrimSpace(want[longest])) {
+		line = bare(line)
+		total += len(line)
+		if len(line) > len(bare(want[longest])) {
 			longest = i
 		}
+		for _, place := range at[line] {
+			votes[place-i] += float64(min(len(line), 80)) / float64(len(at[line]))
+			agree[place-i] += len(line)
+		}
+	}
+	most := 0.0
+	for place, weight := range votes {
+		if weight > most || weight == most && place < start {
+			start, most = place, weight
+		}
+	}
+	if most > 0 && agree[start]*5 >= total {
+		return start, true, true
 	}
 	wanted := words(want[longest])
+	most = 0
 	for i, line := range file {
-		has := words(line)
-		shared := 0
-		for word := range wanted {
-			if has[word] {
+		if late(i) {
+			return 0, false, false
+		}
+		has, shared := words(line), 0
+		for word := range has {
+			if wanted[word] {
 				shared++
 			}
 		}
-		if like := float64(shared) / float64(max(len(wanted), len(has), 1)); like > most {
-			best, most = i-longest, like
+		if part := float64(shared) / float64(max(len(wanted), len(has), 1)); part > most {
+			start, most = i-longest, part
 		}
 	}
-	return best, most >= 0.5
+	return start, most >= 0.5, true
 }
-
-var wordBreak = regexp.MustCompile(`[^\pL\pN_]+`)
 
 func words(line string) map[string]bool {
 	set := map[string]bool{}
-	for _, word := range wordBreak.Split(line, -1) {
-		if word != "" {
-			set[word] = true
-		}
+	for word := range strings.FieldsFuncSeq(line, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsNumber(r) }) {
+		set[word] = true
 	}
 	return set
 }
@@ -252,28 +291,31 @@ func short(line string) string {
 }
 
 // missingHint names the nearest folder that exists, what in it is like the missing name, and files of the same name near it.
-func missingHint(path string) string {
-	folder, rest := filepath.Dir(path), filepath.Base(path)
+func missingHint(path string, until time.Time) string {
+	folder, rest := path, ""
 	for {
-		if info, err := os.Stat(folder); err == nil {
-			if !info.IsDir() {
-				return folder + " is a file, not a folder."
-			}
+		info, err := os.Stat(folder)
+		if err == nil && !info.IsDir() {
+			return folder + " is a file, not a folder."
+		}
+		if err == nil {
 			break
 		}
-		parent := filepath.Dir(folder)
-		if parent == folder {
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) || filepath.Dir(folder) == folder {
 			return ""
 		}
-		rest = filepath.Join(filepath.Base(folder), rest)
-		folder = parent
+		if target, err := os.Readlink(folder); err == nil {
+			return folder + " is a broken link to " + target + "."
+		}
+		folder, rest = filepath.Dir(folder), filepath.Join(filepath.Base(folder), rest)
 	}
 	next, _, deeper := strings.Cut(rest, string(filepath.Separator))
 	var b strings.Builder
 	if deeper {
 		fmt.Fprintf(&b, "The nearest folder that exists is %s.", folder)
 	}
-	entries, _ := os.ReadDir(folder)
+	search := nearbySearch{until: until, left: nearbyEntries, read: map[string][]fs.DirEntry{}}
+	entries, all := search.list(folder)
 	var names, alike []string
 	for _, entry := range entries {
 		name := entry.Name()
@@ -286,16 +328,23 @@ func missingHint(path string) string {
 		}
 	}
 	switch {
-	case len(names) == 0:
+	case all && len(names) == 0:
 		b.WriteString(" The folder is empty.")
-	case len(names) <= hintPlaces*2:
+	case all && len(names) <= hintPlaces*2:
 		b.WriteString(" The folder has: " + strings.Join(names, ", ") + ".")
 	case len(alike) > 0:
 		b.WriteString(" The folder has, among others: " + strings.Join(alike[:min(len(alike), hintPlaces)], ", ") + ".")
 	}
-	same := moved(folder, entries, rest)
+	same := search.find(folder, rest)
 	if len(same) == 0 {
-		same = nearby(folder, rest)
+		top := folder
+		for range 2 {
+			// A folder this high up holds more than one project.
+			if parent := filepath.Dir(top); strings.Count(parent, string(filepath.Separator)) >= 4 {
+				top = parent
+			}
+		}
+		same = search.find(top, rest)
 	}
 	if len(same) > 0 {
 		b.WriteString(" The same name exists at: " + strings.Join(same, ", ") + ".")
@@ -312,65 +361,66 @@ func stem(name string) string {
 	return name
 }
 
-// moved finds the whole missing part one or two folders further down, as when a path left out the repository's folder.
-func moved(folder string, entries []fs.DirEntry, rest string) []string {
-	if len(entries) > hintFolders {
-		return nil
+// nearbySearch reads folders until its time or its number of entries runs out.
+type nearbySearch struct {
+	until time.Time
+	left  int
+	read  map[string][]fs.DirEntry
+}
+
+// list is what a folder holds, in order, and whether that is all of it.
+func (s *nearbySearch) list(folder string) (entries []fs.DirEntry, all bool) {
+	if entries, ok := s.read[folder]; ok {
+		return entries, false
 	}
+	file, err := os.Open(folder)
+	if err != nil {
+		return nil, false
+	}
+	defer file.Close()
+	for err == nil && len(entries) < folderEntries && s.left > 0 && time.Now().Before(s.until) {
+		var batch []fs.DirEntry
+		batch, err = file.ReadDir(min(100, s.left))
+		s.left -= len(batch)
+		entries = append(entries, batch...)
+	}
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return cmp.Compare(a.Name(), b.Name()) })
+	s.read[folder] = entries
+	return entries, err == io.EOF
+}
+
+// find looks below the folder, nearest levels first, for the whole missing part, as when a path left out the repository's
+// folder, and for its last name. The paths that end most like the missing one come first.
+func (s *nearbySearch) find(top, rest string) []string {
 	var found []string
-	try := func(folder string) {
-		if path := filepath.Join(folder, rest); len(found) < 3 {
-			if _, err := os.Stat(path); err == nil {
-				found = append(found, path)
-			}
+	add := func(path string) {
+		if _, err := os.Stat(path); err == nil && !slices.Contains(found, path) {
+			found = append(found, path)
 		}
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		below := filepath.Join(folder, entry.Name())
-		try(below)
-		if deeper, _ := os.ReadDir(below); len(deeper) <= hintFolders {
-			for _, entry := range deeper {
-				if entry.IsDir() {
-					try(filepath.Join(below, entry.Name()))
+	level := []string{top}
+	for depth := 0; depth <= nearbyDepth && len(level) > 0; depth++ {
+		var below []string
+		for _, folder := range level {
+			if s.left <= 0 || time.Now().After(s.until) {
+				break
+			}
+			if s.left--; depth > 0 {
+				add(filepath.Join(folder, rest))
+			}
+			entries, _ := s.list(folder)
+			for _, entry := range entries {
+				name := entry.Name()
+				if name == filepath.Base(rest) {
+					add(filepath.Join(folder, name))
+				}
+				if entry.IsDir() && !strings.HasPrefix(name, ".") && name != "node_modules" && name != "target" {
+					below = append(below, filepath.Join(folder, name))
 				}
 			}
 		}
+		level = below
 	}
-	return found
-}
-
-// nearby finds what has the missing file's name around the folder, up to two folders above it, and puts the paths that end most
-// like the missing one first. It looks at a bounded number of entries for a bounded time.
-func nearby(folder, rest string) []string {
-	name, started, seen := filepath.Base(rest), time.Now(), 0
-	for range 2 {
-		// A folder this high up holds more than one project.
-		if parent := filepath.Dir(folder); strings.Count(parent, string(filepath.Separator)) >= 4 {
-			folder = parent
-		}
-	}
-	var found []string
-	_ = filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
-		if seen++; seen > nearbyEntries || time.Since(started) > nearbyTime {
-			return fs.SkipAll
-		}
-		if err != nil {
-			return nil
-		}
-		if entry.Name() == name && path != folder {
-			found = append(found, path)
-		}
-		if entry.IsDir() {
-			relative, _ := filepath.Rel(folder, path)
-			if path != folder && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules" || entry.Name() == "target" || strings.Count(relative, string(filepath.Separator)) >= nearbyDepth) {
-				return fs.SkipDir
-			}
-		}
-		return nil
-	})
 	slices.SortStableFunc(found, func(a, b string) int { return cmp.Compare(shares(b, rest), shares(a, rest)) })
 	return found[:min(len(found), 3)]
 }
