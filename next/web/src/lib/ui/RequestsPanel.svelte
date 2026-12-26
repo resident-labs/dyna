@@ -34,8 +34,10 @@
   function keys(event: KeyboardEvent) {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !current) return;
     const at = pending.findIndex(item => item.id === current), key = event.key.toLowerCase();
-    if (key === "j" || key === "k") {
-      const next = pending[Math.max(0, Math.min(pending.length - 1, at + (key === "j" ? 1 : -1)))];
+    // The panel opens on the questions, so the first key only brings the first approval into view. None acts on one out of sight.
+    const unseen = !chosen && questions.length > 0;
+    if (key === "j" || key === "k" || unseen && (key === "a" || key === "d")) {
+      const next = pending[unseen ? 0 : Math.max(0, Math.min(pending.length - 1, at + (key === "j" ? 1 : -1)))];
       chosen = next.id;
       const group = next.by.session ?? "";
       if (!expanded.includes(group)) expanded = [...expanded, group];
