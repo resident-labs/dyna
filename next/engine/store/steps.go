@@ -24,9 +24,10 @@ var steps = map[int][]string{
 		`ALTER TABLE sessions ADD COLUMN soul TEXT NOT NULL DEFAULT ''`,
 		`CREATE TABLE votes (id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), by_kind TEXT NOT NULL, by_id TEXT NOT NULL, question TEXT NOT NULL, closes_at INTEGER NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE TABLE vote_answers (vote TEXT NOT NULL REFERENCES votes(id) ON DELETE CASCADE, session TEXT NOT NULL REFERENCES sessions(id), answer TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, PRIMARY KEY(vote, session))`,
-		// An active goal's open items become its holder's list. The goal tables stay, so the version before this one still runs.
+		// An active goal's open items become its holder's list. They count as nudged and told until the
+		// list changes, so the update wakes nobody. The goal tables stay, so the version before this one still runs.
 		todosTable,
-		`INSERT INTO todos(session,steps,changed_at) SELECT session,json_group_array(json_object('text',text,'state','open','since',strftime('%Y-%m-%dT%H:%M:%SZ',at/1000,'unixepoch'))),MAX(at) FROM (
+		`INSERT INTO todos(session,steps,changed_at,nudged,told) SELECT session,json_group_array(json_object('text',text,'state','open','since',strftime('%Y-%m-%dT%H:%M:%SZ',at/1000,'unixepoch'))),MAX(at),1,1 FROM (
 			SELECT g.session session,i.text text,i.updated_at at,ROW_NUMBER() OVER (PARTITION BY g.session ORDER BY g.number,i.number) place
 			FROM goals g JOIN goal_items i ON i.room=g.room AND i.goal=g.number JOIN sessions s ON s.id=g.session
 			WHERE g.state='active' AND i.state='open' AND s.closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM goal_items c WHERE c.room=i.room AND c.goal=i.goal AND c.parent=i.number AND c.state='open')

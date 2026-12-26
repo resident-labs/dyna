@@ -152,10 +152,17 @@ func fixtureTurns() []contract.TranscriptTurn {
 					{Tool: "read", Target: "src/ui/SyncBanner.tsx", Status: contract.TranscriptCallOK},
 					{Tool: "bash", Target: "npm test", Status: contract.TranscriptCallOK},
 				}
+				title := "Run the settings tests"
+				if j == 1 {
+					title, calls = "Wait for the CI run", calls[:0]
+					for range 9 {
+						calls = append(calls, contract.TranscriptCall{Tool: "bash", Target: "gh run view 4182", Status: contract.TranscriptCallOK})
+					}
+				}
 				if j == 2 {
 					calls[0].Status, calls[0].Error = contract.TranscriptCallError, "The file was not found."
 				}
-				turn.Items = append(turn.Items, contract.TranscriptItem{ID: fmt.Sprintf("%s-script-%d", id, j), Turn: id, Kind: contract.TranscriptTool, At: at, Ended: &done, Tool: "codemode", Script: script, Title: "Run the settings tests", Calls: calls, Output: "Test Files  1 passed\nTests  3 passed\nDuration  0.4 s"})
+				turn.Items = append(turn.Items, contract.TranscriptItem{ID: fmt.Sprintf("%s-script-%d", id, j), Turn: id, Kind: contract.TranscriptTool, At: at, Ended: &done, Tool: "codemode", Script: script, Title: title, Calls: calls, Output: "Test Files  1 passed\nTests  3 passed\nDuration  0.4 s"})
 			}
 			turn.Items = append(turn.Items, contract.TranscriptItem{ID: "fixture-own-post", Turn: id, Kind: contract.TranscriptPost, At: end, From: &contract.Principal{Kind: contract.PrincipalSession, Session: fixtureSession}, Text: "The retry hint is ready for review at `a41c9e2`. It now says that trying again is safe, and it names the file that failed to sync.\n\nChecked: the focused tests pass and the banner reads correctly at 390 px. Not checked: the offline path, which needs a device.", Home: &contract.Conversation{Kind: contract.ConversationFeed}, Room: "fixture", Seq: 1})
 		}

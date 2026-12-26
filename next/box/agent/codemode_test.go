@@ -262,8 +262,11 @@ func (stuckFiles) Call(ctx context.Context, _ contract.ToolRequest) contract.Too
 // A script that only waits says nothing. One stuck in a call is reported like any job, from the time the call began.
 func TestOnlyAStuckScriptIsReported(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
 		var reports []int
 		jobs := shell.New(shell.Config{After: time.After, Report: func(contract.ShellJobEndedRequest) error { return nil }, Running: func(r contract.ShellJobRunningRequest) error {
+			mu.Lock()
+			defer mu.Unlock()
 			reports = append(reports, r.RanMinutes)
 			return nil
 		}})
@@ -277,11 +280,15 @@ func TestOnlyAStuckScriptIsReported(t *testing.T) {
 		}
 		time.Sleep(178 * time.Minute)
 		synctest.Wait()
+		mu.Lock()
 		if len(reports) != 0 {
 			t.Fatalf("reported while it slept: %v", reports)
 		}
+		mu.Unlock()
 		time.Sleep(20 * time.Minute)
 		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
 		if len(reports) != 2 || reports[0] < 185 || reports[0] > 187 || reports[1] < 195 {
 			t.Fatalf("reports at %v", reports)
 		}

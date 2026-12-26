@@ -42,6 +42,7 @@ type Delivery struct {
 	Wake     bool         `json:"wake"`               // starts or steers a turn
 	MeantFor SessionID    `json:"meantFor,omitempty"` // the parent it was sent to, which could not receive, so it went up
 	Why      string       `json:"why,omitempty"`      // what stopped MeantFor, such as "box failed"
+	Named    bool         `json:"-"`                  // a turn's final message names To
 }
 
 const (

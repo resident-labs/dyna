@@ -107,13 +107,13 @@ test("a post stays queued until the transcript holds it, even after an agent's l
   assert.deepEqual(tail([postAt("old", 3), postAt("in", 5), postAt("waiting", 6), postAt("out", 7), postAt("new", 8)], [turn]), [["waiting", true], ["new", true]]);
 });
 
-test("one item of work has no heading to open first, and a script keeps the heading that counts its actions", () => {
+test("one item of work has no heading to open first", () => {
   const thought: TranscriptItem = { id: "a", turn: "t", at: "", kind: "thinking", text: "Plan" };
   const tool: TranscriptItem = { id: "b", turn: "t", at: "", kind: "tool", tool: "bash" };
   const script: TranscriptItem = { id: "c", turn: "t", at: "", kind: "tool", tool: "codemode" };
   assert.equal(workLayout([thought]), "single");
   assert.equal(workLayout([tool]), "single");
-  assert.equal(workLayout([script]), "mixed");
+  assert.equal(workLayout([script]), "single");
   assert.equal(workLayout([thought, { ...thought, id: "z" }]), "thoughts");
   assert.equal(workLayout([thought, tool]), "mixed");
   assert.equal(workLayout([tool, { ...tool, id: "z" }]), "mixed");

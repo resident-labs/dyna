@@ -33,6 +33,10 @@ UPDATE meta SET value='167' WHERE key='schema_version'`); err != nil {
 	if err != nil || len(steps) != 2 || steps[0].Text != `Run "all" tests` || steps[1].Text != "Open the PR" || steps[0].State != contract.TodoOpen || steps[0].Since.UnixMilli() != 2000 {
 		t.Fatalf("list %+v: %v", steps, err)
 	}
+	var quiet bool
+	if err := s.writer.QueryRow("SELECT nudged AND told FROM todos WHERE session='a'").Scan(&quiet); err != nil || !quiet {
+		t.Fatalf("the update must not nudge idle sessions: %v, %v", quiet, err)
+	}
 	for _, id := range []contract.SessionID{"b", "gone"} {
 		if steps, err := s.Todo(ctx, id); err != nil || len(steps) != 0 {
 			t.Fatalf("%s: %+v, %v", id, steps, err)

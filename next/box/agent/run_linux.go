@@ -132,8 +132,11 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	if len(hello.Repos) > 0 {
 		workdir = filepath.Join(workdir, string(hello.Repos[0].Name))
 	}
-	if err := os.MkdirAll(workdir, 0755); err != nil {
-		return err
+	// The prompt sends builds and tests to scratch.
+	for _, dir := range []string{workdir, filepath.Join(b.Home, "scratch")} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return err
+		}
 	}
 	setup := func(ctx context.Context) error {
 		return setupRepos(ctx, work, filepath.Join(b.Home, "state/setup"), hello.Repos, hello.GitName, hello.GitEmail, hello.GitSigningKey, runGit)

@@ -145,16 +145,27 @@ func TestAMessageInATurnReachesWhomItNames(t *testing.T) {
 
 func TestATurnsLastMessageAlsoReachesWhomItNames(t *testing.T) {
 	k, helper := workerTalk(t)
-	k.say("m1", "All done, @helper and @user", "stop", false)
+	k.say("m1", "All done, @helper, @parent and @user", "stop", false)
 	k.wants(helper)
-	ended := k.end(contract.TurnCompleted, "All done, @helper and @user")
-	k.wants(helper, "All done, @helper and @user")
+	ended := k.end(contract.TurnCompleted, "All done, @helper, @parent and @user")
+	k.wants(helper, "All done, @helper, @parent and @user")
 	owner := false
 	for _, reply := range ended.Replies {
 		owner = owner || reply.Reply.Target.Kind == contract.PrincipalOwner
 	}
 	if !owner {
 		t.Fatalf("replies %+v", ended.Replies)
+	}
+	// A teammate gets it right away. A child's result to its parent stays in the batch.
+	var parent contract.SessionID
+	if err := k.s.store.Read().QueryRowContext(k.ctx, "SELECT parent FROM sessions WHERE id=?", k.caller.Session).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[contract.SessionID]bool{helper: true, parent: false} {
+		var immediate bool
+		if err := k.s.store.Read().QueryRowContext(k.ctx, `SELECT d.immediate FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_id=? AND e.type='turn.ended'`, id).Scan(&immediate); err != nil || immediate != want {
+			t.Fatalf("%s: immediate %v, %v", id, immediate, err)
+		}
 	}
 }
 

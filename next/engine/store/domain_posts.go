@@ -39,12 +39,17 @@ func (s *Store) InsertDelivery(ctx context.Context, tx *sql.Tx, seq int64, body 
 		return err
 	}
 	if !immediate {
+		// A workflow worker may need an answer before it finishes. Its post is a self-delivery, even at root.
+		post, isPost := body.(contract.PostCreated)
+		worker := post.Via != nil && post.Via.Run != "" && post.Via.Node != ""
 		switch body := body.(type) {
 		case contract.DiscordMessage:
 			immediate = true
-		case contract.PostCreated:
-			// A workflow worker may need an answer before it finishes. Its post is a self-delivery, even at root.
-			worker := body.Via != nil && body.Via.Run != "" && body.Via.Node != ""
+		case contract.PostCreated, contract.TurnEnded:
+			// A final message that names someone is a message to them. A plain result stays in the batch.
+			if !isPost && !d.Named {
+				break
+			}
 			// Non-null common parents identify siblings. Members run the whole
 			// room, so what one writes to anyone else in it is immediate too.
 			if err := tx.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id) AS (

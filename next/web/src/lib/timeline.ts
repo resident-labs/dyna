@@ -207,11 +207,11 @@ export function postDestination(item: TranscriptItem, session: string, room: str
   return undefined;
 }
 
-// Dyna: One item is not a group, so it shows with no heading to open first. A script stays a group of its own actions,
-// under the heading that counts them. Thoughts alone fold under one heading; with tools, they fold beside the summary.
+// Dyna: One item is not a group, so it shows with no heading to open first. Thoughts alone fold under one
+// heading; with tools, they fold beside the summary.
 export type WorkLayout = "single" | "thoughts" | "mixed";
 export function workLayout(items: TranscriptItem[]): WorkLayout {
-  if (items.length === 1 && items[0].tool !== "codemode") return "single";
+  if (items.length === 1) return "single";
   return items.every(item => item.kind === "thinking") ? "thoughts" : "mixed";
 }
 

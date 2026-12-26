@@ -460,7 +460,8 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 				continue
 			}
 			// The target may already have read the post. Wake it unless the post was the only result.
-			d := contract.Delivery{To: reply.Reply.Target, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyPost, Target: event.From, Home: reply.Reply.Home}, Wake: reply.Posted == "" || !emptyFinal}
+			d := contract.Delivery{To: reply.Reply.Target, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyPost, Target: event.From, Home: reply.Reply.Home}, Wake: reply.Posted == "" || !emptyFinal,
+				Named: slices.ContainsFunc(output.Named, func(n contract.FinalReply) bool { return n.Reply.Target == reply.Reply.Target })}
 			// The engine opened this channel, so reach does not apply, but a reply to a parent that can't receive goes up.
 			if _, err := reroute(ctx, tx, event.From, &d); err != nil {
 				return err
