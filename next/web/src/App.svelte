@@ -288,7 +288,7 @@
     if (graphRun) { history.pushState(null, "", behind); follow(); }
     tabs.set(conversation, "files");
     // Reveal after the sheet is visible; the file row takes focus once it renders, not the sheet.
-    void showPanel(true, false, { focus: false }).then(() => {
+    void showPanel(true, false, { focus: false, keep: false }).then(() => {
       folderTarget = { path, conversation, request: (folderTarget?.request ?? 0) + 1 };
     });
   });
@@ -655,8 +655,8 @@
   // Below 761 px the sessions panel is hidden; a header button opens it over the feed.
   // Opening moves focus into the panel; closing returns it to the button if the panel held it.
   let panel = $state(false);
-  // From 761 px the panel shows until the owner closes it.
-  let tucked = $state(false);
+  // From 761 px the panel shows until the owner closes it, and this browser keeps the choice for every room.
+  let tucked = $state(localStorage.getItem("dyna.sidebar") === "closed");
   // The session whose computer the owner watches: in a window over the app on every display, or full screen with control.
   // Each session's window keeps its place and size for the page view.
   let watching: string | undefined = $state();
@@ -743,10 +743,14 @@
   }
   let toggle: HTMLButtonElement | undefined = $state();
   // As the drawer does: after a tap, focus moves with no ring. Focus waits for the update, which takes inert off main
-  // when a phone's sheet closes.
-  async function showPanel(open: boolean, tapped = false, { focus = true }: { focus?: boolean } = {}) {
+  // when a phone's sheet closes. A folder link opens the panel for now and doesn't change the kept choice.
+  async function showPanel(open: boolean, tapped = false, { focus = true, keep = true }: { focus?: boolean; keep?: boolean } = {}) {
     const held = members?.contains(document.activeElement);
-    if (wide.current) tucked = !open; else panel = open;
+    if (!wide.current) panel = open;
+    else {
+      tucked = !open;
+      if (keep) localStorage.setItem("dyna.sidebar", open ? "open" : "closed");
+    }
     if (!open) sheetFull = false;
     await tick();
     if (!focus) return;
