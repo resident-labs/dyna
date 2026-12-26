@@ -36,9 +36,10 @@ func pickMember(room string) string {
 	return `(SELECT m.id FROM ` + members + room + ` ORDER BY ` + pickOrder + ` LIMIT 1)`
 }
 
-// inCouncil says in SQL that a session is one of several members.
+// inCouncil says in SQL that a session is one of several members. session is an SQL expression from the query around it, so
+// the names in here must not be ones a caller uses.
 func inCouncil(session string) string {
-	return `EXISTS (SELECT 1 FROM sessions a JOIN sessions b ON b.room=a.room AND b.id!=a.id AND b.parent IS NULL AND b.closed_at IS NULL WHERE a.id=` + session + ` AND a.parent IS NULL AND a.closed_at IS NULL)`
+	return `EXISTS (SELECT 1 FROM sessions council_one JOIN sessions council_other ON council_other.room=council_one.room AND council_other.id!=council_one.id AND council_other.parent IS NULL AND council_other.closed_at IS NULL WHERE council_one.id=` + session + ` AND council_one.parent IS NULL AND council_one.closed_at IS NULL)`
 }
 
 // rankMembers puts a council's members first and in pick order. A room with one member needs no order.
