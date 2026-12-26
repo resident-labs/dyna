@@ -20,7 +20,7 @@ const todosTable = `CREATE TABLE todos (session TEXT PRIMARY KEY REFERENCES sess
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
 	168: {
-		`CREATE TABLE IF NOT EXISTS transcript_commentary (id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, turn TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE, message TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE(turn,message))`,
+		`CREATE TABLE IF NOT EXISTS transcript_commentary (id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL REFERENCES turns(id), message TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE(turn,message))`,
 		`CREATE INDEX IF NOT EXISTS commentary_window ON transcript_commentary(room,seq)`,
 	},
 	167: {
