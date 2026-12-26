@@ -192,6 +192,21 @@ func TestSilentCheckpointRestoresInstructionsOnAcceptedPrompt(t *testing.T) {
 	}
 }
 
+// A session with exec has no bash or job, so neither place for the note may name them.
+func TestTransportNoteNamesExec(t *testing.T) {
+	for _, env := range []map[string]string{nil, {"FAKE_AGY_NO_APPEND": "1"}} {
+		h, r, _ := open(t, env, func(c *Config) { sessionConfig(c); c.Codemode = true })
+		if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "g"}); err != nil {
+			t.Fatal(err)
+		}
+		start(t, h, "first", input(1, "say first"))
+		got := systemSetup(t, r, "session/new") + lastPrompt(t, r)
+		if strings.Count(got, execTransportNote) != 1 || strings.Contains(got, "mcp_sandbox_bash") || strings.Contains(got, "mcp_sandbox_job") {
+			t.Fatal(got)
+		}
+	}
+}
+
 func TestAppendRequiresAdvertisedSupport(t *testing.T) {
 	h, r, c := open(t, map[string]string{"FAKE_AGY_NO_APPEND": "1"}, sessionConfig)
 	if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "g"}); err != nil {

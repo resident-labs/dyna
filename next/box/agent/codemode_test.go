@@ -124,6 +124,14 @@ console.log({ done: true })`)
 	}
 }
 
+func TestScriptShowsWhatItReturns(t *testing.T) {
+	b := newScriptBox(t)
+	b.want(`text("first"); return { ids: [1, 2] }`, "first\n{\"ids\":[1,2]}\n[job ", "exit 0]")
+	if text, _ := b.run(`text("only"); return`); !strings.HasPrefix(text, "only\n[job ") {
+		t.Fatal(text)
+	}
+}
+
 func TestScriptErrors(t *testing.T) {
 	b := newScriptBox(t)
 	b.want("text('before')\n\nthrow new Error('broke')", "before\n", "Error: broke (line 3)", "exit 1]")
