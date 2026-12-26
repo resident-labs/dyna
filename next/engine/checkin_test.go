@@ -316,7 +316,7 @@ func TestWaitingStepsReachTheBossTogether(t *testing.T) {
 	r.todo(r.child, "waiting Run all tests: the CI runner is down", "open Open the PR")
 	r.advance(5 * time.Minute)
 	first := r.now()
-	r.todo(other.Session, "waiting Read the log: access to the host", "waiting Pick a name: @user")
+	r.todo(other.Session, "waiting Read the log: access to the host")
 	r.turn(other.Session, "waiting")
 	r.turn(r.lead, "good")
 	r.pass()
@@ -442,7 +442,7 @@ func TestAListOnlyNamesItsOwnAgentAndKeepsItsLimits(t *testing.T) {
 	if _, e := r.s.TodoSet(r.ctx, ownerCaller, contract.TodoSetRequest{}); e == nil || e.Code != contract.ErrForbidden {
 		t.Errorf("the owner has no list: %v", e)
 	}
-	r.todo(r.child, "done Fix it", "waiting Open the PR: @user")
+	r.todo(r.child, "done Fix it", "waiting Open the PR: the CI run")
 	section := func() string {
 		got, e := r.s.ContextSnapshot(r.ctx, asSession(r.child), contract.ContextSnapshotRequest{Section: contract.ContextTodos})
 		if e != nil {
@@ -454,12 +454,12 @@ func TestAListOnlyNamesItsOwnAgentAndKeepsItsLimits(t *testing.T) {
 		return got.Sections[0].Text
 	}
 	since := r.now().UTC().Format("Jan 2 15:04 UTC")
-	want := "- [done] Fix it\n- [waiting since " + since + " for @user] Open the PR"
+	want := "- [done] Fix it\n- [waiting since " + since + " for the CI run] Open the PR"
 	if got := section(); got != want {
 		t.Fatalf("section %q", got)
 	}
 	r.advance(time.Hour)
-	r.todo(r.child, "done Fix it", "waiting Open the PR: @user")
+	r.todo(r.child, "done Fix it", "waiting Open the PR: the CI run")
 	r.restart()
 	if got := section(); got != want {
 		t.Fatalf("after the same list and a restart: %q", got)

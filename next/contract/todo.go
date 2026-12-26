@@ -2,7 +2,6 @@ package contract
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -31,13 +30,6 @@ type TodoStep struct {
 	State TodoState `json:"state"`
 	For   string    `json:"for,omitempty"`
 	Since time.Time `json:"since,omitzero"`
-}
-
-// ForUser reports a step that waits for the user.
-func (s TodoStep) ForUser() bool {
-	return s.State == TodoWaiting && slices.ContainsFunc(strings.Fields(s.For), func(word string) bool {
-		return strings.EqualFold(strings.TrimRight(word, ".,;:!?"), "@user")
-	})
 }
 
 // TodoSetRequest replaces the calling session's whole list. An empty one clears it.

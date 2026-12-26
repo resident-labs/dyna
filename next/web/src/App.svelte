@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { currentStep, forUser, progress, waitingFor } from "./lib/todos.ts";
+  import { currentStep, progress } from "./lib/todos.ts";
   import VoiceWidget from "./lib/voice/VoiceWidget.svelte";
   import { type CommandContext } from "./lib/composer-commands.ts";
   import { roomIsLive } from "./lib/source.ts";
@@ -635,13 +635,8 @@
       default: return reason ? waits[reason] : starting(id) ? store?.startLine(id) ?? "Starting" : store?.boxes.get(id) === "stopped" ? "Asleep" : "";
     }
   };
-  // A row's line: what needs the user, else the step the session is on, else what it was started for.
-  // A step that waits for the user also comes before what an agent waits for on the side.
-  const rowLine = (id: string) => {
-    const steps = store?.todos.get(id), asks = steps?.find(forUser), now = store?.status(id);
-    if (asks && (now === "idle" || now === "background")) return waitingFor(asks) === "Waiting for you" ? `Waiting for you · ${asks.text}` : waitingFor(asks);
-    return status(id) || currentStep(steps) || store?.sessions.get(id)?.goal || "";
-  };
+  // A row's line: its status, else the step the session is on, else what it was started for.
+  const rowLine = (id: string) => status(id) || currentStep(store?.todos.get(id)) || store?.sessions.get(id)?.goal || "";
   // A DM's header says the status word in every state, as the live line can be scrolled out of view; the live line and
   // About say what the session does. A failed session has no live line, so the header gives its reason.
   const stateWords = { waiting: "Needs you", failed: "Failed", working: "Working", background: "Waiting" };

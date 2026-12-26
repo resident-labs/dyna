@@ -37,7 +37,7 @@ func seedAbout(ctx context.Context, s *engine.Service, room contract.RoomID, hot
 	list(long, contract.TodoStep{Text: "Read ATLAS_LAUNCHER_NATIVE_PROFILE_OVERRIDE before the settings file", State: contract.TodoDone},
 		contract.TodoStep{Text: "Add the corrupt-file test", State: contract.TodoDone},
 		contract.TodoStep{Text: "Cover a file from the previous version", State: contract.TodoDone},
-		contract.TodoStep{Text: "Migrate the old settings file on first launch", State: contract.TodoWaiting, For: "@user to say whether old files are kept"},
+		contract.TodoStep{Text: "Migrate the old settings file on first launch", State: contract.TodoWaiting, For: "the settings migration in the storage PR"},
 		contract.TodoStep{Text: "Drop the settings importer", State: contract.TodoOpen})
 	list(hot, contract.TodoStep{Text: "Find out why the retry hint stays", State: contract.TodoDone},
 		contract.TodoStep{Text: "Show the hint only while offline", State: contract.TodoDoing},
