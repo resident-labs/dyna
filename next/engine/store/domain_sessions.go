@@ -132,9 +132,6 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 			if err := checkCouncilCaller(ctx, tx, event); err != nil {
 				return err
 			}
-			if err := s.nameRoot(ctx, tx, event); err != nil {
-				return err
-			}
 		}
 		var parentID *contract.SessionID
 		if parent != "" {

@@ -211,7 +211,7 @@ func (s *Service) subscriptionAccess(ctx context.Context, caller contract.Princi
 			return failure(err)
 		}
 		if !reach {
-			return &contract.Error{Code: contract.ErrForbidden, Message: "a session can wake only itself, its parent and sessions under its parent"}
+			return &contract.Error{Code: contract.ErrForbidden, Message: "a session can wake only itself, its parent, sessions under its parent and members of its council"}
 		}
 	}
 	return nil

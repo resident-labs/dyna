@@ -114,8 +114,6 @@ func (s *Store) RenameSession(ctx context.Context, event contract.Event) (string
 			return err
 		}
 		switch {
-		case current == "root":
-			return &TreeError{Message: "a room's root keeps its name"}
 		case body.Name == "":
 			if body.Name, err = freeName(ctx, tx, event.Room); err != nil {
 				return err

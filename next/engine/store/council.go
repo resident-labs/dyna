@@ -9,10 +9,9 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/room"
 )
 
-// A member runs its room: it is an open session with no parent. A room with one has a root, and a room with more has a council.
+// A member runs its room: it is an open session with no parent.
 
 // cantReceiveSQL is cantReceive for a session m and its box mb.
 var cantReceiveSQL = func() string {
@@ -34,49 +33,6 @@ const members = `sessions m LEFT JOIN boxes mb ON mb.session=m.id WHERE m.parent
 // pickMember is a subquery for the member that gets what a room's root would get. room is an SQL expression.
 func pickMember(room string) string {
 	return `(SELECT m.id FROM ` + members + room + ` ORDER BY ` + pickOrder + ` LIMIT 1)`
-}
-
-// inCouncil says in SQL that a session is one of several members. session is an SQL expression from the query around it, so
-// the names in here must not be ones a caller uses.
-func inCouncil(session string) string {
-	return `EXISTS (SELECT 1 FROM sessions council_one JOIN sessions council_other ON council_other.room=council_one.room AND council_other.id!=council_one.id AND council_other.parent IS NULL AND council_other.closed_at IS NULL WHERE council_one.id=` + session + ` AND council_one.parent IS NULL AND council_one.closed_at IS NULL)`
-}
-
-// rankMembers puts a council's members first and in pick order. A room with one member needs no order.
-func rankMembers(ctx context.Context, q sqlQuery, id contract.RoomID, nodes []room.Node) ([]room.Node, error) {
-	count := 0
-	byID := make(map[contract.SessionID]room.Node, len(nodes))
-	for _, node := range nodes {
-		byID[node.ID] = node
-		if node.Parent == "" {
-			count++
-		}
-	}
-	if count < 2 {
-		return nodes, nil
-	}
-	rows, err := q.QueryContext(ctx, `SELECT m.id,`+cantReceiveSQL+` FROM `+members+`? ORDER BY `+pickOrder, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ranked := make([]room.Node, 0, len(nodes))
-	for rows.Next() {
-		var member contract.SessionID
-		var down bool
-		if err := rows.Scan(&member, &down); err != nil {
-			return nil, err
-		}
-		node := byID[member]
-		node.Down = down
-		ranked = append(ranked, node)
-	}
-	for _, node := range nodes {
-		if node.Parent != "" {
-			ranked = append(ranked, node)
-		}
-	}
-	return ranked, rows.Err()
 }
 
 // FollowUp is the member that got the owner's last request in the room's feed, or "" when none did or it can't receive now.
@@ -177,27 +133,6 @@ func (s *Store) councilEvent(ctx context.Context, tx *sql.Tx, event contract.Eve
 	return s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: body.Session}, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}})
 }
 
-// nameRoot gives a member that is still called root a first name, since @root reaches any member of a council.
-func (s *Store) nameRoot(ctx context.Context, tx *sql.Tx, event contract.Event) error {
-	var root contract.SessionID
-	err := tx.QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND name='root' AND parent IS NULL AND closed_at IS NULL", event.Room).Scan(&root)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	name, err := freeName(ctx, tx, event.Room)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE sessions SET name=?,old_name='root' WHERE id=?", name, root); err != nil {
-		return err
-	}
-	_, err = s.appendEngineEvent(tx, event.Room, event.Time, contract.SessionRenamed{Session: root, Name: name, Previous: "root"})
-	return err
-}
-
 // Promote makes a session of the crew a member.
 func (s *Store) Promote(ctx context.Context, event contract.Event) error {
 	body := event.Body.(contract.CouncilChanged)
@@ -217,9 +152,6 @@ func (s *Store) Promote(ctx context.Context, event contract.Event) error {
 			return ErrSessionClosing
 		case task:
 			return &TreeError{Message: "a task's session can't be a member"}
-		}
-		if err := s.nameRoot(ctx, tx, event); err != nil {
-			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET parent=NULL WHERE id=?", body.Session); err != nil {
 			return err

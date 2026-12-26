@@ -401,14 +401,14 @@ func TestAVoteOpensAfterTenMinutesAndALateAnswerStillArrives(t *testing.T) {
 	}
 }
 
-func TestARoomWithOneMemberHasNoCouncil(t *testing.T) {
+func TestOneMemberReceivesPostsButCannotHoldAVote(t *testing.T) {
 	s, id, root, ctx := setupRoot(t)
 	if _, e := s.CouncilAsk(ctx, as(root), contract.CouncilAskRequest{Room: id, Question: "Anyone?"}); e == nil || !strings.Contains(e.Message, "one member") {
 		t.Fatalf("%v", e)
 	}
 	r := councilRoom{T: t, s: s, ctx: ctx, room: id, a: root}
 	r.exec("UPDATE boxes SET state='failed' WHERE session=?", root)
-	// Root gets everything, even while its box is down, as before.
+	// A post still queues for the only member while its box is down.
 	if to := r.post(ari, contract.PostRequest{Text: "Hello"}); to != root {
 		t.Fatalf("went to %s", to)
 	}
@@ -419,5 +419,21 @@ func TestARoomWithOneMemberHasNoCouncil(t *testing.T) {
 	vars, err := s.sessionPrompt(ctx, session, contract.BoxSize{}, nil)
 	if err != nil || len(vars.Council) != 0 {
 		t.Fatalf("%+v %v", vars, err)
+	}
+}
+
+func TestOneMemberProtectsWorkingHelpersAndRepliesReachTheirAuthor(t *testing.T) {
+	s, id, member, worker, kid, ctx := receiveTree(t)
+	r := councilRoom{T: t, s: s, ctx: ctx, room: id, a: member}
+	said, e := s.Post(ctx, as(kid), contract.PostRequest{Room: id, Text: "Finished"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if to := r.post(ari, contract.PostRequest{Text: "Thanks", ReplyTo: said.Event}); to != kid {
+		t.Fatalf("reply went to %s", to)
+	}
+	r.exec("INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('t1',?,1,'','',0,0,0,0)", kid)
+	if _, e := s.SessionClose(ctx, as(member), contract.SessionCloseRequest{Session: worker}); e == nil || !strings.Contains(e.Message, "still working") {
+		t.Fatalf("closing over a working helper: %v", e)
 	}
 }

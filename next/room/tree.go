@@ -61,9 +61,6 @@ func (t Tree) IsMember(id contract.SessionID) bool { return id != "" && slices.C
 // Has reports whether a session is open in the room.
 func (t Tree) Has(id contract.SessionID) bool { _, ok := t.nodes[id]; return ok }
 
-// Council reports whether several members run the room.
-func (t Tree) Council() bool { return len(t.members) > 1 }
-
 // Manages reports whether a may steer, move or close b: a is above b, or a member and b in the crew.
 func (t Tree) Manages(a, b contract.SessionID) bool {
 	node, ok := t.nodes[b]

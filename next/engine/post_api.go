@@ -265,7 +265,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			}
 		}
 	}
-	if caller.Kind == contract.PrincipalOwner && surface == contract.SurfaceFeed && len(req.Mentions) == 0 && tree.Council() {
+	if caller.Kind == contract.PrincipalOwner && surface == contract.SurfaceFeed && len(req.Mentions) == 0 {
 		to, err := s.councilReader(ctx, tree, req)
 		if err != nil {
 			return contract.PostResponse{}, failure(err)
@@ -273,7 +273,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 		recipients = append(recipients, room.Recipient{Session: to, Explicit: true})
 	}
 	council := ""
-	if caller.Kind == contract.PrincipalOwner && len(recipients) == 1 && tree.Council() && tree.IsMember(recipients[0].Session) {
+	if caller.Kind == contract.PrincipalOwner && len(recipients) == 1 && tree.IsMember(recipients[0].Session) {
 		if council, err = s.store.CouncilHistory(ctx, req.Room, recipients[0].Session); err != nil {
 			return contract.PostResponse{}, failure(err)
 		}
@@ -285,7 +285,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}
-	deliveries := tree.Deliveries(room.DeliveryInput{Event: event, Surface: surface, Recipients: recipients, HasMentions: len(req.Mentions) > 0, Home: req.Home, ReplyTo: req.ReplyTo})
+	deliveries := tree.Deliveries(room.DeliveryInput{Event: event, Surface: surface, Recipients: recipients, Home: req.Home, ReplyTo: req.ReplyTo})
 	id, seq, err := s.store.PostOnce(ctx, event, deliveries, groupOnly)
 	if problem := chainProblem(err); problem != nil {
 		return contract.PostResponse{}, problem
@@ -299,7 +299,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	return contract.PostResponse{Event: id, Seq: seq}, nil
 }
 
-// councilReader is who gets the owner's feed post that names nobody, in a room with several members: the author of the post
+// councilReader is who gets the owner's feed post that names nobody: the author of the post
 // it replies to, else the member that got the owner's last request, else the one the picker gives.
 func (s *Service) councilReader(ctx context.Context, tree room.Tree, req contract.PostRequest) (contract.SessionID, error) {
 	if req.ReplyTo != "" {
