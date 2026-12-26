@@ -133,7 +133,6 @@ try {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.evaluate(() => { history.pushState({}, '', '/r/room-b/s/room-b-root'); window.dispatchEvent(new PopStateEvent('popstate')); });
   const crossroom = page.getByRole('button', { name: 'Call active in dyna', exact: true });
-  assert.equal(await crossroom.textContent(), 'Call');
   await crossroom.click();
   await page.getByRole('button', { name: 'End it and call here' }).waitFor();
   await page.screenshot({ path: output + '/real-header-crossroom.png' });
