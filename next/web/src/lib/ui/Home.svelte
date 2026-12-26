@@ -2,14 +2,15 @@
   import { tick } from "svelte";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
   import { APIError, call } from "../client.ts";
-  import { activeRooms, failedRooms } from "../active.ts";
+  import { failedRooms, homeRooms } from "../active.ts";
   import type { Attention } from "../attention.svelte.ts";
   import { accountPath } from "../accounts.ts";
   import type { AccountUsage, AccountsListResponse, Card, HostSummary, Principal, Question, SessionListResponse } from "../contract.gen.ts";
-  import { clause, expiryText, expiryTime, fromNow, requestLine } from "../feed.ts";
-  import { diskLow, hostLabel, hostMeters, largeShared, sharedSize, watchHosts } from "../hosts.ts";
+  import { clause, expiryText, expiryTime, formatTime, requestLine, shortAgo } from "../feed.ts";
+  import { hostLabel, hostMeters, hostState, largeShared, sharedSize, watchHosts } from "../hosts.ts";
+  import { plainLine } from "../last-message.ts";
   import { questionPlan } from "../questions.ts";
-  import { accountAlerts, busiestWindow, holdFor, holding, outOfLimit, tucked, usageRows, type UsageHold, type UsageRow } from "../usage.ts";
+  import { accountAlerts, balancesText, holdFor, holding, outOfLimit, tucked, usageRows, visibleWindows, windowMeter, type UsageHold, type UsageRow } from "../usage.ts";
   import { distinctInitials, initials as letters } from "../identity.ts";
   import Avatar from "./Avatar.svelte";
   import HostCard from "./HostCard.svelte";
@@ -24,7 +25,7 @@
     attention: Attention; initials: Map<string, string>; loaded: boolean; navigate: Navigate; onrequests: () => void;
     covered: boolean;
   } = $props();
-  let active = $derived(activeRooms(attention).active);
+  let roomRows = $derived(homeRooms(attention));
   // Each room's sessions load once while Home is open, for its failure and request rows. Requests load per room, and
   // again only when a room gains a request or requester that no answer named yet. A failed load forgets its IDs and
   // offers Try again.
@@ -44,6 +45,9 @@
     for (const id of fresh) asked.add(id);
     void list().then(answer => keep(answer, fresh), () => { for (const id of fresh) asked.delete(id); failed = true; });
   }
+  // Each room's newest message for the owner loads once and then follows the stream. names also holds closed sessions.
+  const heard = new SvelteSet<string>();
+  const names = new SvelteMap<string, string>();
   const keepSessions = (room: string) => (list: SessionListResponse, fresh: string[]) => {
     for (const item of list.sessions ?? []) sessions.set(item.id, { name: item.name, room });
     for (const id of fresh) answered.add(id);
@@ -53,6 +57,10 @@
     void attempt;
     for (const room of attention.rooms.keys()) {
       load([room], listed, () => attention.listSessions(room), keepSessions(room));
+      load([`last:${room}`], heard, () => attention.readLast(room), (found, [id]) => {
+        for (const [session, name] of Object.entries(found)) names.set(session, name);
+        heard.add(id);
+      });
       load(attention.waiting.get(room) ?? [], requests, () => call("op.list", { room }), list => {
         for (const op of list.operations ?? []) requests.set(op.id, { title: op.card.title, body: op.card.body?.split("\n")[0] ?? "", by: op.by, target: op.card.target, expires: op.expires });
       });
@@ -97,9 +105,10 @@
   const decided = new SvelteMap<string, string>();
   const deciding = new SvelteSet<string>();
   const refused = new SvelteMap<string, string>();
-  // Focus that was on the decided row moves to the next request's Approve, or to the Needs you heading when none is
-  // left, so a keyboard owner keeps their place. It is read before the buttons disable, which drops focus.
-  let needsHeading: HTMLElement | undefined = $state();
+  // Focus that was on the decided row moves to the next request's Approve, or to the Needs you card when none is
+  // left, so a keyboard owner keeps their place. The card stays, with what was decided, while the sentence above it can wait
+  // for usage. It is read before the buttons disable, which drops focus.
+  let needsCard: HTMLElement | undefined = $state();
   async function decide(id: string, title: string, approve: boolean, row: HTMLElement) {
     const held = row.contains(document.activeElement);
     const sibling = (next: Element | null) => next?.classList.contains("request") ? next : undefined;
@@ -114,7 +123,7 @@
     if (!held) return;
     await tick();
     if (!saved) { row.querySelector<HTMLElement>(".approve")?.focus(); return; }
-    (neighbor?.isConnected ? neighbor.querySelector<HTMLElement>(".approve") : needsHeading)?.focus();
+    (neighbor?.isConnected ? neighbor.querySelector<HTMLElement>(".approve") : needsCard)?.focus();
   }
   // A list shows while the store has items, as in v1's Home a failed load is never "all clear";
   // its count is the rows shown.
@@ -133,8 +142,8 @@
   $effect(() => watchHosts(list => { hosts = list.filter(h => h.name !== "control-plane" || hostMeters(h).length); now = hostsAt = Date.now(); hostsFailed = false; },
     () => { now = Date.now(); hostsFailed = true; }));
   // The sessions panel's host foot links to /#machines, so Machines scrolls into view once it shows.
-  let machines: HTMLElement | undefined = $state();
-  $effect(() => { if (machines && location.hash === "#machines") machines.scrollIntoView({ block: "start" }); });
+  let machines: HTMLDetailsElement | undefined = $state();
+  $effect(() => { if (machines && location.hash === "#machines") { machines.open = true; machines.scrollIntoView({ block: "start" }); } });
   // Model usage loads when Home opens: the engine caches it for 5 min. Reset times count from that answer.
   // accounts.list names each account's provider. Without it the cards still show their labels.
   let accounts: AccountUsage[] | undefined = $state();
@@ -173,32 +182,38 @@
   const hide = (row: UsageRow) => row.active ? setHolds({ ...holds, [row.id]: holdFor(row, loadedAt) }) : release(row.id);
   const show = (row: UsageRow) => row.active ? release(row.id) : setHolds({ ...holds, [row.id]: { shown: true } });
   let alerts = $derived(accountAlerts(accounts ?? [], catalog));
-  // One sentence says what needs the owner: the same items as the Needs you card. Under it, a muted line sums low disk,
-  // a large shared folder, machines and the busiest usage window; a part with nothing to say is left out.
+  // One sentence says what needs the owner: the same items as the card under it.
   let needs = $derived(asks + failures.length + hostless.length + alerts.length);
-  let unreachable = $derived(hosts?.filter(h => !h.reachable).length ?? 0);
-  let runners = $derived(hosts?.reduce((sum, h) => sum + (h.runners ?? 0), 0) ?? 0);
-  let low = $derived(hosts?.filter(diskLow) ?? []);
-  let lowDisk = $derived(low.length === 1 ? `${hostLabel(low[0].name)} is low on disk` : `${low.length} machines are low on disk`);
-  // A large shared folder never changes the sentence; the muted line names the largest and its room.
   const roomName = (room: string) => attention.rooms.get(room)?.name ?? "a closed room";
+  // Who spoke last. A session no answer named yet leaves the name out rather than showing an ID.
+  const speaker = (id?: string) => id ? sessions.get(id)?.name ?? names.get(id) : undefined;
+  // Machines and usage are one line each that opens to its cards. The line names what is wrong and counts the rest.
+  let troubled = $derived((hosts ?? []).flatMap(host => { const state = hostState(host); return state ? [{ name: hostLabel(host.name), ...state }] : []; }));
+  let fine = $derived((hosts?.length ?? 0) - troubled.length);
+  // A large shared folder is no trouble yet; the line names the largest and its room.
   let shared = $derived((hosts ?? []).flatMap(largeShared).sort((a, b) => b.bytes - a.bytes));
-  let summary = $derived([
-    low.length && lowDisk,
-    shared.length && `Shared folder of ${roomName(shared[0].room)} holds ${sharedSize(shared[0].bytes)}`
-      + (shared.length > 1 ? `, and ${shared.length - 1} more ${shared.length === 2 ? "is" : "are"} large` : ""),
-    !active.length && "No room is working",
-    hosts?.length && count(hosts.length, "machine") + (unreachable ? `, ${unreachable} unreachable` : "") + (runners ? `, ${count(runners, "CI runner")}` : ""),
-    busiestWindow(shown),
-  ].filter(Boolean).join(" · "));
+  // An account's line shows its fullest window, or its balance.
+  let spent = $derived(shown.map(row => {
+    const windows = visibleWindows(row.windows).map(window => windowMeter(window, loadedAt)).sort((a, b) => b.percent - a.percent);
+    return { id: row.id, title: row.title, top: windows[0], balance: balancesText(row.balances) };
+  }));
+  // Which of the two lines are open stays in this browser.
+  const foldsKey = "dyna.home.open";
+  let folds = $state<{ machines?: boolean; usage?: boolean }>(savedFolds());
+  function savedFolds() { try { return JSON.parse(localStorage.getItem(foldsKey) ?? "{}"); } catch { return {}; } }
+  function fold(key: "machines" | "usage", open: boolean) {
+    if (!!folds[key] === open) return;
+    folds[key] = open;
+    try { localStorage.setItem(foldsKey, JSON.stringify(folds)); } catch { /* Storage is blocked: the choice lasts until the page closes. */ }
+  }
 </script>
 
 <div class="home" data-page-ready={loaded && (!!hosts || hostsFailed) && (!!accounts || accountsFailed)}>
   <!-- Until room.list answers, and usage too if nothing else needs the owner, the sentence is a skeleton of the same height: Home never claims nothing waits before it knows. -->
   {#if !loaded || (!needs && !accounts && !accountsFailed)}<p class="hero skeleton" aria-hidden="true"><i></i><i></i></p>
-  {:else}<p class="hero">{needs ? `${count(needs, "thing")} need${needs === 1 ? "s" : ""} you.` : "Nothing needs you."}{#if summary}<span>{summary}</span>{/if}</p>{/if}
-  <!-- Needs you shows while anything does, as one card with one column of rows. -->
-  {#if needs || decided.size}<div class="top"><section class="card"><h2 tabindex="-1" bind:this={needsHeading}>Needs you{#if needs}<span>{needs}</span>{/if}</h2>
+  {:else}<h2 class="hero">{needs ? `${count(needs, "thing")} need${needs === 1 ? "s" : ""} you` : "Nothing needs you"}</h2>{/if}
+  <!-- What needs the owner shows while anything does, as one card with one column of rows. -->
+  {#if needs || decided.size}<div class="top"><section class="card" class:needs={needs > 0} aria-label="Needs you" tabindex="-1" bind:this={needsCard}>
     <div class="list">{#each groups as { room, count } (room.id)}<a class="item fold" href={roomHref(room.id)} onclick={event => { navigate(event); if (event.defaultPrevented) onrequests(); }}>
       <Icon name="chevron" /><Avatar kind="room" name={room.name} label={initials.get(room.name)} size={28} />
       <span class="lines"><span class="title">{room.name}</span><span class="line">{count} waiting</span></span></a>
@@ -232,29 +247,77 @@
     </section></div>{/if}
   <!-- Under Needs you, never above it, so Approve stays high. It stands for the column below the column's breakpoint. -->
   {#if failed && missing}<p class="failed">Some items could not load. <button type="button" class="retry" onclick={() => { failed = false; attempt++; }}>Try again</button></p>{/if}
-  {#if hosts?.length || hostsFailed}<h2 id="machines" bind:this={machines}>Machines{#if hosts?.length}<span>{hosts.length}</span>{/if}</h2>{/if}
-  {#if !hosts && hostsFailed}<p class="failed">Machines could not load.</p>{/if}
-  {#if hosts?.length}<div class="cards">{#each hosts as host (host.name)}<HostCard {host} now={hostsAt} {roomName} {navigate} />{/each}</div>{/if}
-  {#if usage.length || accountsFailed}<h2>Usage{#if shown.length}<span>{shown.length}</span>{/if}</h2>{/if}
-  {#if accountsFailed}<p class="failed">Model usage could not load.</p>{/if}
-  {#if shown.length}<div class="cards">{#each shown as row, i (i)}<UsageCard {row} now={loadedAt} onhide={() => hide(row)} />{/each}</div>{/if}
-  {#if hiddenRows.length}<details class="tucked"><summary>Hidden<span>{hiddenRows.length}</span><i><Icon name="chevron" /></i></summary>
-    <div class="cards">{#each hiddenRows as row, i (i)}<UsageCard {row} now={loadedAt} onshow={outOfLimit(row, loadedAt) ? undefined : () => show(row)} />{/each}</div></details>{/if}
+  {#if roomRows.length}<h2 class="label">Your rooms</h2>
+  <div class="card rooms">{#each roomRows as { room, working, last, fresh } (room.id)}{@const who = last && speaker(last.from.session)}{@const line = last && plainLine(last.text)}
+    <a class="room" class:fresh class:paused={room.paused} href={roomHref(room.id)} onclick={navigate}>
+      <Avatar kind="room" name={room.name} label={initials.get(room.name)} size={36} />
+      <span class="lines"><span class="title">{room.name}{#if room.deleting}<small>Being deleted</small>{:else if room.paused}<small>Paused</small>{/if}</span>
+        <span class="line">{#if room.paused}Nobody works here until you resume it.
+          {:else if last}{#if last.from.kind === "owner"}<b>You:</b>{" "}{:else if who}<b>{who}:</b>{" "}{/if}{line || "Sent something to look at"}
+          {:else if heard.has(`last:${room.id}`)}{attention.sessions.get(room.id)?.size === 0 ? "Nobody is here yet" : "Nothing new for you"}{/if}</span></span>
+      {#if working.length}<span class="work"><span class="faces" aria-hidden="true">{#each working.filter(id => speaker(id)).slice(0, 3) as id (id)}<Avatar kind="session" name={speaker(id) ?? ""} label={sessionInitials.get(id)} size={24} />{/each}</span>{working.length} working</span>{/if}
+      {#if last}<time datetime={last.at} title={formatTime(last.at)}>{shortAgo(last.at, now)}</time>{/if}</a>{/each}</div>{/if}
+  {#if hosts?.length || hostsFailed || usage.length || accountsFailed}<div class="card folds">
+    {#if hosts?.length || hostsFailed}<details id="machines" bind:this={machines} open={!!folds.machines} ontoggle={event => fold("machines", event.currentTarget.open)}>
+      <summary><b>Machines</b><span class="facts">{#if !hosts}Machines could not load.
+        {:else}{#each troubled.slice(0, 3) as { name, tone, label } (name)}<span class={tone}>{name}: {label.toLowerCase()}</span>{/each}
+          <span>{troubled.length ? fine && `${fine} other${fine === 1 ? " is" : "s are"} fine` : fine === 1 ? "Running fine" : `All ${fine} are fine`}</span>
+          {#if shared.length}<span>{roomName(shared[0].room)} stores {sharedSize(shared[0].bytes)}{shared.length > 1 ? `, and ${shared.length - 1} more ${shared.length === 2 ? "is" : "are"} large` : ""}</span>{/if}{/if}</span><Icon name="chevron" /></summary>
+      {#if hosts?.length}<div class="cards">{#each hosts as host (host.name)}<HostCard {host} now={hostsAt} {roomName} {navigate} />{/each}</div>{/if}</details>{/if}
+    {#if usage.length || accountsFailed}<details open={!!folds.usage} ontoggle={event => fold("usage", event.currentTarget.open)}>
+      <summary><b>Usage</b><span class="facts">{#if accountsFailed}Usage could not load.{/if}
+        {#each spent as { id, title, top, balance } (id)}<span class="spent" class:warning={top?.busy} title={top && `${top.label} · ${top.text}`}>{title}{#if top}<i style:--used="{top.percent}%"></i>{top.percent}%{:else if balance}{" "}{balance}{/if}</span>{:else}{#if hiddenRows.length}{hiddenRows.length} hidden{/if}{/each}</span><Icon name="chevron" /></summary>
+      {#if shown.length}<div class="cards">{#each shown as row, i (i)}<UsageCard {row} now={loadedAt} onhide={() => hide(row)} />{/each}</div>{/if}
+      {#if hiddenRows.length}<details class="tucked"><summary>Hidden<span>{hiddenRows.length}</span><i><Icon name="chevron" /></i></summary>
+        <div class="cards">{#each hiddenRows as row, i (i)}<UsageCard {row} now={loadedAt} onshow={outOfLimit(row, loadedAt) ? undefined : () => show(row)} />{/each}</div></details>{/if}</details>{/if}</div>{/if}
 </div>
 
 <style>
-  /* Home is a dashboard, so its card grids use the page width up to 1200 px. A phone gives it nearly all of that width. */
-  .home { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; width: min(1200px, 100%); margin: 0 auto; padding: 16px 16px 32px; }
+  /* Rows read best on one glance's width, so Home stops at 1040 px. A phone gives it nearly all of its width. */
+  .home { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; width: min(1040px, 100%); margin: 0 auto; padding: 16px 16px 32px; }
   /* 340 px columns keep three metric tiles' figures on one line. */
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 12px; margin: 0 8px; }
   .top { display: grid; gap: 12px; margin: 0 8px; }
-  .hero { display: grid; gap: 4px; margin: 8px 8px 16px; font-size: 20px; font-weight: 600; line-height: 1.25; }
+  .hero { display: grid; gap: 4px; margin: 8px 8px 12px; font-size: 20px; font-weight: 600; line-height: 1.25; }
+  .top .card:focus { outline: none; }
+  .top .card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .skeleton i { width: min(280px, 70%); height: 25px; border-radius: 6px; background: var(--hover); }
-  .skeleton i + i { width: min(440px, 90%); height: 20px; }
-  .hero span { color: var(--muted); font-size: 14px; font-weight: 400; line-height: 1.45; font-variant-numeric: tabular-nums; }
-  h2 { display: flex; align-items: baseline; gap: 8px; margin: 24px 8px 12px; font-size: 18px; font-weight: 600; line-height: 1.25; }
-  .card h2 { margin: 0 0 8px; font-size: 16px; }
-  h2 span { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+  .label { margin: 24px 8px 8px; color: var(--muted); font-size: 14px; font-weight: 600; line-height: 1.25; }
+  /* What waits for the owner carries the same bar as a message to her. */
+  .needs { position: relative; overflow: hidden; }
+  .needs::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--mention-bar); }
+  /* A room is one row: who it is, the last message between it and the owner, who works there and when it was said. */
+  .rooms, .folds { flex: none; margin: 0 8px; padding: 0; overflow: hidden; }
+  .room { display: flex; align-items: center; gap: 14px; min-width: 0; padding: 12px 14px; color: var(--text); text-decoration: none; }
+  .room + .room, details + details:not(.tucked) { border-top: 1px solid var(--line); }
+  .room:hover, .folds summary:hover { background: var(--hover); }
+  .room:focus-visible, .folds > details > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 12px; }
+  .room .lines { gap: 2px; }
+  .room .title { font-size: 15px; }
+  .room .title small { margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
+  .room .line { font-size: 13px; line-height: 1.4; }
+  .room .line b { font-weight: 600; }
+  .room.fresh .line { color: var(--text); }
+  .room.paused :global(.avatar), .room.paused .title { opacity: 0.6; }
+  .room time { flex: none; min-width: 64px; color: var(--muted); font-size: 12.5px; text-align: right; font-variant-numeric: tabular-nums; }
+  .work { flex: none; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .faces { display: flex; --under: var(--raised); }
+  .faces :global(.avatar + .avatar) { margin-left: -3px; }
+  .faces :global(.avatar) { box-shadow: 0 0 0 2px var(--raised); }
+  .folds { margin-top: 24px; }
+  .folds > details > summary { display: flex; align-items: center; gap: 14px; min-height: 44px; padding: 10px 14px; font-size: 13px; line-height: 1.4; cursor: pointer; list-style: none; }
+  .folds summary b { flex: none; width: 76px; font-weight: 600; }
+  .folds > details > summary > :global(svg) { flex: none; margin-left: auto; color: var(--muted); transform: rotate(-90deg); }
+  .folds > details[open] > summary > :global(svg) { transform: none; }
+  .folds .cards { margin: 4px 14px 14px; }
+  .folds .cards :global(.card) { background: none; }
+  .folds .tucked { margin: 0 6px; }
+  .folds .tucked .cards { margin: 0 8px 14px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 4px 20px; min-width: 0; color: var(--muted); }
+  .facts .error { color: var(--danger); }
+  .facts .warning { color: var(--attention); }
+  .spent { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+  .spent i { width: 56px; height: 4px; border-radius: 2px; background: linear-gradient(currentColor 0 0) 0 / var(--used) 100% no-repeat, var(--hover); }
   .tucked summary { display: flex; align-items: center; gap: 8px; width: fit-content; margin: 16px 8px 12px; color: var(--muted); font-size: 13px; cursor: pointer; list-style: none; }
   .tucked summary:focus-visible { outline: 2px solid var(--focus); }
   .tucked summary span { font-variant-numeric: tabular-nums; }
@@ -269,7 +332,7 @@
   .title { font-weight: 600; font-size: 14px; }
   .line { color: var(--muted); font-size: 12px; }
   /* Requests are one column: each row carries its actions. A decided request is one muted line. */
-  .list { display: grid; margin: 0 -8px; }
+  .list { display: grid; margin: -4px -6px -6px; }
   .request { flex-wrap: wrap; }
   /* The owner approves from this line, so it wraps rather than cutting off who gets access or for how long. */
   .request .line { white-space: normal; }
@@ -306,7 +369,21 @@
   .fold :global(svg) { flex: none; color: var(--muted); transform: rotate(-90deg); }
   /* The column's one row: no card, so it reads as a link to the sheet and not as more content. */
   .decided { margin: 0; padding: 8px; color: var(--muted); font-size: 13px; }
-  @media (max-width: 640px) { .home { padding: 12px 8px 24px; } .hero { margin-bottom: 12px; } }
+  @media (max-width: 640px) {
+    .home { padding: 12px 8px 24px; }
+    /* On a phone the name and the time share the first line, and the message gets two lines of its own. */
+    .room { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 12px; align-items: start; }
+    .room > :global(.avatar) { grid-row: 1 / 3; }
+    .room .lines { display: contents; }
+    .room .title { grid-area: 1 / 2; }
+    .room .line { grid-area: 2 / 2 / auto / 4; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+    .room time { grid-area: 1 / 3; min-width: 0; line-height: 20px; }
+    .work { grid-area: 3 / 2 / auto / 4; margin-top: 4px; }
+    .folds > details > summary { flex-wrap: wrap; gap: 4px 12px; }
+    .folds summary b { flex: 1; width: auto; }
+    .folds > details > summary > :global(svg) { order: 1; }
+    .facts { order: 2; flex-basis: 100%; }
+  }
   /* On a narrow card, Approve and Deny fill the width at 40 px, an easy touch target. */
   @container (max-width: 480px) {
     .acts { width: 100%; margin-left: 38px; }

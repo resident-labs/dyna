@@ -332,6 +332,16 @@ export function formatTime(value: string): string {
   return at.toDateString() === new Date().toDateString() ? clockFormatter.format(at) : `${date.format(at)}, ${clockFormatter.format(at)}`;
 }
 
+// How long ago in a list row: "now", "5 min", "3 h", "Yesterday", else the date.
+export function shortAgo(value: string, now: number): string {
+  const at = new Date(value), minutes = Math.floor((now - at.getTime()) / 60_000), day = new Date(now);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes} min`;
+  if (at.toDateString() === day.toDateString() || minutes < 6 * 60) return `${Math.floor(minutes / 60)} h`;
+  day.setDate(day.getDate() - 1);
+  return at.toDateString() === day.toDateString() ? "Yesterday" : date.format(at);
+}
+
 // A post the owner forwards, as the composer holds it until a send or a remove.
 export type Quote = { author: string; at: string; text: string; data?: JSONData; attachments: Attachment[] };
 

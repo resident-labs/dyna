@@ -28,8 +28,11 @@ func TestCombinedEventsIndependentBoundsAndPagination(t *testing.T) {
 			room = "selected"
 		}
 		var body contract.EventBody = contract.PostCreated{Text: "message"}
-		if i%3 == 0 {
+		switch i % 3 {
+		case 0:
 			body = contract.RoomPaused{}
+		case 1:
+			body = contract.SessionRenamed{Session: "s"}
 		}
 		e := contract.Event{ID: contract.EventID(fmt.Sprintf("ev_%d", i)), Room: room, Time: time.Now(), From: contract.Principal{Kind: contract.PrincipalEngine}, Body: body}
 		if err := s.RecordEvent(ctx, e); err != nil {
@@ -44,13 +47,20 @@ func TestCombinedEventsIndependentBoundsAndPagination(t *testing.T) {
 	for _, e := range all {
 		attention[e.Seq] = true
 	}
-	selected, err := s.Events(ctx, "selected", 0, 1000, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	selectedSeq := map[int64]bool{}
-	for _, e := range selected {
-		selectedSeq[e.Seq] = true
+	for _, room := range []contract.RoomID{"selected", "other"} {
+		events, err := s.Events(ctx, room, 0, 1000, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range events {
+			selectedSeq[e.Seq] = room == "selected"
+			// A live event and a replayed one follow the same rule, and every room's posts are part of it.
+			kind := e.Body.EventType()
+			if want := kind == "post.created" || kind == "room.paused"; attention[e.Seq] != want || StreamMatches(e, "") != want {
+				t.Fatalf("%s: replayed %v, live %v, want %v", kind, attention[e.Seq], StreamMatches(e, ""), want)
+			}
+		}
 	}
 	for _, bounds := range [][2]int64{{1, 400}, {400, 1}, {0, 0}} {
 		a, b := bounds[0], bounds[1]

@@ -3,6 +3,7 @@ import { APIError, blockedBy, call, retryDelay } from "./client.ts";
 import { stream, type StreamSubscribe } from "./stream.ts";
 import { boxFailures, turnFailures, type BoxFailure } from "./status.ts";
 import { pendingReason } from "./event.ts";
+import { ownerMessage, type LastMessage } from "./last-message.ts";
 import { scopes as everyScope } from "./devices.ts";
 import type { Event, FailureCause, HostName, RoomSummary, Scope, SessionListResponse, SessionSummary } from "./contract.gen.ts";
 
@@ -28,6 +29,8 @@ export class Attention {
   // Per room, the sessions whose box waits for a host that takes the room, which only the owner can end. room.list
   // gives only a count, so a room with one reads its sessions as for a failure; the stream keeps every room current.
   readonly hostless = new SvelteMap<string, SvelteSet<string>>();
+  // Per room, the newest message between the owner and its agents, once Home asked for it; the stream keeps it current.
+  readonly last = new SvelteMap<string, LastMessage>();
   // Each session's DM read position, for the same rule as RoomStore.unseen.
   private readonly read = new SvelteMap<string, number>();
   // Per room asked but not yet seeded, the session events the stream sent meanwhile; seeding replays the newer ones.
@@ -116,6 +119,26 @@ export class Attention {
     });
   }
 
+  // Reads a room's newest message for Home, with the names of everyone in those pages, closed sessions too. Agents can talk
+  // for long without the owner, so it reads back at most 5 pages.
+  async readLast(room: string): Promise<Record<string, string>> {
+    const names: Record<string, string> = {};
+    for (let page = 0, beforeSeq = this.head + 1; page < 5 && beforeSeq > 1 && !this.last.has(room); page++) {
+      const answer = await call("events.list", { room, afterSeq: 0, beforeSeq, limit: 100, types: ["post.created", "turn.ended"] });
+      const events = answer.events ?? [];
+      for (const event of events) this.hear(event);
+      Object.assign(names, answer.names);
+      if (events.length < 100) break;
+      beforeSeq = Math.min(...events.map(event => event.seq));
+    }
+    return names;
+  }
+
+  private hear(event: Event): void {
+    const message = ownerMessage(event), room = event.room ?? "";
+    if (message && message.seq > (this.last.get(room)?.seq ?? 0)) this.last.set(room, message);
+  }
+
   close(): void { this.stop(); clearTimeout(this.timer); for (const timer of this.seedTimers.values()) clearTimeout(timer); }
 
   // The sessions that really work in a room.
@@ -190,7 +213,7 @@ export class Attention {
     }
     // A deleted room has no rows left, so this live event also has seq 0.
     if (event.type === "room.deleted") {
-      for (const map of [this.rooms, this.waiting, this.questions, this.working, this.sessions, this.broken, this.failed, this.hostless]) map.delete(event.room ?? "");
+      for (const map of [this.rooms, this.waiting, this.questions, this.working, this.sessions, this.broken, this.failed, this.hostless, this.last]) map.delete(event.room ?? "");
       return;
     }
     // A read position also has seq 0. The feed's moves only forward, so a room store opened later starts from it.
@@ -212,6 +235,7 @@ export class Attention {
     if (!waiting || !working) return;
     const buffer = this.pending.get(event.room ?? "");
     if (buffer) buffer.push(event); else this.track(event);
+    this.hear(event);
     switch (event.type) {
       // Only owner-class requests wait for the owner.
       case "op.requested": if (event.body.class === "owner" && !event.body.decider) waiting.add(event.body.id); break;
