@@ -130,19 +130,20 @@ func (s *Server) ScriptJob(ctx context.Context, out io.Writer, call JobCall) (an
 	return answer, nil
 }
 
-// waitsFor is the running job that the script does nothing but wait for, by reading its output or sleeping, or nil.
-func (j *job) waitsFor() *job {
+// waitsFor is the running job that a script asked for last, or nil, and whether all the script does now is wait for it, by
+// reading its output or sleeping.
+func (j *job) waitsFor() (other *job, waits bool) {
 	j.mu.Lock()
-	other, waits := j.follows, j.asking > 0 || j.awake.IsZero()
+	other, waits = j.follows, j.asking > 0 || j.awake.IsZero()
 	j.mu.Unlock()
-	if other == nil || !waits {
-		return nil
+	if other == nil {
+		return nil, false
 	}
 	select {
 	case <-other.done:
-		return nil
+		return nil, false
 	default:
-		return other
+		return other, waits
 	}
 }
 

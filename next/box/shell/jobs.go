@@ -490,6 +490,7 @@ func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 	limit := s.cfg.After(foregroundLimit)
 	var longest <-chan time.Time
 	var ended <-chan struct{} // the job a script waits for
+	again := false            // a second look at whether it waits
 wait:
 	for {
 		select {
@@ -500,7 +501,7 @@ wait:
 			}
 			return j, nil
 		case <-limit:
-			other := j.waitsFor()
+			other, waits := j.waitsFor()
 			if other == nil {
 				select {
 				case <-ended: // at this very moment
@@ -510,6 +511,15 @@ wait:
 					break wait
 				}
 			}
+			if !waits {
+				if again {
+					break wait
+				}
+				// It may be between two reads, as a read lasts as long as this limit.
+				again, limit = true, s.cfg.After(outputPoll)
+				continue
+			}
+			again = false
 			if longest == nil {
 				longest = s.cfg.After(followLimit - foregroundLimit)
 			}
