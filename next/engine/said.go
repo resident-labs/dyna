@@ -247,9 +247,9 @@ func (s *Service) named(ctx context.Context, session store.Session, text string)
 	return mentions, user, nil
 }
 
-// otherRoom is the other open room that address means, or nothing. ROOM:NAME means the room, like ROOM alone, whose council
-// decides who takes a message. For a name alone the caller has found no open session here. One that closed within a day still
-// keeps it, so that a message meant for it never leaves the room.
+// otherRoom is the other open room that address means, or nothing. ROOM:root is how rooms were listed before, and any other
+// name after a colon can be a time, a port or a path. For a name alone the caller has found no open session here. One that
+// closed within a day still keeps it, so that a message meant for it never leaves the room.
 func (s *Service) otherRoom(ctx context.Context, own contract.RoomID, address room.Address) (contract.RoomID, error) {
 	name := address.Room
 	if name == "" {
@@ -257,6 +257,8 @@ func (s *Service) otherRoom(ctx context.Context, own contract.RoomID, address ro
 			return "", err
 		}
 		name = contract.RoomName(address.Name)
+	} else if address.Name != "root" {
+		return "", nil
 	}
 	id, err := s.store.RoomByName(ctx, name)
 	if errors.Is(err, store.ErrNotFound) || id == own {
