@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accountAlerts, balancesText, causeText, busiestWindow, hideLabel, holdFor, holding, limitReached, outOfLimit, tucked, usageRows, visibleWindows, windowLabel, windowMeter } from "./usage.ts";
+import { accountAlerts, balancesText, causeText, hideLabel, holdFor, holding, limitReached, outOfLimit, tucked, usageRows, visibleWindows, windowLabel, windowMeter } from "./usage.ts";
 import type { AccountUsage, AccountsListResponse, UsageWindow } from "./contract.gen.ts";
 
 test("labels each window and hides only unused model-specific windows", () => {
@@ -11,7 +11,6 @@ test("labels each window and hides only unused model-specific windows", () => {
   assert.equal(windowLabel(weekly), "Weekly");
   assert.equal(windowLabel(fable), "Weekly · Fable");
   assert.deepEqual(visibleWindows([five, weekly, fable, { ...fable, usedPercent: 0.1 }, { ...fable, usedPercent: 0.6 }]), [five, weekly, { ...fable, usedPercent: 0.6 }]);
-  assert.equal(busiestWindow([{ title: "studio", windows: [{ ...fable, usedPercent: 80 }] }]), "studio · Weekly (Fable) 80% used");
 });
 
 test("hides a model-specific window that repeats the account's own, and keeps one that differs", () => {
@@ -104,7 +103,6 @@ test("Antigravity shows model quota without guessing a period or marking the ent
   assert.deepEqual(visibleWindows([neon, opus]), [neon, opus]);
   assert.equal(windowLabel(neon), model);
   assert.equal(windowMeter(neon, now).text, "Resets in 2\u00a0h\u00a00\u00a0min");
-  assert.equal(busiestWindow([{ title: "Ultra", windows: [neon, opus] }]), `Ultra · ${model} 100% used`);
   assert.equal(outOfLimit({ windows: [neon, opus], balances: [] }, now), false);
 });
 
@@ -126,7 +124,6 @@ test("Antigravity pool meters keep members, resets and scope, even at zero use",
     { label: "Gemini models", percent: 1, unit: "used", busy: false, text: "99% left · 4\u00a0h\u00a040\u00a0min",
       detail: "gemini-3-flash\ngemini-3.1-flash-lite" },
   ]);
-  assert.equal(busiestWindow([row]), "Ultra · Gemini models 1% used");
   assert.equal(outOfLimit({ ...row, windows: [{ ...gemini, usedPercent: 100 }, thirdParty] }, now), false);
 });
 
@@ -219,14 +216,6 @@ test("words a usage window by its span, percent used, percent left and time to r
     { label: "1 day", percent: 0, unit: "used", busy: false, text: "100% left" });
 });
 
-test("names the busiest usage window of any shown account by its title", () => {
-  const w = (usedPercent: number, seconds: number): UsageWindow => ({ name: "", kind: seconds === 18000 ? "five_hour" : "weekly", usedPercent, seconds, resetsAt: "" });
-  assert.equal(busiestWindow(usageRows([
-    { accountId: "a", provider: "claude", label: "pipsqueak.tasks", active: true, cause: "", windows: [w(61.6, 18000), w(40, 604800)] },
-    { accountId: "b", provider: "codex", label: "team", active: true, cause: "sign_in_expired", windows: [w(99, 604800)] },
-    { accountId: "c", provider: "kimi", label: "spare", active: true, cause: "", windows: null }])), "pipsqueak.tasks · 5-hour 62% used");
-  assert.equal(busiestWindow([]), undefined);
-});
 
 test("says in plain words when an account is out of credit, and nothing for causes that pass", () => {
   assert.equal(causeText("insufficient_balance"), "Out of credit: top up this account");

@@ -74,16 +74,6 @@ export function accountAlerts(accounts: AccountUsage[], catalog?: AccountsListRe
   }).sort((a, b) => a.title.localeCompare(b.title));
 }
 
-// The busiest window by account, such as "pipsqueak.tasks · 5-hour 62% used"; none without one.
-export function busiestWindow(rows: Pick<UsageRow, "title" | "windows">[]): string | undefined {
-  const windows = rows.flatMap(({ title, windows }) => windows.map(w => ({ title, w })));
-  const top = windows.reduce<(typeof windows)[number] | undefined>((max, next) => !max || next.w.usedPercent > max.w.usedPercent ? next : max, undefined);
-  if (!top) return undefined;
-  const label = top.w.model && !top.w.seconds ? top.w.model
-    : windowLabel({ ...top.w, model: undefined }) + (top.w.model ? ` (${top.w.model})` : "");
-  return `${top.title} · ${label} ${Math.round(top.w.usedPercent)}% used`;
-}
-
 // "2 h 10 min", "3 d 4 h" or "10 min" until a time, with no-break spaces so it wraps as one; none when it is not
 // ahead, such as the zero time a provider sends for an unused window.
 function until(at: string, now: number): string | undefined {
