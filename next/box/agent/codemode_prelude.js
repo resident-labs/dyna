@@ -33,8 +33,7 @@
   }
   const guarded = (node, path) => {
     for (const [key, child] of Object.entries(node)) {
-      const name = path + "." + key;
-      node[key] = typeof child === "function" ? guard(child, name) : guarded(child, name);
+      node[key] = guarded(child, path + "." + key);
     }
     return guard(node, path);
   };

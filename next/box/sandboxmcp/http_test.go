@@ -431,3 +431,20 @@ func TestARefusedCallIsInTheTranscript(t *testing.T) {
 		t.Fatalf("answer %+v, started %q, finished %q", out, started, finished)
 	}
 }
+
+func TestFailedScriptKeepsImagesAndDetailsInMirror(t *testing.T) {
+	var tool compute.Tool
+	tool.Name = "exec"
+	tool.Parameters = json.RawMessage("{\"type\":\"object\"}")
+	tool.Run = func(context.Context, contract.ToolRequest) contract.ToolResult {
+		return contract.ToolResult{IsError: true, Details: json.RawMessage("{}"), Content: []contract.ToolContent{{Type: "text", Text: "failed"}, {Type: "image", MimeType: "image/png", Data: "pixels"}}}
+	}
+	var got contract.ToolResult
+	wire, _ := new(Server).call(t.Context(), tool, contract.ToolRequest{Turn: "turn", Tool: "exec"}, acp.Sandbox{
+		SendImage: func(context.Context, string, string) (string, error) { return "sent", nil },
+		Finish:    func(_ contract.ToolRequest, r contract.ToolResult) { got = r },
+	})
+	if !wire.IsError || len(wire.Content) != 2 || wire.Content[1].Text != "sent" || !got.IsError || len(got.Content) != 2 || got.Content[1].Data != "pixels" || len(got.Details) == 0 {
+		t.Fatalf("wire=%+v mirror=%+v", wire, got)
+	}
+}

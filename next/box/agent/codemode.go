@@ -61,7 +61,7 @@ func execTool(workspace compute.Dispatcher) compute.Tool {
 			"```\ntools    bash  job  read  write  edit\ndyna     every dyna command, such as dyna.pr.open({...})\nmcp      your room's MCP tools, as mcp.SERVER.TOOL({...})\nclock    now  sleep\n```\n\n" +
 			"- `ALL_TOOLS` lists every function with its description, arguments and what it returns. Filter it, because it's long.\n" +
 			"- Each function takes one object and returns one. A failed call throws, but a command's exit code doesn't.\n" +
-			"- Run calls that don't depend on each other together with `Promise.all`.\n" +
+			"- Tool calls in one message can run together. If a command creates a file, await it before reading the file in the same script. Use Promise.all only for independent calls.\n" +
 			"- After 30 seconds, or when the user writes to you, the script keeps running and you get the result when it ends.\n" +
 			"- `clock.sleep(ms)` waits without using tokens, for 12 hours at most. Your box stays on meanwhile, so use a subscription for longer waits.\n" +
 			"- `notify(text)` shows you something while the script keeps going. `store(key, value)` and `load(key)` keep small values for later scripts.\n" +
