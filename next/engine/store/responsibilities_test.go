@@ -382,15 +382,21 @@ INSERT INTO todos(session,steps) VALUES('h%d','[{"text":"x","state":"open"}]')`,
 	}
 }
 
-func TestIdleStandingLeadLetsRootSleep(t *testing.T) {
+func TestOnlyWorkingChildrenKeepAMemberAwake(t *testing.T) {
 	ctx := t.Context()
-	for _, state := range []string{"waiting", "settling", "suspended", "cancelled", "running", "ordinary"} {
+	for _, state := range []string{"waiting", "settling", "suspended", "cancelled", "running", "ordinary", "working"} {
 		t.Run(state, func(t *testing.T) {
 			s := responsibilityStore(t)
 			if _, err := s.writer.Exec(`DELETE FROM sessions WHERE id='other'; UPDATE boxes SET session='root',state='stopped',want='stop';` + addTurn + `; UPDATE turns SET session='root',ended_at=1`); err != nil {
 				t.Fatal(err)
 			}
-			if state != "ordinary" {
+			held := state == "running" || state == "working"
+			if held {
+				if _, err := s.writer.Exec(strings.Replace(addTurn, "'t'", "'child-turn'", 1)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state != "ordinary" && state != "working" {
 				if _, err := s.writer.Exec(`INSERT INTO task_cycles(lead,room,client_id,started_at,deadline,state) VALUES('s','r','k',0,0,?1);
  INSERT INTO task_sessions VALUES('s','s');
  INSERT INTO standing_tasks(lead,cycle,state,every_ms,duration_ms,due_at,goal_text,done_when,brief) VALUES('s',1,?1,60000,30000,0,'work','done','')`, state); err != nil {
@@ -405,7 +411,7 @@ func TestIdleStandingLeadLetsRootSleep(t *testing.T) {
 				t.Fatal(err)
 			}
 			var want BoxWant
-			held := state == "ordinary" || state == "running"
+
 			if err := s.Read().QueryRow(`SELECT want FROM boxes WHERE session='root'`).Scan(&want); err != nil || (want == WantRun) != held {
 				t.Fatalf("wake: %s, %v", want, err)
 			}

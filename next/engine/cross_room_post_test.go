@@ -18,6 +18,10 @@ func TestRootCrossRoomPost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sender, err := s.store.Session(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	target := tree.Root()
 	caller := contract.Principal{Kind: contract.PrincipalSession, Session: root}
 	req := contract.PostRequest{Room: other.Room, Text: "hello", Mentions: []string{"root"}}
@@ -42,7 +46,7 @@ func TestRootCrossRoomPost(t *testing.T) {
 		t.Fatalf("outgoing deliveries: %d %v", deliveryCount, err)
 	}
 	post := events[0].Body.(contract.PostCreated)
-	if post.Source == nil || post.Source.Room != source || post.Source.RoomName != "room" || post.Source.SessionName != "root" {
+	if post.Source == nil || post.Source.Room != source || post.Source.RoomName != "room" || post.Source.SessionName != sender.Name {
 		t.Fatalf("source: %+v", post.Source)
 	}
 	var kind contract.ReplyKind
@@ -51,13 +55,13 @@ func TestRootCrossRoomPost(t *testing.T) {
 		t.Fatalf("delivery: %s %v %v", kind, wake, err)
 	}
 	frame, _, err := s.inputFrame(ctx, target, events[0], contract.Delivery{Surface: contract.SurfaceFeed, Reply: contract.ReplyChannel{Kind: contract.ReplyPost}})
-	if err != nil || !strings.HasPrefix(frame, "[Dyna] 00:16 UTC. From your sibling room:root, in the room feed.") {
+	if err != nil || !strings.HasPrefix(frame, "[Dyna] 00:16 UTC. From your sibling room:"+sender.Name+", in the room feed.") {
 		t.Fatalf("frame: %s %v", frame, err)
 	}
 	// A pending delivery remains readable even after its sender is gone.
 	events[0].From.Session = "deleted-session"
 	frame, _, err = s.inputFrame(ctx, target, events[0], contract.Delivery{Surface: contract.SurfaceFeed, Reply: contract.ReplyChannel{Kind: contract.ReplyPost}})
-	if err != nil || !strings.HasPrefix(frame, "[Dyna] 00:16 UTC. From your sibling room:root, in the room feed.") {
+	if err != nil || !strings.HasPrefix(frame, "[Dyna] 00:16 UTC. From your sibling room:"+sender.Name+", in the room feed.") {
 		t.Fatalf("deleted sender frame: %s %v", frame, err)
 	}
 	for _, bad := range []contract.PostRequest{

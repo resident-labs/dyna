@@ -68,7 +68,14 @@ type TreeError struct{ Message string }
 func (e *TreeError) Error() string { return e.Message }
 
 func loadTree(ctx context.Context, q sqlQuery, id contract.RoomID) (room.Tree, error) {
-	rows, err := q.QueryContext(ctx, "SELECT s.id,coalesce(s.parent,''),coalesce(b.host,'') FROM sessions s LEFT JOIN boxes b ON b.session=s.id WHERE s.room=? AND s.closed_at IS NULL ORDER BY s.created_at,s.id", id)
+	// Only members need ranking. Read them and the crew in one snapshot so
+	// a concurrent promotion cannot make a session disappear or appear twice.
+	rows, err := q.QueryContext(ctx, `WITH council AS (
+ SELECT m.id, `+cantReceiveSQL+` AS down, row_number() OVER (ORDER BY `+pickOrder+`) AS priority
+ FROM `+members+`?1)
+ SELECT s.id,coalesce(s.parent,''),coalesce(b.host,''),coalesce(c.down,0)
+ FROM sessions s LEFT JOIN boxes b ON b.session=s.id LEFT JOIN council c ON c.id=s.id
+ WHERE s.room=?1 AND s.closed_at IS NULL ORDER BY c.priority`, id)
 	if err != nil {
 		return room.Tree{}, err
 	}
@@ -76,15 +83,12 @@ func loadTree(ctx context.Context, q sqlQuery, id contract.RoomID) (room.Tree, e
 	var nodes []room.Node
 	for rows.Next() {
 		var node room.Node
-		if err := rows.Scan(&node.ID, &node.Parent, &node.Host); err != nil {
+		if err := rows.Scan(&node.ID, &node.Parent, &node.Host, &node.Down); err != nil {
 			return room.Tree{}, err
 		}
 		nodes = append(nodes, node)
 	}
 	if err := rows.Err(); err != nil {
-		return room.Tree{}, err
-	}
-	if nodes, err = rankMembers(ctx, q, id, nodes); err != nil {
 		return room.Tree{}, err
 	}
 	return room.NewTree(nodes), nil

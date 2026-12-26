@@ -63,7 +63,7 @@ func TestEveryoneDeliveries(t *testing.T) {
 		if !group || !reflect.DeepEqual(ids, tc.want) {
 			t.Fatalf("from %v: got %v group %v", tc.from, ids, group)
 		}
-		in := DeliveryInput{Event: contract.Event{ID: "post", From: tc.from}, Surface: contract.SurfaceFeed, Home: feed, HasMentions: true}
+		in := DeliveryInput{Event: contract.Event{ID: "post", From: tc.from}, Surface: contract.SurfaceFeed, Home: feed}
 		for _, id := range ids {
 			in.Recipients = append(in.Recipients, Recipient{Session: id, Explicit: tc.from == owner})
 		}
