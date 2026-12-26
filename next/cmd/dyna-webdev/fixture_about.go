@@ -16,7 +16,7 @@ var (
 	fixtureHolding contract.SessionID // holds something of every kind
 )
 
-// seedAbout adds the sessions that exercise the About panel, all invented: one with a list that waits for the user,
+// seedAbout adds the sessions that exercise the About panel, all invented: one with a long list,
 // one with nothing at all, one whose box is stopped, and one running hot. Root's panel takes the hooks of SubscriptionList.
 func seedAbout(ctx context.Context, s *engine.Service, room contract.RoomID, hot contract.SessionID) {
 	owner := contract.Principal{Kind: contract.PrincipalOwner}

@@ -426,6 +426,29 @@ func TestALongTurnIsAskedForAListOnce(t *testing.T) {
 	}
 }
 
+func TestAStepWaitsForTheUserOnlyWithAnOpenQuestion(t *testing.T) {
+	r := newTreeRig(t)
+	refused := func(session contract.SessionID) {
+		t.Helper()
+		steps := []contract.TodoStep{{Text: "a", State: contract.TodoOpen}, {Text: "b", State: contract.TodoWaiting, For: "@user"}}
+		if _, e := r.s.TodoSet(r.ctx, asSession(session), contract.TodoSetRequest{Steps: steps}); e == nil || e.Code != contract.ErrInvalid || !strings.HasPrefix(e.Message, "step 2 waits for @user") {
+			t.Errorf("want a refusal, got %v", e)
+		}
+	}
+	refused(r.root)
+	r.todo(r.root, "waiting b: @user's answer", "done c: @user")
+	asked, e := r.s.QuestionAsk(r.ctx, asSession(r.root), contract.QuestionAskRequest{Text: "which one?", Meanwhile: "the next item"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	r.todo(r.root, "waiting b: @user")
+	refused(r.child) // someone else's question
+	if _, e := r.s.QuestionAnswer(r.ctx, ownerCaller, contract.QuestionAnswerRequest{ID: asked.Question.ID, Text: "that one"}); e != nil {
+		t.Fatal(e)
+	}
+	refused(r.root)
+}
+
 func TestAListOnlyNamesItsOwnAgentAndKeepsItsLimits(t *testing.T) {
 	r := newTreeRig(t)
 	for name, steps := range map[string][]contract.TodoStep{
