@@ -38,6 +38,12 @@ export function mentionTargets(names: Iterable<[string, string]>, sessions: Read
   for (const [id, session] of sessions) if (mentionable(session)) targets.set(mentionOf(session.name), id);
   return targets;
 }
+// The other rooms an @name can reach, as id by name. A name that an agent here has or had stays with the agent, as in the
+// engine, which would refuse the whole post for one that closed today.
+export function roomMentions(rooms: Iterable<{ id: string; name: string }>, own: string, here: Iterable<string>): Map<string, string> {
+  const held = new Set(["root", ...groups, ...[...here].map(name => name.toLowerCase())]);
+  return new Map([...rooms].filter(({ id, name }) => id !== own && !held.has(name.toLowerCase())).map(({ id, name }) => [name, id]));
+}
 // Both the composer and the send path consume the same ranges. Keep escaped @s
 // intact in the editor and strip their backslash only when posting.
 export function draftMentions(text: string, names: ReadonlySet<string>) {
@@ -64,9 +70,10 @@ export function draftMentions(text: string, names: ReadonlySet<string>) {
   return { text: out, hits };
 }
 
-export function parseMentions(draft: string, sessions: Iterable<{ name: string; parent?: string }>, oldNames: Iterable<string> = []): { text: string; mentions: string[] } {
+export function parseMentions(draft: string, sessions: Iterable<{ name: string; parent?: string }>, oldNames: Iterable<string> = [], rooms: Iterable<string> = []): { text: string; mentions: string[] } {
   const open = [...sessions];
   const names = new Set([...oldNames, ...open.filter(mentionable).map(({ name }) => name)].map(mentionOf));
+  for (const name of rooms) names.add(name);
   if (open.length) names.add("everyone");
   if (open.filter(({ parent }) => !parent).length > 1) names.add("council").add("council-all").add("root");
   const { text, hits } = draftMentions(draft, names);
@@ -103,7 +110,8 @@ function subsequence(name: string, query: string) {
   return paths.reduce((best, path) => path && (!best || path.score > best.score) ? path : best);
 }
 
-export function matchMentions<T extends { name: string }>(items: T[], query: string, limit = 8) {
+// The best matches first. A room comes after every agent, unless its whole name is typed.
+export function matchMentions<T extends { name: string; room?: boolean }>(items: T[], query: string, limit = 8) {
   if (!query) return items.filter((item, i) => i || item.name !== "everyone").slice(0, limit).map(item => ({ ...item, hits: [] as number[] }));
   const q = query.toLowerCase();
   return items.flatMap(item => {
@@ -118,6 +126,6 @@ export function matchMentions<T extends { name: string }>(items: T[], query: str
     const tier = item.name === query ? -1 : name === q ? 0 : at === 0 ? 1 : at > 0 ? 2 : 3;
     const order = at < 0 ? first : at;
     return [{ item, tier, order, hits: Array.from(q, (_, i) => order + i) }];
-  }).sort((a, b) => a.tier - b.tier || a.order - b.order || a.item.name.length - b.item.name.length || a.item.name.localeCompare(b.item.name))
+  }).sort((a, b) => Number(!!a.item.room && a.tier > 0) - Number(!!b.item.room && b.tier > 0) || a.tier - b.tier || a.order - b.order || a.item.name.length - b.item.name.length || a.item.name.localeCompare(b.item.name))
     .slice(0, limit).map(({ item, hits }) => ({ ...item, hits }));
 }

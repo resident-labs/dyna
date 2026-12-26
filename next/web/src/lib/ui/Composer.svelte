@@ -1,6 +1,6 @@
 <script lang="ts" module>
   // A session the mention list offers, with its muted status ("working · read spec.md", "starting", or none).
-  export type Mentionable = { name: string; root: boolean; status: string };
+  export type Mentionable = { name: string; root: boolean; status: string; room?: boolean };
 </script>
 
 <script lang="ts">
@@ -137,7 +137,7 @@
     ? matchMentions(sessions, token.query) : []);
   let commandMatches = $derived(prefix && dismissed !== 0 && caret <= prefix.name.length + 1 && !/\s/.test(value.slice(0, caret))
     ? commands.filter(command => command.trigger === prefix.trigger && command.name.startsWith(prefix.name)) : []);
-  let matches = $derived(commandMatches.length ? commandMatches.map(command => ({ name: command.name, root: false, status: command.detail, hits: [] as number[] })) : mentionMatches);
+  let matches = $derived(commandMatches.length ? commandMatches.map(command => ({ name: command.name, root: false, room: false, status: command.detail, hits: [] as number[] })) : mentionMatches);
   // A new query or a shorter list starts at the first row, so pick never points past the end.
   $effect(() => { void token?.query; void prefix?.name; void matches.length; pick = 0; });
   $effect(() => {
@@ -194,7 +194,7 @@
         <button type="button" id="{id}-{i}" class="option" class:active={i === pick} role="option" aria-selected={i === pick} tabindex="-1"
           onmousedown={event => event.preventDefault()} onmousemove={() => { pick = i; }} onclick={() => void complete(session.name)}>
           {#if everyone}<span class="group"><Icon name="people" size={18} /></span>
-          {:else if !commandMatches.length}<Avatar kind="session" name={session.name} root={session.root} size={24} />{/if}
+          {:else if !commandMatches.length}<Avatar kind={session.room ? "room" : "session"} name={session.name} root={session.root} size={24} />{/if}
           <span class="name" class:everyone style:--hue={hue(session.name)}>{#each session.name as char, index}{#if session.hits.includes(index)}<mark>{char}</mark>{:else}{char}{/if}{/each}</span>
           {#if session.status}<span class="status">{session.status}</span>{/if}
         </button>

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { hue } from "./identity.ts";
 import assert from "node:assert/strict";
-import { draftMentions, matchMentions, mentionTargets, mentionToken, parseMentions } from "./mentions.ts";
+import { draftMentions, matchMentions, mentionTargets, mentionToken, parseMentions, roomMentions } from "./mentions.ts";
 
 test("a draft mentions open sessions by v1's rule, once each, and leaves other @text alone", () => {
   const names = [{ name: "root" }, { name: "lead-web", parent: "s1" }, { name: "parent", parent: "s1" }];
@@ -99,4 +99,17 @@ test("a name with a space is written with a hyphen, and keeps its color", () => 
   assert.deepEqual(parseMentions("Hi @brother-opus, and @Brother-Opus", open).mentions, ["Brother-Opus"]);
   assert.equal(mentionTargets([], new Map([["s", open[0]]])).get("Brother-Opus"), "s");
   assert.equal(hue("Brother Opus"), hue("Brother-Opus"));
+});
+
+test("another room's name is a mention unless an agent here has or had it", () => {
+  const all = [{ id: "r1", name: "dyna" }, { id: "r2", name: "ai" }, { id: "r3", name: "Maeve" }, { id: "r4", name: "council" }];
+  const rooms = roomMentions(all, "r1", ["maeve"]);
+  assert.deepEqual([...rooms], [["ai", "r2"]]);
+  assert.deepEqual(parseMentions("@AI, can you and @Maeve look? Not @dyna", [{ name: "Maeve" }], [], rooms.keys()).mentions, ["ai", "Maeve"]);
+});
+
+test("an agent here is offered before a room, unless the room's whole name is typed", () => {
+  const items = [{ name: "ai", room: true }, { name: "Maine" }, { name: "Aiden" }];
+  assert.deepEqual(matchMentions(items, "a").map(item => item.name), ["Aiden", "Maine", "ai"]);
+  assert.equal(matchMentions(items, "ai")[0].name, "ai");
 });

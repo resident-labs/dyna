@@ -139,3 +139,9 @@ test("a trailing dot stays in a session link when it belongs to the name", () =>
   assert.equal(showMentions(parts, "my room", new Map([["everyone.", "s2"]])), `<p>${pill("everyone.", "s2")}</p>\n`);
   assert.equal(showMentions(parts, "my room", sessions), '<p><span data-mention="everyone">@everyone</span>.</p>\n');
 });
+
+test("another room's name links to that room, and an agent here comes first", () => {
+  const rooms = new Map([["ai", "r2"], ["root", "r3"]]);
+  assert.equal(showMentions(renderOnce(parse)("ask @ai, or @root"), "my room", sessions, rooms),
+    `<p>ask <a href="/r/r2" data-mention="ai">@ai</a>, or ${pill("root", "s0")}</p>\n`);
+});

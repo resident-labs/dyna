@@ -70,7 +70,7 @@
   import NewSession from "./lib/ui/NewSession.svelte";
   import NewRoom from "./lib/ui/NewRoom.svelte";
   import { Attention } from "./lib/attention.svelte.ts";
-  import { mentionable, mentionTargets, parseMentions } from "./lib/mentions.ts";
+  import { mentionable, mentionTargets, parseMentions, roomMentions } from "./lib/mentions.ts";
   import { distinctInitials } from "./lib/identity.ts";
   import { computerPlace, fitted, type Rect } from "./lib/float.ts";
   import { pinPage } from "./lib/viewport.ts";
@@ -274,6 +274,9 @@
     history.pushState(graphRoom(new URL(href, location.href).pathname) ? { graphBack: true } : null, "", href);
     follow();
   }
+  const otherRooms = (from: RoomStore, own: string) =>
+    roomMentions([...attention.rooms.values()].filter(({ id }) => hasRoom(id)), own, mentionTargets(from.names, from.sessions, from.oldNames).keys());
+  let reachable = $derived(store ? otherRooms(store, store.room) : new Map<string, string>());
   let mentioned = $derived(store ? mentionTargets(store.names, store.sessions, store.oldNames) : new Map<string, string>());
   let fileRequest = $state.raw<FileRequest>();
   let folderTarget = $state<{ path: string; conversation: string; request: number }>();
@@ -289,7 +292,7 @@
       folderTarget = { path, conversation, request: (folderTarget?.request ?? 0) + 1 };
     });
   });
-  setMentionLinks(() => ({ room: store?.room ?? "", sessions: mentioned, open: go }));
+  setMentionLinks(() => ({ room: store?.room ?? "", sessions: mentioned, rooms: reachable, open: go }));
   // A link to a DM closes a phone's panel. When wide, the link may leave with the list as About opens, and focus goes to the panel.
   function openSession(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
     navigate(event);
@@ -462,9 +465,9 @@
   function deliver(dm: string | undefined, text: string, quote: Quote | undefined, attachments: Attachment[],
     destination: { room: string; store: RoomStore; thread: SessionThread | undefined; view: Feed | undefined }) {
     const { room: targetRoom, store: targetStore, thread: targetThread, view: targetView } = destination;
-    // The engine refuses mentions on a DM post; in the feed, @names of open sessions become mentions.
+    // The engine refuses mentions on a DM post; in the feed, @names of open sessions and of other rooms become mentions.
     // Mentions come from the owner's own words only, so an @name inside a forwarded post wakes nobody.
-    const post = dm ? { text, mentions: [] } : parseMentions(text, targetStore.sessions.values(), [...targetStore.oldNames].filter(([id]) => targetStore.sessions.has(id)).map(([, name]) => name));
+    const post = dm ? { text, mentions: [] } : parseMentions(text, targetStore.sessions.values(), [...targetStore.oldNames].filter(([id]) => targetStore.sessions.has(id)).map(([, name]) => name), otherRooms(targetStore, targetRoom).keys());
     // A forward carries the post's files; the engine keeps each file once, by hash, for every conversation.
     const request: PostRequest = { room: targetRoom, data: quote?.data, text: quote ? quoted(quote, post.text) : post.text, mentions: post.mentions.length ? post.mentions : undefined,
       home: dm ? { kind: "dm", session: dm } : undefined, attachments: attachments.length ? attachments : undefined };
@@ -766,6 +769,8 @@
     const members = options.filter(option => option.root).length;
     options.splice(members, 0, { name: "everyone", root: false, status: size === 1 ? "1 open session" : `All ${size} open sessions` });
     if (members > 1) options.unshift({ name: "council", root: false, status: "Whichever member is free" }, { name: "council-all", root: false, status: `All ${members} members` });
+    // A paused room still gets a message that names it, but nobody there would read it now.
+    options.push(...[...reachable].filter(([, id]) => !attention.rooms.get(id)?.paused).map(([name]) => name).sort((a, b) => a.localeCompare(b)).map(name => ({ name, root: false, room: true, status: "Room" })));
     return options;
   });
   let title = $derived(lost ? "Not found" : !room ? "Home" : session ? store?.names.get(session) ?? "Session" : roomName);
@@ -918,7 +923,7 @@
       {:else if !room}<Home {attention} {initials} loaded={roomsLoaded} {navigate} onrequests={() => { section = "requests"; }} covered={inSettings} />
       {:else if unavailable === "unreachable" || unavailable === "sign-in-unavailable" || unavailable === "renew-wait"}<Blocked kind={unavailable} onretry={reopen} />
       {:else if store && !unavailable}
-        {#if session}{#key session}<SessionThread bind:this={thread} {store} {hasRoom} {session} {roomName} {navigate} admin={attention.can("admin")} operate={attention.can("operate")} startingBrief={startingBriefs[session]} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle} onpostlocation={(room, seq) => openLocation(room, undefined, seq)} />{/key}{:else}{#key key}<Feed bind:this={view} depth={{ mode: feedDepth, depths }} {store} {hasRoom} {home} {navigate} admin={attention.can("admin")} operate={attention.can("operate") && !closed} waiting={quotes[key]} target={jumpSeq} ontarget={() => jumpSeq = undefined} bind:element={feed} {intro} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle}
+        {#if session}{#key session}<SessionThread bind:this={thread} {store} {hasRoom} {session} {roomName} {navigate} admin={attention.can("admin")} operate={attention.can("operate")} startingBrief={startingBriefs[session]} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle} onpostlocation={(room, seq) => openLocation(room, undefined, seq)} />{/key}{:else}{#key key}<Feed bind:this={view} depth={{ mode: feedDepth, depths }} {store} {hasRoom} roomName={id => attention.rooms.get(id)?.name} {home} {navigate} admin={attention.can("admin")} operate={attention.can("operate") && !closed} waiting={quotes[key]} target={jumpSeq} ontarget={() => jumpSeq = undefined} bind:element={feed} {intro} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle}
           onforward={forward} onclosed={() => composer?.focus()} onjobs={item => void jobsTool?.show(item)}
           />{/key}{/if}
         <!-- The open thread or feed stays mounted behind the error, as it tells the page the session has no history. -->
