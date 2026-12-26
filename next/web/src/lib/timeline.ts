@@ -145,6 +145,16 @@ export function withFinished(items: TranscriptItem[], finished?: ReadonlyMap<str
   });
 }
 
+// A script and the call that failed it are one failure, not two.
+export function failedSteps(items: TranscriptItem[]): number {
+  let count = 0;
+  for (const item of items) {
+    if (item.kind !== "tool") continue;
+    count += item.calls?.filter(call => call.status === "error").length || Number(!!item.failed);
+  }
+  return count;
+}
+
 // Dyna: In a finished turn, each work group collapses in place to its tool count (or thought count when there are no tools)
 // and its wall-clock span, so narration texts stay in view in their real order around the work they refer to.
 export function workFoldLabel(items: TranscriptItem[]): string {

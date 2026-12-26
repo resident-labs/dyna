@@ -1,9 +1,9 @@
 <!-- Ported from T3 Code (apps/web/src/components/chat/WorkLog.tsx), MIT License, Copyright (c) 2026 T3 Tools Inc. See next/third_party/t3code/LICENSE. -->
 <script lang="ts">
   import { untrack } from "svelte";
-  import type { ActivityKind, ToolFinished, TranscriptItem, TranscriptPart } from "../contract.gen.ts";
+  import type { ActivityKind, TranscriptItem, TranscriptPart } from "../contract.gen.ts";
   import { activeVerb, elapsed, stepTime, titleOf, toolPart, type StepKind } from "../steps.ts";
-  import { formatTimelineDuration, summarizeWork, timelineItemRunning, withFinished, workingLine, workLayout } from "../timeline.ts";
+  import { formatTimelineDuration, summarizeWork, timelineItemRunning, workingLine, workLayout } from "../timeline.ts";
   import Icon, { type IconName } from "./Icon.svelte";
   import TranscriptIcon from "./TranscriptIcon.svelte";
   import Markdown from "./Markdown.svelte";
@@ -13,9 +13,9 @@
   import Fields from "./Fields.svelte";
   import { readMedia } from "../media.ts";
 
-  let { items: reported, finished, ended, started, now, activity, chunks, onload, onopen, session, onmedia }: {
+  let { items, failedCount, ended, started, now, activity, chunks, onload, onopen, session, onmedia }: {
     items: TranscriptItem[];
-    finished?: ReadonlyMap<string, ToolFinished>;
+    failedCount: number;
     ended: boolean;
     started: string;
     now: number;
@@ -44,7 +44,6 @@
   }
 
   // Dyna keeps thoughts and tools in transcript order. The caller splits at posts and other boundaries.
-  let items = $derived(withFinished(reported, finished));
   let active = $derived(items.some(item => timelineItemRunning(item, ended)));
   let summary = $derived(active ? workingLine(started, now, activity) : summarizeWork(items));
   let thoughts = $derived(items.filter(item => item.kind === "thinking"));
@@ -64,8 +63,6 @@
       }
     }
   });
-  // A failed call usually fails its script too, and that is one failure.
-  let failedCount = $derived(tools.reduce((count, item) => count + Math.max(Number(!!item.failed), (item.calls ?? []).filter(call => call.status === "error").length), 0));
   let layout = $derived(workLayout(items));
   // One click reads any thought. An ended turn's fold was that click, so its thoughts open whole; a live group opens with one.
   let showThoughts = $state(untrack(() => ended));
