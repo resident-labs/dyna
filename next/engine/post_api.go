@@ -74,6 +74,11 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 // with the one in its own room last, and nothing is stored before all of them are checked. sent is the first post when this
 // is a repeat of it.
 func (s *Service) preparePost(ctx context.Context, caller contract.Principal, req contract.PostRequest) (posts []store.NewPost, sent contract.PostResponse, _ *contract.Error) {
+	// A list shows a name with its spaces, and an agent may copy it from there.
+	req.Mentions = slices.Clone(req.Mentions)
+	for i, name := range req.Mentions {
+		req.Mentions[i] = contract.MentionName(name)
+	}
 	var source *contract.PostSource
 	if caller.Kind == contract.PrincipalSession {
 		session, err := s.store.Session(ctx, caller.Session)

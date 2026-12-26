@@ -422,6 +422,55 @@ func TestOneMemberReceivesPostsButCannotHoldAVote(t *testing.T) {
 	}
 }
 
+func TestANameWithASpaceIsMentionedWithAHyphen(t *testing.T) {
+	r := setupCouncil(t)
+	rename := func(id contract.SessionID, name string) *contract.Error {
+		_, problem := r.s.SessionRename(r.ctx, ari, contract.SessionRenameRequest{Session: id, Name: name})
+		return problem
+	}
+	if problem := rename(r.b, "Brother Opus"); problem != nil {
+		t.Fatal(problem)
+	}
+	for _, mention := range []string{"Brother-Opus", "brother-opus", "Brother Opus"} {
+		found, err := r.s.store.SessionByName(r.ctx, r.room, mention)
+		if err != nil || found.ID != r.b || found.Name != "Brother Opus" {
+			t.Fatalf("%q found %+v %v", mention, found, err)
+		}
+	}
+	if to := r.post(ari, contract.PostRequest{Text: "@Brother-Opus hello", Mentions: []string{"Brother-Opus"}}); to != r.b {
+		t.Fatalf("went to %s", to)
+	}
+	for _, mention := range []string{"Brother-Opus", "Brother Opus", "@Brother Opus"} {
+		if to := r.post(as(r.c), contract.PostRequest{Text: "Hello", Mentions: []string{mention}}); to != r.b {
+			t.Fatalf("%q went to %s", mention, to)
+		}
+		if found, err := r.s.store.SessionInRoom(r.ctx, r.room, strings.TrimPrefix(mention, "@")); err != nil || found != r.b {
+			t.Fatalf("history of %q: %s %v", mention, found, err)
+		}
+	}
+	if problem := rename(r.c, "brother-opus"); problem == nil || problem.Code != contract.ErrConflict {
+		t.Fatalf("two agents share a mention: %v", problem)
+	}
+	for _, name := range []string{"Brother  Opus", " Opus", "Opus ", "council all"} {
+		if problem := rename(r.c, name); problem == nil || problem.Code != contract.ErrInvalid {
+			t.Fatalf("%q: %v", name, problem)
+		}
+	}
+	// The same agent may swap the hyphen for a space, and its old name keeps reaching it.
+	if problem := rename(r.b, "Brother-Opus"); problem != nil {
+		t.Fatal(problem)
+	}
+	if problem := rename(r.b, "Brother Opus"); problem != nil {
+		t.Fatal(problem)
+	}
+	if problem := rename(r.b, "Sam"); problem != nil {
+		t.Fatal(problem)
+	}
+	if found, err := r.s.store.SessionByName(r.ctx, r.room, "Brother-Opus"); err != nil || found.ID != r.b {
+		t.Fatalf("the old name found %+v %v", found, err)
+	}
+}
+
 func TestOneMemberProtectsWorkingHelpersAndRepliesReachTheirAuthor(t *testing.T) {
 	s, id, member, worker, kid, ctx := receiveTree(t)
 	r := councilRoom{T: t, s: s, ctx: ctx, room: id, a: member}

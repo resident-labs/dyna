@@ -8,12 +8,12 @@
   // Restart and Close cost something, so the menu gives way to the shared confirm, which says what first, with focus on
   // Cancel, and returns focus to the row after. A move stays until the engine answers: a refusal shows above the entries,
   // and the rows update from the events.
-  let { store, session, anchor, side, trigger, onclose, onclosed }: {
+  let { store, session, anchor, side, trigger, onclose, onclosed, onrename }: {
     store: RoomStore; session: string; anchor: DOMRect; side: "start" | "end"; trigger: HTMLElement;
-    onclose: (refocus: boolean) => void; onclosed: (sessions: string[]) => void;
+    onclose: (refocus: boolean) => void; onclosed: (sessions: string[]) => void; onrename: () => void;
   } = $props();
   type Entry = { key: string; label: string };
-  const labels: Record<SessionAction, string> = { move: "Move under…", stop: "Stop", clear: "Clear conversation…", restart: "Restart box…", close: "Close session…" };
+  const labels: Record<SessionAction, string> = { rename: "Rename", move: "Move under…", stop: "Stop", clear: "Clear conversation…", restart: "Restart box…", close: "Close session…" };
   let step: "actions" | "move" = $state("actions");
   let busy = $state(false), failure = $state("");
   let root: HTMLDivElement;
@@ -48,6 +48,7 @@
     if (busy) return;
     if (step === "actions") {
       if (key === "stop") { store.stop(session); onclose(true); }
+      else if (key === "rename") onrename();
       else if (key === "clear" || key === "close" || key === "restart") void ask(key);
       else step = "move";
     } else if (key === open?.parent) onclose(true);

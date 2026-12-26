@@ -211,3 +211,27 @@ func TestARoomNameIsForMembersAndAfterLocalNames(t *testing.T) {
 		}
 	}
 }
+
+// An agent's name with a space is mentioned with a hyphen, also right after it closed.
+func TestAClosedAgentsMentionStaysHere(t *testing.T) {
+	for what, names := range map[string][]string{"its name": {"Brother Opus"}, "its old name": {"Brother Opus", "Sam"}} {
+		t.Run(what, func(t *testing.T) {
+			r := setupCouncil(t)
+			other, _ := r.other("brother-opus")
+			for _, name := range names {
+				if _, problem := r.s.SessionRename(r.ctx, ari, contract.SessionRenameRequest{Session: r.worker, Name: name}); problem != nil {
+					t.Fatal(problem)
+				}
+			}
+			r.exec("UPDATE sessions SET closed_at=? WHERE id=?", r.s.now().UnixMilli(), r.worker)
+			for _, mention := range []string{"Brother-Opus", "Brother Opus"} {
+				if _, problem := r.s.Post(r.ctx, as(r.a), contract.PostRequest{Room: r.room, Text: "private", Mentions: []string{mention}}); problem == nil {
+					t.Errorf("%q was accepted", mention)
+				}
+			}
+			if _, texts := r.got(other); len(texts) != 0 {
+				t.Fatalf("the room got %q", texts)
+			}
+		})
+	}
+}

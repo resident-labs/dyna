@@ -5,12 +5,12 @@ import type { Responsibility, SessionStarted } from "./contract.gen.ts";
 import type { Status } from "./status.ts";
 
 test("a session's actions follow what the engine takes", () => {
-  assert.deepEqual(sessionActions(undefined, false), ["clear"]);
-  assert.deepEqual(sessionActions(undefined, false, "ready", true), []);
-  assert.deepEqual(sessionActions(undefined, true, "failed"), ["stop", "restart"]);
-  assert.deepEqual(sessionActions("root", false, "ready"), ["move", "clear", "close"]);
-  assert.deepEqual(sessionActions("root", false, "ready", true), ["move", "close"]);
-  assert.deepEqual(sessionActions("root", true, "failed"), ["move", "stop", "restart", "close"]);
+  assert.deepEqual(sessionActions(undefined, false), ["rename", "clear"]);
+  assert.deepEqual(sessionActions(undefined, false, "ready", true), ["rename"]);
+  assert.deepEqual(sessionActions(undefined, true, "failed"), ["rename", "stop", "restart"]);
+  assert.deepEqual(sessionActions("root", false, "ready"), ["rename", "move", "clear", "close"]);
+  assert.deepEqual(sessionActions("root", false, "ready", true), ["rename", "move", "close"]);
+  assert.deepEqual(sessionActions("root", true, "failed"), ["rename", "move", "stop", "restart", "close"]);
 });
 
 test("the list holds what shows nowhere else, one row per kind", () => {

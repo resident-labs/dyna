@@ -441,7 +441,7 @@ func (s *Store) RoomByName(ctx context.Context, name contract.RoomName) (contrac
 
 // HadName reports whether a session of the room has this name or had it before a rename, and is open or closed after since.
 func (s *Store) HadName(ctx context.Context, room contract.RoomID, name string, since time.Time) (had bool, err error) {
-	err = s.Read().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE room=?1 AND (name=?2 COLLATE NOCASE OR old_name=?2 COLLATE NOCASE) AND (closed_at IS NULL OR closed_at>?3))", room, name, since.UnixMilli()).Scan(&had)
+	err = s.Read().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE room=?1 AND ?2 COLLATE NOCASE IN (replace(name,' ','-'),replace(old_name,' ','-')) AND (closed_at IS NULL OR closed_at>?3))", room, contract.MentionName(name), since.UnixMilli()).Scan(&had)
 	return had, err
 }
 
@@ -456,7 +456,7 @@ func (s *Store) SessionByName(ctx context.Context, room contract.RoomID, name st
 		}
 		return s.Session(ctx, member)
 	}
-	err := s.Read().QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.room=?1 AND s.closed_at IS NULL AND ?2!='' AND ?2 COLLATE NOCASE IN (s.name,s.old_name) ORDER BY s.name=?2 DESC,s.name=?2 COLLATE NOCASE DESC,s.created_at DESC LIMIT 1", room, name).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box)
+	err := s.Read().QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.room=?1 AND s.closed_at IS NULL AND ?2!='' AND ?2 COLLATE NOCASE IN (replace(s.name,' ','-'),replace(s.old_name,' ','-')) ORDER BY replace(s.name,' ','-')=?2 DESC,replace(s.name,' ','-')=?2 COLLATE NOCASE DESC,s.created_at DESC LIMIT 1", room, contract.MentionName(name)).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box)
 	return session, err
 }
 

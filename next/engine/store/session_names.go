@@ -47,10 +47,10 @@ func (s *Store) SessionPromptFacts(ctx context.Context, session contract.Session
 	return room, parent, soul, err
 }
 
-// checkNameFree refuses a name that an open session in the room has.
+// checkNameFree refuses a name that an open session in the room has, or that is mentioned the same way.
 func checkNameFree(ctx context.Context, tx *sql.Tx, room contract.RoomID, name string) error {
 	var taken contract.SessionID
-	err := tx.QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND name=? COLLATE NOCASE AND closed_at IS NULL", room, name).Scan(&taken)
+	err := tx.QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND replace(name,' ','-')=? COLLATE NOCASE AND closed_at IS NULL", room, contract.MentionName(name)).Scan(&taken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -136,7 +136,7 @@ func (s *Store) RenameSession(ctx context.Context, event contract.Event) (string
 			}
 		case body.Name == current:
 			return nil
-		case !strings.EqualFold(body.Name, current):
+		case !strings.EqualFold(contract.MentionName(body.Name), contract.MentionName(current)):
 			if err := checkNameFree(ctx, tx, event.Room, body.Name); err != nil {
 				return err
 			}
