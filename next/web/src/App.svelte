@@ -765,8 +765,9 @@
     options.splice(members, 0, { name: "everyone", root: false, status: size === 1 ? "1 open session" : `All ${size} open sessions` });
     options.unshift({ name: "council", root: false, status: "Whichever member is free" });
     if (members > 1) options.splice(1, 0, { name: "council-all", root: false, status: `All ${members} members` });
-    // A paused room still gets a message that names it, but nobody there would read it now.
-    options.push(...[...reachable].filter(([, id]) => !attention.rooms.get(id)?.paused).map(([name]) => name).sort((a, b) => a.localeCompare(b)).map(name => ({ name, root: false, room: true, status: "Room" })));
+    // A paused room still gets a message that names it, but nobody there reads it until the room resumes.
+    options.push(...[...reachable].sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, id]) => ({ name, root: false, room: true, status: attention.rooms.get(id)?.paused ? "Room · paused" : "Room" })));
     return options;
   });
   let title = $derived(lost ? "Not found" : !room ? "Home" : session ? store?.names.get(session) ?? "Session" : roomName);
