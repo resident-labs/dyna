@@ -351,7 +351,7 @@ func (s *Store) Commentary(ctx context.Context, req contract.TranscriptCommentar
 	var out contract.TranscriptCommentaryResponse
 	const limit = 100
 	rows, err := s.Read().QueryContext(ctx, `SELECT id,session,turn,message,seq,at,text FROM transcript_commentary
- WHERE room=?1 AND seq>=?2 AND (?3=0 OR seq<=?3) AND id>?4 ORDER BY id LIMIT ?5`, req.Room, req.FromSeq, req.ThroughSeq, req.After, limit+1)
+ WHERE room=?1 AND seq>=?2 AND (?3=0 OR seq<=?3) AND id>?4 ORDER BY seq,id LIMIT ?5`, req.Room, req.FromSeq, req.ThroughSeq, req.After, limit+1)
 	if err != nil {
 		return out, err
 	}

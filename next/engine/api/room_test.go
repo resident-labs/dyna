@@ -125,3 +125,10 @@ func TestAnotherRoomNamesTheCallersOwn(t *testing.T) {
 		}
 	}
 }
+
+func TestTranscriptCommentaryCannotBeReadFromABox(t *testing.T) {
+	w := request(New(&roomService{}, nil).handler(boxCaller()), "/v1/transcript.commentary", `{"room":"room-a","fromSeq":1}`)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("box status %d: %s", w.Code, w.Body)
+	}
+}

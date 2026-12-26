@@ -314,3 +314,28 @@ func TestTranscriptCommentaryIsOnlyUnpostedAssistantText(t *testing.T) {
 		t.Fatalf("another room: %+v", got)
 	}
 }
+
+func TestTranscriptCommentaryKeepsItsPlaceAcrossPages(t *testing.T) {
+	k, _ := workerTalk(t)
+	session, err := k.s.store.Session(k.ctx, k.caller.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 101 {
+		if err := k.s.store.RecordCommentary(k.ctx, session, k.turn, fmt.Sprint(i), "same", k.s.now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := contract.TranscriptCommentaryRequest{Room: k.room}
+	page, p := k.s.TranscriptCommentary(k.ctx, ownerCaller, req)
+	if p != nil || len(page.Items) != 100 || page.Next == 0 {
+		t.Fatalf("first: %d %d %v", len(page.Items), page.Next, p)
+	}
+	req.After = page.Next
+	req.FromSeq = page.Items[0].Seq
+	req.ThroughSeq = req.FromSeq
+	tail, p := k.s.TranscriptCommentary(k.ctx, ownerCaller, req)
+	if p != nil || len(tail.Items) != 1 || tail.Next != 0 || !strings.HasSuffix(tail.Items[0].ID, ":100") {
+		t.Fatalf("tail: %+v %v", tail, p)
+	}
+}
