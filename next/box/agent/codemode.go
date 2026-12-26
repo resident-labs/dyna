@@ -112,6 +112,8 @@ type scriptRun struct {
 	out    io.Writer
 
 	mu     sync.Mutex
+	asleep int // clock.sleep calls running
+	busy   int // other calls running
 	next   int
 	calls  []*scriptCallRecord
 	images []contract.ToolContent
@@ -237,6 +239,12 @@ func (r *scriptRun) call(ctx context.Context, functions []scriptFunction, name s
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage("{}")
 	}
+	running := &r.busy
+	if name == "clock.sleep" {
+		running = &r.asleep
+	}
+	r.count(running, 1)
+	defer r.count(running, -1)
 	if name == "clock.sleep" {
 		return nil, sleep(ctx, args)
 	}
@@ -268,6 +276,14 @@ func (r *scriptRun) call(ctx context.Context, functions []scriptFunction, name s
 		}
 	}
 	return value, err
+}
+
+// count notes a call that starts or ends.
+func (r *scriptRun) count(running *int, change int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	*running += change
+	shell.Sleeping(r.out, r.asleep > 0 && r.busy == 0)
 }
 
 // shortArguments are a call's arguments with long texts cut, for the row that names what the call was for.

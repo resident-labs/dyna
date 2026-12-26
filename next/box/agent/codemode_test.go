@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/resident-labs/dyna/box/compute"
@@ -248,4 +250,41 @@ func TestCodemodeToolList(t *testing.T) {
 	if result := list[3].Run(t.Context(), contract.ToolRequest{Turn: "t", Call: "c", Tool: "exec", Args: json.RawMessage(`{"code":"1"}`)}); result.Error != oldBox {
 		t.Fatalf("%+v", result)
 	}
+}
+
+type stuckFiles struct{}
+
+func (stuckFiles) Call(ctx context.Context, _ contract.ToolRequest) contract.ToolResult {
+	<-ctx.Done()
+	return contract.ToolResult{Error: ctx.Err().Error()}
+}
+
+// A script that only waits says nothing. One stuck in a call is reported like any job, from the time the call began.
+func TestOnlyAStuckScriptIsReported(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reports []int
+		jobs := shell.New(shell.Config{After: time.After, Report: func(contract.ShellJobEndedRequest) error { return nil }, Running: func(r contract.ShellJobRunningRequest) error {
+			reports = append(reports, r.RanMinutes)
+			return nil
+		}})
+		dir := t.TempDir()
+		tool := &codemodeTool{files: stuckFiles{}, jobs: jobs, dir: dir, storePath: filepath.Join(dir, "store.json"), socket: func(contract.TurnID, string, string) (*compute.SessionCallSocket, error) {
+			return &compute.SessionCallSocket{Socket: "/nowhere", Seal: func() contract.TurnID { return "" }, Close: func() {}}, nil
+		}}
+		args, _ := json.Marshal(map[string]string{"code": `for (let i = 0; i < 6; i++) { await clock.sleep(30 * 60_000); await tools.job({ action: "list" }) } await tools.read({ path: "stuck" })`})
+		if result := tool.Call(t.Context(), contract.ToolRequest{Turn: "t", Call: "c", Root: "c", Tool: "exec", Args: args}); result.Error != "" {
+			t.Fatal(result.Error)
+		}
+		time.Sleep(178 * time.Minute)
+		synctest.Wait()
+		if len(reports) != 0 {
+			t.Fatalf("reported while it slept: %v", reports)
+		}
+		time.Sleep(20 * time.Minute)
+		synctest.Wait()
+		if len(reports) != 2 || reports[0] < 185 || reports[0] > 187 || reports[1] < 195 {
+			t.Fatalf("reports at %v", reports)
+		}
+		jobs.Close()
+	})
 }

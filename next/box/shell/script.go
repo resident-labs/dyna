@@ -99,3 +99,17 @@ func Backgrounded(out io.Writer) bool {
 	defer j.mu.Unlock()
 	return j.background
 }
+
+// Sleeping says whether a script does nothing but sleep, given its out. The agent hears that a script is still running only
+// for the time it is not, so one that waits for something stays quiet and one stuck in a call is noticed.
+func Sleeping(out io.Writer, asleep bool) {
+	j := out.(*job)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	switch {
+	case asleep:
+		j.awake = time.Time{}
+	case j.awake.IsZero():
+		j.awake = j.now()
+	}
+}
