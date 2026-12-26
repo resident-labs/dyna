@@ -397,6 +397,9 @@
   let key = $derived(`${room}/${session ?? ""}`);
   // Pausing stops new turns in the room; attention keeps the state current from the stream.
   let paused = $derived(attention.rooms.get(room ?? "")?.paused ?? false);
+  // The oldest open question stays in reach above the message box, however far the conversation has moved on.
+  let questions = $derived(store?.pendingQuestions(session) ?? []);
+  let question = $derived(questions[0]);
   let deleting = $derived(attention.rooms.get(room ?? "")?.deleting ?? false);
   // The room whose last pause or resume failed, so another room keeps its own line.
   let pauseFailed: string | undefined = $state();
@@ -940,6 +943,9 @@
       {:else}<p class="empty">This room is not available. <button type="button" class="retry" onclick={reopen}>Try again</button></p>{/if}
     </div>
     {#if room && !unavailable && !closed}
+      {#if question && section !== "requests"}<button type="button" class="asked" onclick={() => { section = "requests"; }}>
+        <span><strong>{store?.names.get(question.session) ?? "A closed session"}</strong> asks: {question.text.replace(/\*\*|`/g, "")}</span>
+        {#if questions.length > 1}<span class="more">+{questions.length - 1} more</span>{/if}<span class="answer">Answer</span></button>{/if}
       {#if deleting}<p class="paused" role="status"><span>This room is being deleted.</span></p>
       {:else if paused || pauseFailed === room}<p class="paused" role="status"><span>{pauseFailed === room ? "The room did not change." : "Room paused. No session starts a new turn."}</span>
         {#if attention.can("operate")}<button type="button" class="retry" onclick={pause}>{pauseFailed === room ? "Try again" : "Resume"}</button>{/if}</p>{/if}
@@ -1074,6 +1080,14 @@
   :where(main.header-tight) .tool { justify-content: center; width: 28px; padding: 0; }
   /* One quiet line above the composer; only its Resume acts. */
   .paused { flex: none; display: flex; gap: 6px; height: 20px; margin: 0 0 4px; padding: 0 16px 0 30px; color: var(--muted); font-size: 12.5px; line-height: 20px; white-space: nowrap; }
+  .asked { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0 24px 6px; padding: 6px 12px; border: 0; border-left: 2px solid var(--attention-fill); border-radius: 6px; background: var(--raised); color: var(--muted); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+  .asked:hover { background: var(--hover); color: var(--text); }
+  .asked:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .asked span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .asked strong { color: var(--text); font-weight: 600; }
+  .asked .more, .asked .answer { flex: none; }
+  .asked .answer { color: var(--focus); font-weight: 500; }
+  @media (max-width: 640px) { .asked { margin: 0 16px 6px; min-height: 40px; } }
   .paused span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .paused button { flex: none; }
   .readonly { flex: none; margin: 0; padding: 12px 16px 14px 30px; color: var(--muted); font-size: 12.5px; }

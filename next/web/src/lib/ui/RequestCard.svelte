@@ -39,6 +39,7 @@
     ].filter(part => typeof part === "string" && part !== "").join(" · ");
   });
   let exact = $derived(Boolean(request.card.command?.length || request.card.changes?.length || request.card.body));
+  let decider = $derived(request.decider ? `Waiting for ${store.names.get(request.decider) ?? "a closed session"} or you` : "");
   let details = $state(false);
   let noting = $state(false);
   let reason = $state("");
@@ -86,18 +87,16 @@
       {#if request.expires}<span class="expires">{@render expiry()}</span>{/if}</p>
     {#if lead}<p class="what">{line.text}{#if line.named}<code>{line.named}</code>{line.after}{/if}</p>{/if}
     {#if rest.length}<p class="why">{rest.join("\n")}</p>{/if}
- {#if request.decider}<p class="why">Waiting for {store.names.get(request.decider) ?? "a closed session"} or the owner.</p>{/if}
     {#if request.card.command?.length}<pre class="exact">{commandLine(request.card.command)}</pre>{/if}
     {#each request.card.changes ?? [] as change (change.field)}<p class="what"><span class="field">{change.field}:</span> {change.old || "none"} → {change.new || "none"}</p>{/each}
-    <!-- The page says who decides on every open card; the card body already says what the grant allows. -->
-    {#if !feed && admin}<p class="why">You can decide.</p>{/if}
     {#if noting}<!-- svelte-ignore a11y_autofocus -->
       <input type="text" bind:value={reason} placeholder="Note to {name(request.by)}" aria-label="Note to the session" disabled={busy} autofocus />{/if}
     {#if admin}<div class="actions">
       <button type="button" class="approve" onclick={() => void decide(true)} disabled={busy}>Approve</button>
       <button type="button" onclick={() => void decide(false)} disabled={busy}>Deny</button>
       {#if !noting}<button type="button" class="ghost" onclick={() => { noting = true; }}>Add a note</button>{/if}
-    </div>{:else}<p class="why">Approve from a device with full access.</p>{/if}
+      {#if request.decider}<span class="why decider">{decider}</span>{/if}
+    </div>{:else}<p class="why">{#if request.decider}{decider}. {/if}Approve from a device with full access.</p>{/if}
     {#if failure}<p class="why" role="alert">{failure}</p>{/if}
   </article>
 {:else}
@@ -113,10 +112,10 @@
 {/if}
 
 <style>
-  .card { display: grid; gap: 6px; max-width: 620px; margin: 8px 16px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); font-size: 14px; }
+  .card { display: grid; gap: 4px; max-width: 620px; margin: 8px 16px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); font-size: 14px; }
   /* In the feed the card starts at the post text's left edge, as the request is part of the conversation. */
   .card.feed { margin-left: var(--gutter); }
-  .yours { border-left: 2px solid var(--attention-fill); padding-left: 15px; }
+  .yours { border-left: 2px solid var(--attention-fill); padding-left: 13px; }
   p { margin: 0; }
   .top, .line { display: flex; align-items: center; gap: 8px; min-width: 0; }
   strong { flex: none; font-weight: 600; color: oklch(var(--id-name) var(--hue)); }
@@ -134,7 +133,8 @@
   .exact p { white-space: pre-wrap; }
   input { max-width: 480px; height: 30px; margin-top: 4px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; }
   input:focus-visible { border-color: var(--focus); outline: none; box-shadow: 0 0 0 1px var(--focus); }
-  .actions { display: flex; gap: 8px; margin-top: 6px; }
+  .actions { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+  .decider { min-width: 0; margin-left: auto; text-align: right; }
   button { height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
   button:hover:not(:disabled) { background: var(--hover); }
   .approve { background: var(--focus); color: var(--bg); border-color: var(--focus); }
@@ -186,8 +186,9 @@
     .row .actions { flex-basis: 100%; }
   }
   @media (max-width: 640px), (hover: none) {
-    .actions { display: grid; grid-template-columns: 1fr 1fr; }
-    .actions button { height: 40px; }
-    .actions .ghost { grid-column: 1 / -1; }
+    .actions { flex-wrap: wrap; }
+    .actions button { flex: 1; height: 40px; white-space: nowrap; }
+    .actions .ghost { flex: none; }
+    .decider { order: -1; flex-basis: 100%; text-align: left; }
   }
 </style>
