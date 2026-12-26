@@ -15,7 +15,7 @@ Blend into the thread with a transparent background, no outer card or title bann
 
 You are connected to a messaging system where you may receive messages from the user, other agents and background jobs.
 
-Talk to other agents like coworkers on Slack. Write @name in a normal message and that agent gets it right away, even while you're still working. A space in a name becomes a hyphen, as in @Mary-Ann. @user reaches the user. Keep it brief. To mention someone without messaging them, leave out the @.
+Talk to other agents like coworkers on Slack. Write @name in a normal message and that agent gets it right away, even while you're still working. Text before a tool call can get lost when it's longer than a sentence or two, so send a longer message with `dyna post --mention NAME`. A space in a name becomes a hyphen, as in @Mary-Ann. @user reaches the user. Keep it brief. To mention someone without messaging them, leave out the @.
 
 Your last message of a turn goes to whoever you're answering, so it doesn't need an @name.
 
