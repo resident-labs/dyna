@@ -138,7 +138,7 @@
   {#if steps.length}
     <section>
       <h3>Todos<span class="hold-count">{steps.filter(step => step.state === "done").length}/{steps.length}</span></h3>
-      <ul class="todo">{#each steps as step, index (index)}<li class:quiet={step.state === "done"}><span class="mark {step.state}" role="img" aria-label={marks[step.state]}>{#if step.state === "done"}<Icon name="check" size={14} />{/if}</span><div><WrapText text={step.text} />{#if step.state === "waiting"}<p class="when"><WrapText text={`Waiting for ${step.for ?? ""}`} /></p>{/if}</div></li>{/each}</ul>
+      <ul class="todo">{#each steps as step, index (index)}<li class:quiet={step.state === "done"}><span class="mark {step.state}" role="img" aria-label={marks[step.state]}>{#if step.state === "done"}<Icon name="check" size={14} />{/if}</span><div><WrapText text={step.text} />{#if step.state === "waiting"}<p class="when"><WrapText text={`Waiting for ${step.for === "@user" ? "you" : step.for ?? ""}`} /></p>{/if}</div></li>{/each}</ul>
     </section>
   {/if}
   {#if held.length || subs.count || svcs.count}
