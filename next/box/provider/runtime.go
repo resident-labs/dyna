@@ -321,6 +321,7 @@ func (m *manager) attach(key string, strict, live bool) string {
 		if errors.Is(err, syscall.EAGAIN) {
 			return TaskPressure
 		}
+		log.Printf("provider worker did not start: adapter=%s key=%s %v", m.adapter, key[:min(12, len(key))], err)
 		return ""
 	}
 	m.workers[key] = w

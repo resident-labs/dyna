@@ -1,8 +1,11 @@
 package provider
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,8 +93,13 @@ func TestScratchPressurePreservesLiveAndParkedWorkers(t *testing.T) {
 		t.Fatal("live-only reattach allowed an unproven worker")
 	}
 	delete(m.workers, "unknown")
-	if got := m.attach("parked", true, false); got != "" {
-		t.Fatalf("expected failed process start, got %q", got)
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	got := m.attach("parked", true, false)
+	log.SetOutput(previous)
+	if got != "" || !strings.Contains(logs.String(), "key=parked") || !strings.Contains(logs.String(), "/missing") {
+		t.Fatalf("expected failed process start, got %q and logged %q", got, logs.String())
 	}
 	if data, err := os.ReadFile(mirror); err != nil || string(data) != "settled" || m.workers["parked"] != parked || len(m.slots) != 0 || len(m.workers) != 2 {
 		t.Fatal("failed start lost a HOME, consumed a slot or tombstoned a fresh worker")
