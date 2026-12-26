@@ -425,6 +425,10 @@ func (t *codemodeTool) writeStore(key string, value json.RawMessage, remove bool
 	if err != nil {
 		return err
 	}
+	// Not every box has a state folder.
+	if err := os.MkdirAll(filepath.Dir(t.storePath), 0755); err != nil {
+		return err
+	}
 	temp := t.storePath + ".new"
 	if err := os.WriteFile(temp, data, 0600); err != nil {
 		return err

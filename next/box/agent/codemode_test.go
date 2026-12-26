@@ -75,7 +75,7 @@ func newScriptBox(t *testing.T) *scriptBox {
 }
 
 func (b *scriptBox) codemode(socket func(contract.TurnID, string, string) (*compute.SessionCallSocket, error)) *codemodeTool {
-	return &codemodeTool{files: b.exec.Bind(contract.ToolScope{Dir: b.dir}), jobs: b.jobs, socket: socket, dir: b.dir, storePath: filepath.Join(b.dir, "store.json")}
+	return &codemodeTool{files: b.exec.Bind(contract.ToolScope{Dir: b.dir}), jobs: b.jobs, socket: socket, dir: b.dir, storePath: filepath.Join(b.dir, "state", "store.json")}
 }
 
 func (b *scriptBox) run(code string) (string, contract.ToolResult) {
