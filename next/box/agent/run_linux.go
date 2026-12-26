@@ -182,7 +182,6 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	tools := compute.New(jobs)
 	completed := &taskCompletedTracker{}
 	tools.SessionShell = client.sessionShell(filepath.Join(b.RunDir, "calls"), completed.Record)
-	tools.Script = (&codemodeTool{files: tools.Bind(contract.ToolScope{Dir: workdir}), jobs: jobs, socket: tools.SessionShell, computer: computer.NewAgent(computerSocket), dir: workdir, storePath: filepath.Join(b.Home, "state/script-store.json")}).Call
 	// A workflow agent's commands take turns at builds through the build lock's shims, and post through their own socket.
 	shims := filepath.Join(piDir, "build-lock")
 	builds, err := newBuildLock(shims, buildLockHold)
@@ -193,6 +192,9 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	tools.AgentShell = func(ctx context.Context, id contract.AgentID) (string, error) {
 		return client.agentShell(ctx, id, filepath.Join(b.RunDir, "runs"), shims)
 	}
+	tools.Script = (&codemodeTool{files: tools.Bind, jobs: jobs, socket: tools.SessionShell, agentShell: tools.AgentShell, agentSocket: func(ctx context.Context, id contract.AgentID) (string, error) {
+		return client.agentSocket(ctx, filepath.Join(b.RunDir, "runs"), id)
+	}, computer: computer.NewAgent(computerSocket), storePath: filepath.Join(b.Home, "state/script-store.json")}).Call
 	// A workflow agent's post goes to its parent, with each path read from its folder.
 	agentPost := func(ctx context.Context, id contract.AgentID, dir, text string, paths []string) error {
 		req := contract.AgentPostRequest{ID: id, Text: text}
@@ -336,6 +338,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 				}
 			}
 			box := agentBox{Shell: shell, AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, GitHub: readGitHub}
+			box.Workspace = tools.Bind(contract.ToolScope{Dir: cmp.Or(turn.Dir, workdir), Worker: true, Tools: turn.Tools, Agent: turn.ID})
 			box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
 				return agentPost(ctx, id, cmp.Or(turn.Dir, workdir), text, paths)
 			}

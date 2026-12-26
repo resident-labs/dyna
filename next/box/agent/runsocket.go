@@ -100,6 +100,12 @@ func (c *Client) GHSocket(ctx context.Context, root, prefix string) (string, err
 	return dir, nil
 }
 
+// agentReads says a workflow agent may call the method to read.
+func agentReads(method contract.Method) bool {
+	rule, ok := tools.MethodRule(method)
+	return ok && rule.Access == tools.UserAccess && rule.Scope == contract.ScopeRead
+}
+
 func (c *Client) agentSocketHandler(id contract.AgentID) http.Handler {
 	files := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(&url.URL{Scheme: "http", Host: "dyna"}) }, Transport: c.http.Transport}
 	refuse := func(w http.ResponseWriter, status int, problem *contract.Error) {
@@ -152,7 +158,7 @@ func (c *Client) agentSocketHandler(id contract.AgentID) http.Handler {
 			_ = json.NewEncoder(w).Encode(contract.PostResponse{})
 			return
 		}
-		if rule, ok := tools.MethodRule(contract.Method(method)); !ok || rule.Access != tools.UserAccess || rule.Scope != contract.ScopeRead {
+		if !agentReads(contract.Method(method)) {
 			refuse(w, http.StatusForbidden, &contract.Error{Code: contract.ErrForbidden, Message: agentSocketRefusal})
 			return
 		}

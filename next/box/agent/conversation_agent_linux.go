@@ -46,7 +46,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		if hello.GitHub {
 			github = client.http
 		}
-		tools, posting := workflowTools(ctx, compute.Tools(remote, true, turn.Tools), turn, github, schema, remoteAgentPost(remote, turn.ID))
+		tools, posting := workflowTools(ctx, agentWorkspace(remote, turn), turn, github, schema, remoteAgentPost(remote, turn.ID))
 		sandbox := sandboxmcp.New(tools, a.turn)
 		mux.Handle(agySandboxPath, sandbox)
 		instructions := "Use only your configured MCP tools. The sandbox server grants: " + strings.Join(compute.Names(tools), ", ") + ". No native tools or subagents."
@@ -70,7 +70,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		}
 		if hello.Harness == contract.HarnessVibe {
 			cfg := w.vibeConfig(hello, home, cwd, dir, resume, servers)
-			cfg.Instructions += "\n\n" + turn.Instructions
+			cfg.Instructions = agentInstructions(cfg.Instructions, turn)
 			cfg.Model, cfg.ModelInstructions = turn.Profile.Model, turn.Profile.ModelInstructions
 			cfg.ToolInstructions, cfg.Activity, cfg.CancelTimeout = instructions, activity, agentSettle/2
 			h, err := vibe.Prepare(cfg)
@@ -90,7 +90,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 			}
 		} else {
 			cfg := w.agyConfig(hello, home, cwd, dir, resume, servers)
-			cfg.Instructions += "\n\n" + turn.Instructions
+			cfg.Instructions = agentInstructions(cfg.Instructions, turn)
 			cfg.Model, cfg.ModelInstructions = turn.Profile.Model, turn.Profile.ModelInstructions
 			cfg.ToolInstructions = instructions
 			cfg.CollectClosingTexts = schema != nil

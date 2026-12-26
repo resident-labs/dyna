@@ -28,6 +28,8 @@ type agentBox struct {
 	Post     agentPost
 	// Shell is what runs ahead of each of the agent's commands: its environment. Empty sets none.
 	Shell string
+	// Workspace runs the turn's exec calls.
+	Workspace compute.Dispatcher
 	// GitHub is the private engine client when built-in reads are granted.
 	GitHub *http.Client
 }
@@ -58,14 +60,20 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 		workdir = turn.Dir
 	}
 	c := workerConfig(pig.Config{AgentDir: agentDir, SessionDir: dir, Notice: notice}, turn.Profile, folder, workdir)
-	c.New, c.Instructions, c.Bare, c.ShellPrefix = !turn.Persist, core+"\n\n"+turn.Instructions, true, box.Shell
-	return openAgentSession(ctx, c, turn, nil, box.GitHub, schema, toolCall, func(ctx context.Context, _ string, text string, paths []string) error {
+	c.New, c.Instructions, c.Bare, c.ShellPrefix = !turn.Persist, agentInstructions(core, turn), true, box.Shell
+	// PiG's own tools serve the grant, all but exec.
+	c.Tools = slices.Clone(turn.Tools)
+	var workspace []compute.Tool
+	if turn.Exec() {
+		c.Tools = slices.DeleteFunc(c.Tools, func(name string) bool { return name == "bash" })
+		workspace = []compute.Tool{execTool(box.Workspace, agentExecDescription)}
+	}
+	return openAgentSession(ctx, c, turn, workspace, box.GitHub, schema, toolCall, func(ctx context.Context, _ string, text string, paths []string) error {
 		return post(ctx, turn.ID, text, paths)
 	})
 }
 
-// openAgentSession opens PiG with the agent's tool list. workspace is empty in the box, where PiG's own file tools and bash
-// serve the grant.
+// openAgentSession opens PiG with the agent's tool list: workspace and what its turn adds, beside the built-in ones c names.
 func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, workspace []compute.Tool, github *http.Client, schema *jsonschema.Schema, toolCall func(), post sendAgentPost) (agentSession, error) {
 	tools, posting := workflowTools(ctx, workspace, turn, github, schema, post)
 	c.Workflow = true
@@ -74,7 +82,7 @@ func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn
 		return nil, err
 	}
 	c.Servers = []acp.MCPServer{sandboxServer(server)}
-	c.Tools = slices.Concat(turn.Tools, compute.Names(tools[len(workspace):]))
+	c.Tools = append(c.Tools, compute.Names(tools)...)
 	if schema != nil {
 		c.ResultTool = resultTool
 		c.Instructions += "\n\n" + schemaInstructions(turn.Schema)

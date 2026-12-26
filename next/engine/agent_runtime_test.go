@@ -384,6 +384,8 @@ return await agent('read')`).Run
 			}
 			r.channel.SetComputeCoreReady(true)
 		}
+		// The first box is from before exec for workflow agents.
+		r.channel.SetCodemode(contract.CodemodeSupport{Session: true, Agents: key != "first"})
 		response := make(chan contract.AgentDispatchResponse, 1)
 		dispatch := func(request context.Context) {
 			answer, p := r.s.AgentDispatch(request, r.owner, req)
@@ -467,6 +469,9 @@ return await agent('read')`).Run
 			}
 			if generation == "" || c.Generation != generation || c.Activation != activation || c.Agent != turn.Key() || hosted.ID != turn.ID || hosted.Conversation.Generation != generation || hosted.Profile.Model != c.Model {
 				t.Fatalf("wrong host binding: %+v turn %+v", c, hosted)
+			}
+			if key == "first" && hosted.Profile.Codemode || key == "fresh" && !hosted.Profile.Codemode {
+				t.Fatalf("%s: codemode %v", key, hosted.Profile.Codemode)
 			}
 			hello, p := r.s.RuntimeHello(ctx, c)
 			if p != nil || !hello.Agent || hello.SearchWeb || hello.Workdir != dir || hello.Harness != contract.HarnessAgy {

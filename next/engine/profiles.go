@@ -604,13 +604,21 @@ func (s *Service) checkHarnessSwitch(ctx context.Context, target store.Session, 
 // codemode says whether a program started now for the session has exec in place of bash and job. Its profile has codemode
 // on, and the box on its channel said that it can run exec, which a box from before codemode does not until it restarts.
 func (s *Service) codemode(session store.Session) bool {
-	handle, ok := s.lookupSession(session.ID)
+	return s.boxCodemode(session.ID).Session && s.profileCodemode(session.Profile)
+}
+
+// agentCodemode says the same for a turn of a workflow agent, which has a profile of its own.
+func (s *Service) agentCodemode(session contract.SessionID, profile contract.ProfileName) bool {
+	return s.boxCodemode(session).Agents && s.profileCodemode(profile)
+}
+
+func (s *Service) boxCodemode(session contract.SessionID) contract.CodemodeSupport {
+	handle, ok := s.lookupSession(session)
 	if !ok {
-		return false
+		return contract.CodemodeSupport{}
 	}
-	can := handle.Channel().Codemode()
-	handle.Unlock()
-	return can && s.profileCodemode(session.Profile)
+	defer handle.Unlock()
+	return handle.Channel().Codemode()
 }
 
 func (s *Service) profileCodemode(name contract.ProfileName) bool {

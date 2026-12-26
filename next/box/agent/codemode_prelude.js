@@ -1,4 +1,4 @@
-(host, emit, names, saved, limit) => async script => {
+(host, emit, names, saved, limit, session) => async script => {
   // Output leaves in order, and the script's outcome waits for it.
   let sent = Promise.resolve();
   const send = item => { sent = sent.then(() => emit(item)); };
@@ -62,9 +62,11 @@
   try {
     const returned = await script({
       tools: guarded(roots.tools, "tools"), dyna: guarded(roots.dyna, "dyna"), mcp: guarded(roots.mcp, "mcp"),
-      ALL_TOOLS: names, text, store, load,
+      ALL_TOOLS: names, text,
+      // A workflow agent's script ends with its call, so it has nothing to notify of, and files do for what it keeps.
+      // Left out here, they also hide the sandbox's own.
+      ...(session ? { store, load, notify: value => send({ kind: "notify", text: show(value) }) } : {}),
       image: value => send({ kind: "image", image: value }),
-      notify: value => send({ kind: "notify", text: show(value) }),
       clock: guard({ now: () => Date.now(), sleep: ms => host({ name: "clock.sleep", args: { ms } }) }, "clock"),
       console: { log: text, info: text, warn: text, error: text, debug: text },
       exit: () => { throw stop; },

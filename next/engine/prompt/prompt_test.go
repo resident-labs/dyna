@@ -50,6 +50,16 @@ func TestAWorkflowAgentIsNotToldToWriteToAnyone(t *testing.T) {
 	}
 }
 
+// With exec, a workflow agent's prompt names it in place of bash, and nothing else changes.
+func TestAWorkflowAgentWithExecIsToldOfIt(t *testing.T) {
+	text := contract.ExecAgentPrompt(CoreAgent)
+	head, _, _ := strings.Cut(CoreAgent, "When you have bash")
+	_, tail, _ := strings.Cut(CoreAgent, "\n\nExchange files with the room")
+	if !strings.HasPrefix(text, head+"Your main tools are read, write, edit and exec.") || !strings.HasSuffix(text, "\n\nExchange files with the room"+tail) || strings.Contains(text, "When you have bash") {
+		t.Fatal(text)
+	}
+}
+
 func TestOnlyAstraIsToldToKeepGoing(t *testing.T) {
 	for id, want := range map[string]bool{"gpt-6.3-astra": true, "gpt-6.1-sol": false, "gpt-6.3": false} {
 		if got := strings.Contains(ModelInstructions(contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: id}), "Keep going"); got != want {

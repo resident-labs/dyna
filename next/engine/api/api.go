@@ -466,7 +466,7 @@ func (a *API) handler(c Caller) http.Handler {
 			return
 		}
 		ctx := contract.WithComputeCoreReady(r.Context(), r.Header.Get(contract.ComputeReadyHeader) == contract.ComputeReadyValue)
-		ctx = contract.WithCodemode(ctx, r.Header.Get(contract.CodemodeHeader) == "on")
+		ctx = contract.WithCodemode(ctx, contract.CodemodeSupport{Session: r.Header.Get(contract.CodemodeHeader) == "on", Agents: r.Header.Get(contract.AgentCodemodeHeader) == "on"})
 		if reason := r.Header.Get(contract.ComputeFailureHeader); reason != "" {
 			reason, err := url.QueryUnescape(reason)
 			if err != nil || len(reason) > 4096 || r.Header.Get(contract.ComputeWorkspaceHeader) == "" {

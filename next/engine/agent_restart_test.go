@@ -38,9 +38,21 @@ func (h *restartAgentHost) Reattach(ctx context.Context, a private.Activation, i
 
 // Keep the compute client and durable store, replace both the socket server and
 // the engine. The same POST must wait through shutdown and reach strict Resume.
+// An agent that started keeps the exec it opened with. One that didn't is sent its turn again, before the box has said
+// that it can run exec, and gets bash.
 func TestAgentDispatchSurvivesEngineRestart(t *testing.T) {
+	t.Run("started", func(t *testing.T) { restartEngineUnderAgent(t, true) })
+	t.Run("pending", func(t *testing.T) { restartEngineUnderAgent(t, false) })
+}
+
+func restartEngineUnderAgent(t *testing.T, started bool) {
 	r, run := capacityRig(t, "")
-	turn := capacityTurn(r, run, "running")
+	r.channel.SetCodemode(contract.CodemodeSupport{Session: true, Agents: true})
+	node := r.nodeStart(run, "running", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+		req.Profile, req.Name = "other", "writer"
+		req.Grant = &contract.Workflow2AgentGrant{Cwd: "/tmp/test"}
+	})
+	turn := contract.AgentTurn{ID: node.Agent, Run: run, Node: "running", Name: "writer", Persist: true, Prompt: "running", Post: true, Tools: contract.AgentTools, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "other"}}
 	req := contract.AgentDispatchRequest{Workspace: "compute", Turn: turn}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -87,15 +99,21 @@ func TestAgentDispatchSurvivesEngineRestart(t *testing.T) {
 	}()
 	select {
 	case m := <-host.messages:
-		if got := m.Body.(contract.AgentTurn); got.ID != turn.ID || got.Prompt != turn.Prompt {
-			t.Fatalf("wrong prompt: %+v", got)
+		if got := m.Body.(contract.AgentTurn); !got.Exec() || got.ID != turn.ID || got.Prompt != turn.Prompt {
+			t.Fatalf("wrong turn: %+v", got)
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
 	binding := <-bindings
-	if _, p := r.s.AgentStarted(ctx, r.owner, contract.AgentStartedRequest{ID: turn.ID, Transcript: "native.jsonl"}); p != nil {
-		t.Fatal(p)
+	start := func() {
+		t.Helper()
+		if _, p := r.s.AgentStarted(ctx, r.owner, contract.AgentStartedRequest{ID: turn.ID, Transcript: "native.jsonl"}); p != nil {
+			t.Fatal(p)
+		}
+	}
+	if started {
+		start()
 	}
 	relay := r.s.relays.relay(turn.ID)
 	stop()
@@ -105,7 +123,7 @@ func TestAgentDispatchSurvivesEngineRestart(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("engine tried to join compute on shutdown")
 	}
-	if a, err := r.st.Agent(ctx, turn.ID); err != nil || a.State != store.AgentRunning || a.Transcript == "" {
+	if a, err := r.st.Agent(ctx, turn.ID); err != nil || a.State != store.AgentRunning || (a.Transcript != "") != started {
 		t.Fatalf("abandoned on shutdown: %+v %v", a, err)
 	}
 	if err := sockets.Close(); err != nil {
@@ -139,6 +157,19 @@ func TestAgentDispatchSurvivesEngineRestart(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	resumes, reattaches := int32(0), int32(1)
+	if !started {
+		resumes, reattaches = 1, 0
+		select {
+		case m := <-host.messages:
+			if got := m.Body.(contract.AgentTurn); got.Exec() || got.ID != turn.ID || got.Prompt != turn.Prompt {
+				t.Fatalf("wrong turn after the restart: %+v", got)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		start()
+	}
 	r.channel.SetComputeCoreReady(true)
 	for _, control := range []contract.AgentControlRequest{{ID: turn.ID, Text: "new input"}, {ID: turn.ID, Stop: true}} {
 		if _, p := r.s.AgentControl(ctx, r.owner, control); p != nil {
@@ -164,7 +195,7 @@ func TestAgentDispatchSurvivesEngineRestart(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if got := <-answer; !reflect.DeepEqual(got, &ended) || host.fresh.Load() != 1 || host.resume.Load() != 0 || host.live.Load() != 1 {
+	if got := <-answer; !reflect.DeepEqual(got, &ended) || host.fresh.Load() != 1 || host.resume.Load() != resumes || host.live.Load() != reattaches {
 		t.Fatalf("answer %+v, starts=%d resumes=%d live-only=%d", got, host.fresh.Load(), host.resume.Load(), host.live.Load())
 	}
 }

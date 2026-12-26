@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 
@@ -47,8 +46,8 @@ type Executor struct {
 	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so task completion and tool call
 	// attribution are bound outside the shell environment and stdout.
 	SessionShell func(turn contract.TurnID, call, root string) (*SessionCallSocket, error)
-	// Script runs a session's exec call. Nil runs none.
-	Script func(context.Context, contract.ToolRequest) contract.ToolResult
+	// Script runs an exec call in its caller's scope. Nil runs none.
+	Script func(context.Context, contract.ToolScope, contract.ToolRequest) contract.ToolResult
 
 	shell *shell.Server
 
@@ -91,13 +90,8 @@ const UnknownTool = "Unknown tool."
 // a transport would: what the caller's context carries, such as its harness's working folder, does not reach the tool. A
 // call whose ctx has ended does nothing.
 func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest) contract.ToolResult {
-	granted := scope.Tools
-	if granted == nil {
-		granted = contract.CoreTools
-	}
-	exec := req.Tool == contract.ExecTool && scope.Tools == nil && e.Script != nil
-	if !exec && !slices.Contains(granted, req.Tool) {
-		return contract.ToolResult{Error: UnknownTool + " Valid tools: " + strings.Join(granted, ", ")}
+	if !scope.Allows(req.Tool) || req.Tool == contract.ExecTool && e.Script == nil {
+		return contract.ToolResult{Error: UnknownTool + " Valid tools: " + strings.Join(scope.Granted(), ", ")}
 	}
 	detached, cancel := context.WithCancel(context.Background())
 	defer context.AfterFunc(ctx, cancel)()
@@ -112,7 +106,7 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 	}
 	switch req.Tool {
 	case contract.ExecTool:
-		return e.Script(ctx, req)
+		return e.Script(ctx, scope, req)
 	case "bash":
 		// An agent's bash is PiG's own, as an agent in the box runs it: it waits for the command, which runs no host and
 		// leaves no job, with the agent's socket and shims ahead of it.

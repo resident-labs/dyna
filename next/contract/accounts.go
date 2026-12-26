@@ -408,8 +408,8 @@ type Profile struct {
 	// same model and one of them is governed. Dyna never picks between such providers itself. Profiles that name a model
 	// must agree on its provider.
 	AccountProvider AccountProvider `json:"accountProvider,omitempty"`
-	// Codemode gives the profile's sessions exec, which runs scripts, in place of bash and job. Nil means true when set;
-	// profile.list always fills it. Workflow agents keep bash either way.
+	// Codemode gives the profile's sessions and its workflow agents that can write exec, which runs scripts, in place of bash
+	// and job. Nil means true when set; profile.list always fills it.
 	Codemode *bool `json:"codemode,omitempty"`
 }
 type ProfileSetRequest struct {

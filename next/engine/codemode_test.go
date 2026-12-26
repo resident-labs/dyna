@@ -51,7 +51,7 @@ func TestExecWaitsForABoxThatCanRunIt(t *testing.T) {
 			t.Fatal(problem)
 		}
 		channel := live.NewChannel(func() {})
-		channel.SetCodemode(can)
+		channel.SetCodemode(contract.CodemodeSupport{Session: can})
 		handle.SetChannel(channel)
 		handle.Unlock()
 	}
@@ -69,8 +69,8 @@ func TestExecWaitsForABoxThatCanRunIt(t *testing.T) {
 		if problem != nil || hello.Codemode != can {
 			t.Fatalf("box can %v: %v %v", can, hello.Codemode, problem)
 		}
-		// Workflow agents keep bash.
-		if s.runtimeTarget(session, "agent", current).binding.Codemode {
+		// This box is from before exec for workflow agents.
+		if s.agentCodemode(session.ID, session.Profile) {
 			t.Fatal("a workflow agent got exec")
 		}
 		if strings.Contains(preamble(), "todo and exec") != can {

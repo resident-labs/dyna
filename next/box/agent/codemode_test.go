@@ -27,6 +27,7 @@ type scriptBox struct {
 	exec    *compute.Executor
 	jobs    *shell.Server
 	dir     string
+	scope   contract.ToolScope
 	mu      sync.Mutex
 	bodies  map[string]string // what the engine got, by path
 	notes   []string
@@ -69,23 +70,30 @@ func newScriptBox(t *testing.T) *scriptBox {
 	})
 	t.Cleanup(b.jobs.Close)
 	b.exec = compute.New(b.jobs)
+	b.scope = contract.ToolScope{Dir: b.dir}
 	calls, err := os.MkdirTemp("", "calls-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(calls) })
-	b.exec.Script = b.codemode(client.sessionShell(calls, nil)).Call
+	go client.Run(t.Context())
+	b.exec.AgentShell = func(ctx context.Context, id contract.AgentID) (string, error) {
+		return client.agentShell(ctx, id, calls, "/shims")
+	}
+	b.exec.Script = (&codemodeTool{files: b.exec.Bind, jobs: b.jobs, socket: client.sessionShell(calls, nil), agentShell: b.exec.AgentShell, agentSocket: func(ctx context.Context, id contract.AgentID) (string, error) {
+		return client.agentSocket(ctx, calls, id)
+	}, storePath: filepath.Join(b.dir, "state", "store.json")}).Call
 	return b
 }
 
-func (b *scriptBox) codemode(socket func(contract.TurnID, string, string) (*compute.SessionCallSocket, error)) *codemodeTool {
-	return &codemodeTool{files: b.exec.Bind(contract.ToolScope{Dir: b.dir}), jobs: b.jobs, socket: socket, dir: b.dir, storePath: filepath.Join(b.dir, "state", "store.json")}
+func (b *scriptBox) call(ctx context.Context, scope contract.ToolScope, code string) contract.ToolResult {
+	args, _ := json.Marshal(map[string]string{"code": code, "title": "Test script"})
+	return b.exec.Call(ctx, scope, contract.ToolRequest{Turn: "turn_1", Call: "call_1", Root: "call_1", Tool: "exec", Args: args})
 }
 
 func (b *scriptBox) run(code string) (string, contract.ToolResult) {
 	b.t.Helper()
-	args, _ := json.Marshal(map[string]string{"code": code, "title": "Test script"})
-	result := b.exec.Call(b.t.Context(), contract.ToolScope{Dir: b.dir}, contract.ToolRequest{Turn: "turn_1", Call: "call_1", Root: "call_1", Tool: "exec", Args: args})
+	result := b.call(b.t.Context(), b.scope, code)
 	if result.Error != "" {
 		b.t.Fatal(result.Error)
 	}
@@ -172,9 +180,9 @@ func TestScriptStore(t *testing.T) {
 	b := newScriptBox(t)
 	b.want(`store("seen", { ids: [1, 2] }); store("gone", 1); store("gone", undefined); text(load("seen").ids.length)`, "2\n")
 	// Another box start reads the same file.
-	b.exec.Script = b.codemode(func(contract.TurnID, string, string) (*compute.SessionCallSocket, error) {
+	b.exec.Script = (&codemodeTool{files: b.exec.Bind, jobs: b.jobs, storePath: filepath.Join(b.dir, "state", "store.json"), socket: func(contract.TurnID, string, string) (*compute.SessionCallSocket, error) {
 		return &compute.SessionCallSocket{Socket: "/nowhere", Seal: func() contract.TurnID { return "" }, Close: func() {}}, nil
-	}).Call
+	}}).Call
 	b.want(`text(load("seen"), load("gone"))`, `{"ids":[1,2]} undefined`)
 	b.want(`try { store("big", "x".repeat(300000)) } catch (e) { text(e) } text(load("big"))`, "store keeps 262144 characters", "undefined")
 }
@@ -285,7 +293,7 @@ func TestScriptFunctionsSayWhatTheyReturn(t *testing.T) {
 			t.Errorf("%s has no answer type", row.Method)
 		}
 	}
-	for _, f := range slices.Concat(dynaFunctions(), workspaceFunctions(stuckFiles{})) {
+	for _, f := range slices.Concat(dynaFunctions(), workspaceFunctions(stuckFiles{}, contract.ToolScope{}), agentDynaFunctions(), workspaceFunctions(stuckFiles{}, contract.ToolScope{Tools: contract.AgentTools})) {
 		if f.Returns == "" || len(f.Returns) > 1000 {
 			t.Errorf("%s returns %q", f.Name, f.Returns)
 		}
@@ -347,11 +355,11 @@ func TestOnlyAStuckScriptIsReported(t *testing.T) {
 			return nil
 		}})
 		dir := t.TempDir()
-		tool := &codemodeTool{files: stuckFiles{}, jobs: jobs, dir: dir, storePath: filepath.Join(dir, "store.json"), socket: func(contract.TurnID, string, string) (*compute.SessionCallSocket, error) {
+		tool := &codemodeTool{files: func(contract.ToolScope) compute.Dispatcher { return stuckFiles{} }, jobs: jobs, storePath: filepath.Join(dir, "store.json"), socket: func(contract.TurnID, string, string) (*compute.SessionCallSocket, error) {
 			return &compute.SessionCallSocket{Socket: "/nowhere", Seal: func() contract.TurnID { return "" }, Close: func() {}}, nil
 		}}
 		args, _ := json.Marshal(map[string]string{"code": `for (let i = 0; i < 6; i++) { await clock.sleep(30 * 60_000); await tools.job({ action: "list" }) } await tools.read({ path: "stuck" })`})
-		if result := tool.Call(t.Context(), contract.ToolRequest{Turn: "t", Call: "c", Root: "c", Tool: "exec", Args: args}); result.Error != "" {
+		if result := tool.Call(t.Context(), contract.ToolScope{Dir: dir}, contract.ToolRequest{Turn: "t", Call: "c", Root: "c", Tool: "exec", Args: args}); result.Error != "" {
 			t.Fatal(result.Error)
 		}
 		time.Sleep(178 * time.Minute)
