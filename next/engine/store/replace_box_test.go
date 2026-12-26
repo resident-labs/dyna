@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 )
 
 const replacementHosts = `INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('old','','ready',8,8589934592,107374182400,0),('prior','','ready',8,8589934592,107374182400,0),('new','user@new','ready',8,8589934592,107374182400,0);
@@ -100,6 +102,55 @@ func TestReplacementRetainsAllAllocationsAcrossReopen(t *testing.T) {
 		if err := s.Read().QueryRow(q).Scan(&ok); err != nil || !ok {
 			t.Errorf("%s: %v %v", q, ok, err)
 		}
+	}
+}
+
+func TestReplacementKeepsParkedConversationOnNewWorkspace(t *testing.T) {
+	r := newHandoffRig(t)
+	if _, err := r.s.writer.Exec(replacementHosts); err != nil {
+		t.Fatal(err)
+	}
+	r.computeHello("old-workspace")
+	activation := r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)
+	binding := ConversationBinding{Model: contract.ModelChoice{ID: "model"}, Harness: contract.HarnessPig, Activation: activation}
+	r.owner("start")
+	first, _ := r.dispatch("first", binding, false)
+	worker := private.Conversation{Session: "s", Room: "r", Workspace: first.Workspace, Generation: first.Generation, Activation: activation, Model: first.Model}
+	if claim, err := r.s.ClaimWorker(r.ctx, worker, first.Turn); err != nil || !claim.Fresh {
+		t.Fatalf("first claim: %+v %v", claim, err)
+	}
+	if _, err := r.s.writer.Exec("UPDATE boxes SET state='stopped'"); err != nil {
+		t.Fatal(err)
+	}
+	old := restartSnapshot(t, r.s, "s")
+	if _, _, err := r.s.PlanBoxReplacement(r.ctx, old, "new"); !errors.Is(err, ErrReplacementRuntime) {
+		t.Fatalf("open turn: %v", err)
+	}
+	r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	plan, ok, err := r.s.PlanBoxReplacement(r.ctx, old, "new")
+	if err != nil || !ok {
+		t.Fatalf("parked worker: %+v %v", plan, err)
+	}
+	if ok, err := replaceFixture(t, r.s, plan, "fresh"); err != nil || !ok {
+		t.Fatalf("commit: %v %v", ok, err)
+	}
+	if _, err := r.s.writer.Exec("UPDATE boxes SET state='ready' WHERE id='fresh'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.NoteBoxHello(r.ctx, "fresh", contract.BoxHelloRequest{ComputeOnly: true, Conversations: true, Workspace: "new-workspace"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	r.owner("continue")
+	next, _ := r.dispatch("next", binding, false)
+	if next.Generation != first.Generation || next.Workspace != "new-workspace" {
+		t.Fatalf("next conversation: %+v", next)
+	}
+	if _, err := r.s.ClaimWorker(r.ctx, worker, next.Turn); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("old workspace: %v", err)
+	}
+	worker.Workspace = next.Workspace
+	if claim, err := r.s.ClaimWorker(r.ctx, worker, next.Turn); err != nil || claim.Fresh || claim.Pending != next.Turn {
+		t.Fatalf("resume claim: %+v %v", claim, err)
 	}
 }
 
