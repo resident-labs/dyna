@@ -93,7 +93,7 @@ try {
   assert.equal(await page.locator('aside[aria-label="Voice call"] details').getAttribute('open'), null);
   await page.screenshot({ path: output + '/real-room-1440-dark.png' });
   assert.equal(await page.getByRole('button', { name: 'Close voice call' }).count(), 0);
-  await page.getByRole('button', { name: 'Call', exact: true }).click();
+  await page.getByRole('button', { name: 'In call', exact: true }).click();
   assert.equal(await page.locator('aside[aria-label="Voice call"]').evaluate(el => el === document.activeElement), true);
   const desktopComposer = await page.locator('.composer').boundingBox();
   const desktopWidget = await page.locator('aside[aria-label="Voice call"]').boundingBox();
