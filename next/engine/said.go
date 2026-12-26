@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,9 @@ type said struct {
 	text    string
 	working bool // the message calls a tool, so the turn goes on after it
 	input   bool
+	// delivery is the input's own, and answers is the owner's message that this one answers.
+	delivery contract.DeliverySeq
+	answers  contract.EventID
 }
 
 // parseSaid reads one transcript record. A message that failed, was stopped or was cut off is not one the agent finished.
@@ -35,8 +39,8 @@ func parseSaid(line []byte) (said, bool) {
 	var entry struct {
 		Type, ID string
 		Message  struct {
-			Role, StopReason string
-			Content          json.RawMessage
+			Role, StopReason, DeliveryID string
+			Content                      json.RawMessage
 		}
 	}
 	if json.Unmarshal(line, &entry) != nil || entry.Type != "message" {
@@ -44,6 +48,9 @@ func parseSaid(line []byte) (said, bool) {
 	}
 	m := said{id: entry.ID, input: entry.Message.Role == "user"}
 	if m.input {
+		if id, err := strconv.ParseInt(entry.Message.DeliveryID, 10, 64); err == nil {
+			m.delivery = contract.DeliverySeq(id)
+		}
 		return m, true
 	}
 	var blocks []struct{ Type, Text string }
@@ -61,17 +68,29 @@ func parseSaid(line []byte) (said, bool) {
 type unsent struct {
 	turn contract.TurnID
 	said said
+	// asked is the owner's message in the feed that the turn's next text answers.
+	asked contract.EventID
 }
 
 // next sends what m shows to be a message in the middle of a turn: m itself when it calls a tool, and the one held before
-// it, since the turn went on. Any other m is held.
-func (u *unsent) next(turn contract.TurnID, m said, send func(said)) {
+// it, since the turn went on. Any other m is held. The first text after a message of the owner's answers it, and a message
+// that only calls tools does not.
+func (u *unsent) next(turn contract.TurnID, m said, asked func(contract.DeliverySeq) (contract.EventID, bool), send func(said)) {
 	if u.turn == turn && u.said.text != "" {
 		send(u.said)
 	}
-	*u = unsent{turn: turn}
+	if u.turn != turn {
+		u.asked = ""
+	}
+	*u = unsent{turn: turn, asked: u.asked}
+	if m.text != "" {
+		m.answers, u.asked = u.asked, ""
+	}
 	switch {
 	case m.input:
+		if id, ok := asked(m.delivery); ok {
+			u.asked = id
+		}
 	case m.working:
 		send(m)
 	default:
@@ -105,21 +124,31 @@ func (s *Service) deliverSaid(ctx context.Context, session store.Session, path s
 		if slices.ContainsFunc(ranges, func(r store.TranscriptTurnRange) bool {
 			return r.Path == path && r.Start <= m.start && (r.End == nil || m.start < *r.End)
 		}) {
-			held.next(turn, m, func(m said) { s.say(ctx, session, turn, m) })
+			s.sayNext(ctx, session, turn, held, m)
 		}
 	}
 	return nil
 }
 
+func (s *Service) sayNext(ctx context.Context, session store.Session, turn contract.TurnID, held *unsent, m said) {
+	held.next(turn, m, func(delivery contract.DeliverySeq) (contract.EventID, bool) {
+		id, ok, err := s.store.AskedMidTurn(ctx, session.ID, turn, delivery)
+		if err != nil {
+			log.Printf("input %d of %s: %v", delivery, session.ID, err)
+		}
+		return id, ok
+	}, func(m said) { s.say(ctx, session, turn, m) })
+}
+
 // finishSaid sends what the ending turn said and deliverSaid could not, such as over an engine restart, and returns the
 // turn's last message. Each message is posted once, whoever sends it.
-func (s *Service) finishSaid(ctx context.Context, session store.Session, turn contract.TurnID) (string, error) {
+func (s *Service) finishSaid(ctx context.Context, session store.Session, turn contract.TurnID) (said, error) {
 	if open, err := s.store.OpenTurn(ctx, session.ID); err != nil || open != turn {
-		return "", err
+		return said{}, err
 	}
 	ranges, err := s.store.TranscriptTurnRanges(ctx, session.ID, turn)
 	if err != nil {
-		return "", err
+		return said{}, err
 	}
 	var held unsent
 	for _, r := range ranges {
@@ -128,7 +157,7 @@ func (s *Service) finishSaid(ctx context.Context, session store.Session, turn co
 		}
 		end, err := s.store.TranscriptOffset(ctx, session.ID, r.Path)
 		if err != nil {
-			return "", err
+			return said{}, err
 		}
 		if r.End != nil {
 			end = *r.End
@@ -138,7 +167,7 @@ func (s *Service) finishSaid(ctx context.Context, session store.Session, turn co
 			continue
 		}
 		if err != nil {
-			return "", err
+			return said{}, err
 		}
 		reader := bufio.NewReader(io.NewSectionReader(file, r.Start, end-r.Start))
 		for err == nil {
@@ -151,25 +180,26 @@ func (s *Service) finishSaid(ctx context.Context, session store.Session, turn co
 				continue
 			}
 			if m, ok := parseSaid(line); ok {
-				held.next(turn, m, func(m said) { s.say(ctx, session, turn, m) })
+				s.sayNext(ctx, session, turn, &held, m)
 			}
 		}
 		file.Close()
 		if err != io.EOF {
-			return "", err
+			return said{}, err
 		}
 	}
-	return held.said.text, nil
+	return held.said, nil
 }
 
-// say posts a message to the agents it names, as dyna post would. Its place in the transcript is the post's client ID.
+// say posts a message to the agents it names, as dyna post would, and to the feed when it answers the owner there. Its place
+// in the transcript is the post's client ID.
 func (s *Service) say(ctx context.Context, session store.Session, turn contract.TurnID, m said) {
-	mentions, user, err := s.reached(ctx, session, turn, m.text)
+	mentions, user, err := s.reached(ctx, session, turn, m)
 	if err != nil {
 		log.Printf("message %s of %s: %v", m.id, session.ID, err)
 		return
 	}
-	if len(mentions) == 0 && !user {
+	if len(mentions) == 0 && !user && m.answers == "" {
 		return
 	}
 	var names []string
@@ -179,8 +209,11 @@ func (s *Service) say(ctx context.Context, session store.Session, turn contract.
 	if user {
 		names = append(names, "user")
 	}
-	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}
-	if _, problem := s.Post(ctx, caller, contract.PostRequest{Room: session.Room, Text: m.text, Mentions: names, ClientID: store.SaidPrefix + string(turn) + ":" + m.id, Said: true}); problem != nil {
+	req := contract.PostRequest{Room: session.Room, Text: m.text, Mentions: names, ClientID: store.SaidPrefix + string(turn) + ":" + m.id, Said: true}
+	if m.answers != "" {
+		req.ReplyTo, req.Home.Kind = m.answers, contract.ConversationFeed
+	}
+	if _, problem := s.Post(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}, req); problem != nil {
 		log.Printf("message %s of %s: %s", m.id, session.ID, problem.Message)
 	}
 }
@@ -272,9 +305,10 @@ func (s *Service) roomNamed(ctx context.Context, own contract.RoomID, mention st
 }
 
 // reached is whom a message of a turn goes to. A turn that reads Discord names nobody: its text answers people outside, whose
-// words it may repeat. A name outside the agent's chain of command gets a notice, one in a turn, which starts no turn.
-func (s *Service) reached(ctx context.Context, session store.Session, turn contract.TurnID, text string) ([]mention, bool, error) {
-	mentions, user, err := s.named(ctx, session, text)
+// words it may repeat. An answer to the owner stays in this room. A name it doesn't reach gets a notice, one in a turn, which
+// starts no turn.
+func (s *Service) reached(ctx context.Context, session store.Session, turn contract.TurnID, m said) ([]mention, bool, error) {
+	mentions, user, err := s.named(ctx, session, m.text)
 	if err != nil || len(mentions) == 0 && !user {
 		return nil, false, err
 	}
@@ -282,8 +316,12 @@ func (s *Service) reached(ctx context.Context, session store.Session, turn contr
 		return nil, false, err
 	}
 	var reached []mention
-	var refused []string
+	var refused, kept []string
 	for _, to := range mentions {
+		if to.room != "" && m.answers != "" {
+			kept = append(kept, "@"+to.name)
+			continue
+		}
 		// Only a member writes to another room.
 		ok := to.room == "" || session.Root
 		for _, id := range to.sessions {
@@ -299,10 +337,17 @@ func (s *Service) reached(ctx context.Context, session store.Session, turn contr
 			refused = append(refused, "@"+to.name)
 		}
 	}
-	if len(refused) == 0 {
+	var notes []string
+	if len(refused) > 0 {
+		notes = append(notes, "Your message didn't go to "+strings.Join(refused, " and ")+": "+s.store.OutsideChain(ctx, session.ID).Error())
+	}
+	if len(kept) > 0 {
+		notes = append(notes, "Your message didn't go to "+strings.Join(kept, " and ")+", because it answers the user, and that stays in this room. Write to another room in a message of its own.")
+	}
+	if len(notes) == 0 {
 		return reached, user, nil
 	}
-	notice := "Your message didn't go to " + strings.Join(refused, " and ") + ": " + s.store.OutsideChain(ctx, session.ID).Error()
+	notice := strings.Join(notes, "\n")
 	event, err := s.engineEvent(session.Room, contract.SessionNotice{Session: session.ID, Text: notice, ClientID: "unreached:" + string(turn)})
 	if err != nil {
 		return nil, false, err
@@ -311,7 +356,7 @@ func (s *Service) reached(ctx context.Context, session store.Session, turn contr
 }
 
 // namedReplies are the replies that take a turn's last message also to whom it names.
-func (s *Service) namedReplies(ctx context.Context, session store.Session, turn contract.TurnID, last string) ([]contract.FinalReply, error) {
+func (s *Service) namedReplies(ctx context.Context, session store.Session, turn contract.TurnID, last said) ([]contract.FinalReply, error) {
 	mentions, user, err := s.reached(ctx, session, turn, last)
 	if err != nil {
 		return nil, err
@@ -328,7 +373,7 @@ func (s *Service) namedReplies(ctx context.Context, session store.Session, turn 
 	}
 	if len(rooms) > 0 {
 		caller := contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}
-		if _, problem := s.Post(ctx, caller, contract.PostRequest{Room: session.Room, Text: last, Mentions: rooms, ClientID: store.SaidPrefix + string(turn) + ":last", Said: true}); problem != nil {
+		if _, problem := s.Post(ctx, caller, contract.PostRequest{Room: session.Room, Text: last.text, Mentions: rooms, ClientID: store.SaidPrefix + string(turn) + ":last", Said: true}); problem != nil {
 			log.Printf("last message of %s to %v: %s", session.ID, rooms, problem.Message)
 		}
 	}

@@ -171,10 +171,12 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     }
     if (event.type === "post.created") {
       const mentions = event.body.mentions ?? [];
-      const replied = (carried.get(event.id) ?? []).filter(target => !mentions.some(mention => sameAuthor(mention, target)));
+      // An answer to the owner's message in the middle of a turn is addressed to the owner, like a final reply.
+      const asker = event.from.kind === "session" ? byId.get(event.body.replyTo ?? "")?.from : undefined;
+      const to = [...mentions, ...carried.get(event.id) ?? [], ...asker?.kind === "owner" ? [asker] : []];
       if (sameHome(event.body.home, home)) {
         for (const turn of turns.values()) if (turn.session === event.from.session) turn.posted = true;
-        post(`p${event.seq}`, event.seq, event.from, event.at, event.body.text, event.body.attachments ?? [], [...mentions, ...replied], undefined, event.body.source, undefined, event.body.data, event.body.dataAttachment, event.body.via);
+        post(`p${event.seq}`, event.seq, event.from, event.at, event.body.text, event.body.attachments ?? [], to.filter((target, i) => to.findIndex(other => sameAuthor(other, target)) === i), undefined, event.body.source, undefined, event.body.data, event.body.dataAttachment, event.body.via);
       }
       continue;
     }

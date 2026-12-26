@@ -14,6 +14,18 @@ const ownerConversationQuery = `SELECT d.reply_home FROM turns t CROSS JOIN deli
 	WHERE d.to_kind=? AND d.to_id=? AND t.session=? AND t.ended_at IS NULL AND d.reply_kind=? AND d.reply_target_kind=?
 	ORDER BY d.seq DESC LIMIT 1`
 
+// AskedMidTurn reports whether a delivery is a message that the owner wrote after the session's turn began. The ID is the
+// message's in the feed, and empty in a DM, where the owner sees everything the session writes.
+func (s *Store) AskedMidTurn(ctx context.Context, session contract.SessionID, turn contract.TurnID, delivery contract.DeliverySeq) (id contract.EventID, ok bool, err error) {
+	err = s.Read().QueryRowContext(ctx, `SELECT CASE d.surface WHEN ?1 THEN e.id ELSE '' END FROM deliveries d JOIN events e ON e.seq=d.seq JOIN turns t ON t.id=d.turn
+		WHERE d.to_kind=?2 AND d.to_id=?3 AND d.seq=?4 AND d.turn=?5 AND d.seq>t.started_seq AND e.from_kind=?6 AND e.type='post.created'`,
+		contract.SurfaceFeed, contract.PrincipalSession, session, delivery, turn, contract.PrincipalOwner).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return id, err == nil, err
+}
+
 // OwnerConversation is where a session's post to the owner goes when it names no home: the home of the final reply its
 // open turn owes the owner, else wherever the owner last wrote to it, else the feed. It reads deliveries and stores nothing.
 func (s *Store) OwnerConversation(ctx context.Context, session contract.SessionID) (contract.Conversation, error) {

@@ -236,6 +236,13 @@ test("a post that carried a final reply names the reply's target once", () => {
   assert.deepEqual(feedRows([posted], { kind: "feed" }).map(item => item.kind === "post" && item.to), [[parent]]);
 });
 
+test("an answer to the owner's message in the middle of a turn is addressed to the owner", () => {
+  const owner: Principal = { kind: "owner" }, helper: Principal = { kind: "session", session: "h" }, feed = { kind: "feed" } as const;
+  const asked = event(1, { type: "post.created", body: { text: "No glitches", home: feed } }, owner);
+  const answer = event(2, { type: "post.created", body: { text: "Good to hear", home: feed, replyTo: asked.id, mentions: [helper] } }, { kind: "session", session: "l" });
+  assert.deepEqual(feedRows([asked, answer], feed).flatMap(row => row.kind === "post" ? [row.to] : []), [[], [helper, owner]]);
+});
+
 test("a turn that ended on a post in the feed adds no empty answer to the DM that asked", () => {
   const owner: Principal = { kind: "owner" };
   const posted = event(1, { type: "post.created", body: { text: "Report", home: { kind: "feed" } } }, { kind: "session", session: "l" });

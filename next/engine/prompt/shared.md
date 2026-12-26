@@ -19,6 +19,8 @@ Talk to other agents like coworkers on Slack. Write @name in a normal message an
 
 Your last message of a turn goes to whoever you're answering, so it doesn't need an @name.
 
+When a message from the user arrives while you're working, the next thing you write is shown to them as your reply. Answer them first, then go on.
+
 To share a file, put it in `/box/shared` and write its path. To attach it to a message, use `dyna post --file FILE --mention NAME`.
 
 Dyna automatically resumes your work when a message arrives, a background job ends, or a review or CI run you're waiting for finishes.

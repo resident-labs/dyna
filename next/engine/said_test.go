@@ -22,6 +22,7 @@ type talk struct {
 	turn   contract.TurnID
 	input  contract.DeliverySeq
 	sent   string
+	steers <-chan contract.BoxMessage
 }
 
 func startTalk(t *testing.T, s *Service, ctx context.Context, room contract.RoomID, session contract.SessionID) *talk {
@@ -32,6 +33,7 @@ func startTalk(t *testing.T, s *Service, ctx context.Context, room contract.Room
 	if problem != nil {
 		t.Fatal(problem)
 	}
+	k.steers = channel
 	start := (<-channel).Body.(contract.TurnStart)
 	k.turn, k.input = start.Turn, start.Inputs[0].Delivery
 	k.read()
@@ -246,6 +248,127 @@ func TestAPostsTextMentionsLikeTheFlag(t *testing.T) {
 		}
 	}
 	k.wants(helper, "@helper hi", "@helper both")
+}
+
+// owner posts as the owner while the turn runs, and the agent reads it.
+func (k *talk) owner(text string, home contract.Conversation) contract.EventID {
+	k.t.Helper()
+	posted, problem := k.s.Post(k.ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.PostRequest{Room: k.room, Text: text, Home: home})
+	if problem != nil {
+		k.t.Fatal(problem)
+	}
+	steer, ok := (<-k.steers).Body.(contract.TurnSteer)
+	if !ok || steer.Input.Delivery != contract.DeliverySeq(posted.Seq) {
+		k.t.Fatalf("steer %+v", steer)
+	}
+	k.input = steer.Input.Delivery
+	k.read()
+	return posted.Event
+}
+
+// answered wants the agent's posts, each as "text > the message it answers".
+func (k *talk) answered(want ...string) {
+	k.t.Helper()
+	var got []string
+	for _, event := range eventsOf[contract.PostCreated](k.t, k.s, k.ctx, k.room) {
+		if strings.HasPrefix(event.ClientID, "said:") {
+			if event.Home.Kind != contract.ConversationFeed {
+				k.t.Fatalf("posted in %+v", event.Home)
+			}
+			got = append(got, event.Text+" > "+string(event.ReplyTo))
+		}
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		k.t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func rootTalk(t *testing.T) *talk {
+	t.Helper()
+	s, room, root, ctx := setupRoot(t)
+	if _, problem := s.Post(ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.PostRequest{Room: room, Text: "Please build it."}); problem != nil {
+		t.Fatal(problem)
+	}
+	return startTalk(t, s, ctx, room, root)
+}
+
+// The owner writes in the feed while an agent works, and the answer shows there right away.
+func TestTheOwnersMessageInATurnGetsItsAnswerInTheFeed(t *testing.T) {
+	feed := contract.Conversation{Kind: contract.ConversationFeed}
+	k := rootTalk(t)
+	k.say("m1", "I'll look.", "toolUse", true)
+	k.answered()
+	first := k.owner("No glitches so far.", feed)
+	k.say("m2", "", "toolUse", true)
+	k.answered()
+	k.say("m3", "Good to hear.", "toolUse", true)
+	k.answered("Good to hear. > " + string(first))
+	k.say("m4", "Now the tests.", "toolUse", true)
+
+	// Two messages read together get one answer, to the newest. A text the turn goes on after counts too.
+	k.owner("One more thing.", feed)
+	second := k.owner("Use the small one.", feed)
+	k.say("m5", "@user will do.", "stop", false)
+	k.read()
+	want := []string{"Good to hear. > " + string(first), "@user will do. > " + string(second)}
+	k.answered(want...)
+
+	// The turn's last message is posted once, as its end.
+	k.owner("Done?", feed)
+	k.say("m6", "All done.", "stop", false)
+	ended := k.end(contract.TurnCompleted, "All done.")
+	if len(ended.Replies) != 1 || ended.Replies[0].Posted != "" {
+		t.Fatalf("replies %+v", ended.Replies)
+	}
+	k.answered(want...)
+}
+
+func TestAnAnswerInADMStaysThere(t *testing.T) {
+	k := rootTalk(t)
+	k.owner("In the feed.", contract.Conversation{Kind: contract.ConversationFeed})
+	k.owner("Just for you.", contract.Conversation{Kind: contract.ConversationDM, Session: k.caller.Session})
+	k.say("m1", "Between us.", "toolUse", true)
+	k.say("m2", "Going on.", "toolUse", true)
+	k.end(contract.TurnCompleted, "Done.")
+	k.answered()
+}
+
+func TestAnAnswerArrivesOnceOverARestart(t *testing.T) {
+	feed := contract.Conversation{Kind: contract.ConversationFeed}
+	k := rootTalk(t)
+	first := k.owner("One.", feed)
+	k.say("m1", "Answer one.", "toolUse", true)
+	second := k.owner("Two.", feed)
+	k.s.unsent = nil // the engine restarts and forgets that the owner waits
+	k.say("m2", "Answer two.", "toolUse", true)
+	k.say("m3", "Done.", "stop", false)
+	k.end(contract.TurnCompleted, "Done.")
+	k.answered("Answer one. > "+string(first), "Answer two. > "+string(second))
+}
+
+// An answer that names others is still one post, and never goes to another room.
+func TestAnAnswerThatNamesOthersIsOnePost(t *testing.T) {
+	r := setupCouncil(t)
+	tools, _ := r.other("tools")
+	r.post(ari, contract.PostRequest{Text: "Please build it.", Mentions: []string{r.session(r.a).Name}})
+	k := startTalk(t, r.s, r.ctx, r.room, r.a)
+	posted, problem := r.s.Post(r.ctx, ari, contract.PostRequest{Room: r.room, Text: "Who looks at it?", Mentions: []string{r.session(r.a).Name}})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	k.input = (<-k.steers).Body.(contract.TurnSteer).Input.Delivery
+	k.read()
+	text := "@" + r.session(r.b).Name + " does, and @tools knows. @user"
+	k.say("m1", text, "toolUse", true)
+	k.answered(text + " > " + string(posted.Event))
+	k.wants(r.b, text)
+	if _, texts := r.got(tools); len(texts) != 0 {
+		t.Fatalf("the other room got %q", texts)
+	}
+	notices := eventsOf[contract.SessionNotice](t, r.s, r.ctx, r.room)
+	if len(notices) != 1 || !strings.Contains(notices[0].Text, "@tools") {
+		t.Fatalf("notices %+v", notices)
+	}
 }
 
 // A message on the way to the answer doesn't stand for it, so the feed shows both.
