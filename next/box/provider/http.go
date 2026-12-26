@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"sync"
@@ -26,10 +27,16 @@ func ClientLink(ctx context.Context, conn net.Conn) (*ClientConnection, error) {
 	return &ClientConnection{c}, nil
 }
 
+// ErrLinkLost distinguishes a broken connection from the worker canceling
+// one HTTP/2 request on an otherwise live connection.
+var ErrLinkLost = errors.New("worker link lost")
+
 // ServeLink serves this one connection until the link closes. The HTTP server
 // needs a Listener, not a network address or a second accepted connection.
 func ServeLink(ctx context.Context, conn net.Conn, handler http.Handler) {
-	l := &linkListener{Conn: conn, closed: make(chan struct{})}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	l := &linkListener{Conn: conn, closed: make(chan struct{}), cancel: cancel}
 	receipts := &modelReceipts{next: handler, pending: make(map[string]func())}
 	defer receipts.close()
 	s := http.Server{Handler: receipts, Protocols: protocols(), BaseContext: func(net.Listener) context.Context { return ctx }}
@@ -38,9 +45,27 @@ func ServeLink(ctx context.Context, conn net.Conn, handler http.Handler) {
 
 type linkListener struct {
 	net.Conn
+	cancel   context.CancelCauseFunc
 	accepted bool
 	closed   chan struct{}
 	once     sync.Once
+}
+
+// Mark the loss before net/http sees the error and cancels every stream.
+func (l *linkListener) Read(p []byte) (int, error) {
+	n, err := l.Conn.Read(p)
+	if err != nil {
+		l.cancel(ErrLinkLost)
+	}
+	return n, err
+}
+
+func (l *linkListener) Write(p []byte) (int, error) {
+	n, err := l.Conn.Write(p)
+	if err != nil {
+		l.cancel(ErrLinkLost)
+	}
+	return n, err
 }
 
 func (l *linkListener) Addr() net.Addr { return l.LocalAddr() }

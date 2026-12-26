@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/live"
@@ -51,15 +52,6 @@ func (q *computeQueue) add(p *computePending) {
 	q.made++
 	p.made = q.made
 	q.pending[p.call.ID] = p
-}
-
-// retire takes a call out of the queue, so it never goes out again. A tool call that may have reached the box is followed
-// by a cancel: it stops waiting there, as a stopped turn's does, and one that never arrived never runs.
-func (q *computeQueue) retire(p *computePending) {
-	delete(q.pending, p.call.ID)
-	if p.sent != nil && p.call.Tool != nil {
-		q.add(&computePending{call: contract.ComputeCall{ID: "compute_" + rand.Text(), Workspace: p.call.Workspace, Scope: p.call.Scope, Turn: p.call.Turn, Cancel: p.call.Tool.Call}})
-	}
 }
 
 // queue is the session's queue, made when the session has none: only a call made for a live session makes one. The caller
@@ -166,7 +158,7 @@ func (s *Service) compute(ctx context.Context, session contract.SessionID, call 
 		case answer := <-p.answer:
 			return answer, answer.Error
 		case <-ctx.Done():
-			if answer, answered, _ := s.retireCompute(session, p); answered {
+			if answer, answered, _ := s.retireCompute(ctx, session, p); answered {
 				return answer, answer.Error
 			}
 			return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrUnavailable, Message: "the call was abandoned: " + ctx.Err().Error()}
@@ -181,7 +173,7 @@ func (s *Service) compute(ctx context.Context, session contract.SessionID, call 
 			if now.Sub(away) < computeLost {
 				continue
 			}
-			answer, answered, sent := s.retireCompute(session, p)
+			answer, answered, sent := s.retireCompute(ctx, session, p)
 			switch {
 			case answered:
 				return answer, answer.Error
@@ -231,7 +223,7 @@ func (s *Service) endCompute(session contract.SessionID, turn contract.TurnID) {
 
 // retireCompute takes a call its caller stops waiting for out of the queue. It reports the answer when one came first, and
 // otherwise whether the call went out. A cancel it leaves goes to the connected box now, or to the next.
-func (s *Service) retireCompute(session contract.SessionID, p *computePending) (answer contract.ComputeAnswerRequest, answered, sent bool) {
+func (s *Service) retireCompute(ctx context.Context, session contract.SessionID, p *computePending) (answer contract.ComputeAnswerRequest, answered, sent bool) {
 	s.computeCalls.mu.Lock()
 	q := s.computeCalls.sessions[session]
 	if q == nil || q.pending[p.call.ID] != p {
@@ -239,7 +231,13 @@ func (s *Service) retireCompute(session contract.SessionID, p *computePending) (
 		return <-p.answer, true, true
 	}
 	sent = p.sent != nil
-	q.retire(p)
+	delete(q.pending, p.call.ID)
+	// A lost link abandons this request, not the worker's call. Its next
+	// request joins the same call in the box. Stopping a turn still cancels
+	// the call here or when the box seals the turn.
+	if sent && p.call.Tool != nil && context.Cause(ctx) != provider.ErrLinkLost {
+		q.add(&computePending{call: contract.ComputeCall{ID: "compute_" + rand.Text(), Workspace: p.call.Workspace, Scope: p.call.Scope, Turn: p.call.Turn, Cancel: p.call.Tool.Call}})
+	}
 	s.computeCalls.mu.Unlock()
 	if handle, ok := s.lookupSession(session); ok {
 		if channel := handle.Channel(); channel != nil {
