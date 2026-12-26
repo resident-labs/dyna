@@ -249,6 +249,9 @@ func parseExec(raw json.RawMessage, agent bool) (execArgs, error) {
 	case agent && args.Host != "":
 		return args, errors.New("a workflow agent's command runs in its own box, so it takes no host")
 	}
+	if !command {
+		args.Command = "" // a blank one beside code is none
+	}
 	return args, nil
 }
 

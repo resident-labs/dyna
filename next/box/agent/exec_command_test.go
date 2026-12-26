@@ -141,6 +141,23 @@ func TestExecRefusesWhatItCannotRun(t *testing.T) {
 	}
 }
 
+// Some models fill in every field, so a blank one is one not given.
+func TestExecTakesABlankFieldAsNone(t *testing.T) {
+	for _, agent := range []bool{false, true} {
+		b := newScriptBox(t).forAgent(agent)
+		for _, box := range []compute.Dispatcher{b.exec.Bind(b.scope), olderBox{b.exec.Bind(b.scope)}} {
+			for want, args := range map[string]map[string]any{
+				"script ran":  {"command": " \n", "code": `text("script ran")`, "host": "", "cwd": "", "timeout": 0},
+				"command ran": {"command": "echo command ran", "code": " \n", "host": "", "cwd": "", "timeout": 0},
+			} {
+				if text, failed := sendTo(t, box, agent, args); failed || !strings.HasPrefix(text, want+"\n") {
+					t.Errorf("agent %v, %T: %v %s", agent, box, failed, text)
+				}
+			}
+		}
+	}
+}
+
 // Only a script that stops parsing after a template string began gets the hint, and it keeps the parser's message.
 func TestScriptThatEndsItsStringEarly(t *testing.T) {
 	b := newScriptBox(t)
