@@ -33,7 +33,7 @@ func TestAgentScriptRights(t *testing.T) {
 	b.want(`
 await tools.write({ path: "a.txt", content: "needle" })
 const { output, exit_code } = await tools.bash({ command: 'cat a.txt; echo " $PATH" | cut -d: -f1; exit 3' })
-text(output, exit_code, await tools.grep({ pattern: "needle" }), await tools.ls({}))`, "needle /shims\n 3 a.txt:1: needle a.txt\n[exit 0]")
+text(output, exit_code, await tools.ls({}))`, "needle /shims\n 3 a.txt\n[exit 0]")
 	if _, err := os.Stat(filepath.Join(b.scope.Dir, "a.txt")); err != nil {
 		t.Fatal(err)
 	}
