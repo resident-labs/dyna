@@ -397,8 +397,9 @@
   let key = $derived(`${room}/${session ?? ""}`);
   // Pausing stops new turns in the room; attention keeps the state current from the stream.
   let paused = $derived(attention.rooms.get(room ?? "")?.paused ?? false);
-  // The oldest open question stays in reach above the message box, however far the conversation has moved on.
-  let questions = $derived(store?.pendingQuestions(session) ?? []);
+  // The oldest open question stays in reach above the message box, however far the room has moved on. A session's own page
+  // already ends with its question.
+  let questions = $derived(store?.pendingQuestions() ?? []);
   let question = $derived(questions[0]);
   let deleting = $derived(attention.rooms.get(room ?? "")?.deleting ?? false);
   // The room whose last pause or resume failed, so another room keeps its own line.
@@ -943,9 +944,9 @@
       {:else}<p class="empty">This room is not available. <button type="button" class="retry" onclick={reopen}>Try again</button></p>{/if}
     </div>
     {#if room && !unavailable && !closed}
-      {#if question && section !== "requests"}<button type="button" class="asked" onclick={() => { section = "requests"; }}>
+      {#if question && !session && section !== "requests"}<button type="button" class="asked" onclick={() => { section = "requests"; }}>
         <span><strong>{store?.names.get(question.session) ?? "A closed session"}</strong> asks: {question.text.replace(/\*\*|`/g, "")}</span>
-        {#if questions.length > 1}<span class="more">+{questions.length - 1} more</span>{/if}<span class="answer">Answer</span></button>{/if}
+        {#if questions.length > 1}<span class="more">+{questions.length - 1} more</span>{/if}<span class="answer">{attention.can("operate") ? "Answer" : "View"}</span></button>{/if}
       {#if deleting}<p class="paused" role="status"><span>This room is being deleted.</span></p>
       {:else if paused || pauseFailed === room}<p class="paused" role="status"><span>{pauseFailed === room ? "The room did not change." : "Room paused. No session starts a new turn."}</span>
         {#if attention.can("operate")}<button type="button" class="retry" onclick={pause}>{pauseFailed === room ? "Try again" : "Resume"}</button>{/if}</p>{/if}

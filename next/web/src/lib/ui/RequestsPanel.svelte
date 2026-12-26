@@ -1,6 +1,6 @@
 <script lang="ts">
   import { needsOwner } from "../room.svelte.ts";
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { requestDecision } from "../request-decision.ts";
   import { hue } from "../identity.ts";
   import { byExpiry, closedSession, fromNow } from "../feed.ts";
@@ -59,6 +59,8 @@
   }
   $effect(() => {
     void current; void expanded; void moreGroups;
+    // Questions sit above the approvals, so the panel opens on them and scrolls once a key picks an approval.
+    if (!chosen && untrack(() => questions.length)) return;
     void tick().then(() => element?.querySelector(".current")?.scrollIntoView({ block: "nearest" }));
   });
   onMount(() => {

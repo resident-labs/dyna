@@ -96,7 +96,7 @@
       <button type="button" onclick={() => void decide(false)} disabled={busy}>Deny</button>
       {#if !noting}<button type="button" class="ghost" onclick={() => { noting = true; }}>Add a note</button>{/if}
       {#if request.decider}<span class="why decider">{decider}</span>{/if}
-    </div>{:else}<p class="why">{#if request.decider}{decider}. {/if}Approve from a device with full access.</p>{/if}
+    </div>{:else}<p class="why">{#if request.decider}{decider}.{" "}{/if}Approve from a device with full access.</p>{/if}
     {#if failure}<p class="why" role="alert">{failure}</p>{/if}
   </article>
 {:else}
