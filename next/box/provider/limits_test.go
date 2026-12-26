@@ -28,7 +28,12 @@ func TestPressureKeepsLiveLinksAndDefersWorkerStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := &worker{home: filepath.Join(s.dir, "live"), done: make(chan struct{})}
-	m := manager{adapter: "pig", ctx: t.Context(), cgroup: testCgroup(t), scratch: s, binary: "/bin/true", workers: map[string]*worker{"parked": parked, "live": live}}
+	// The shared process has to live until both conversations reach it.
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := manager{adapter: "pig", ctx: t.Context(), cgroup: testCgroup(t), scratch: s, binary: binary, workers: map[string]*worker{"parked": parked, "live": live}}
 	write := func(name, value string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(m.cgroup, name), []byte(value), 0600); err != nil {
@@ -61,6 +66,7 @@ func TestPressureKeepsLiveLinksAndDefersWorkerStarts(t *testing.T) {
 	if m.attach("parked", true, false) != filepath.Join(parked.home, "link") || !filepath.IsAbs(m.attach("fresh", false, false)) {
 		t.Fatal("did not admit both starts after pressure eased")
 	}
+	m.shared.kill()
 	<-m.workers["parked"].done
 	<-m.workers["fresh"].done
 }
