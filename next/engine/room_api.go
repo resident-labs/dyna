@@ -10,6 +10,7 @@ import (
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/room"
 )
 
 var mentionName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -18,6 +19,9 @@ var sessionID = regexp.MustCompile(`^ses_[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 func (s *Service) RoomCreate(ctx context.Context, caller contract.Principal, req contract.RoomCreateRequest) (contract.RoomCreateResponse, *contract.Error) {
 	if !mentionName.MatchString(req.Name) {
 		return contract.RoomCreateResponse{}, invalid("room name must be 1–64 letters, digits, dots, underscores or hyphens and start with a letter or digit")
+	}
+	if address, err := room.ParseAddress("@" + strings.ToLower(req.Name)); err != nil || address.Kind != room.AddressName || strings.EqualFold(req.Name, "user") {
+		return contract.RoomCreateResponse{}, invalid("room name " + req.Name + " is reserved for mentions")
 	}
 	if req.RootProfile == "" {
 		return contract.RoomCreateResponse{}, invalid("room name and first member profile are required")

@@ -118,6 +118,37 @@ func (s *Store) PostByClientID(ctx context.Context, room contract.RoomID, from c
 	return id, seq, err == nil, err
 }
 
+// PostBySession returns the last post a session made with this client ID in any room, if any.
+func (s *Store) PostBySession(ctx context.Context, from contract.SessionID, clientID string) (contract.EventID, int64, bool, error) {
+	var id contract.EventID
+	var seq int64
+	err := s.Read().QueryRowContext(ctx, "SELECT seq,id FROM events WHERE room IN (SELECT id FROM rooms) AND from_kind=? AND from_id=? AND client_id=? ORDER BY seq DESC LIMIT 1", contract.PrincipalSession, from, clientID).Scan(&seq, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, false, nil
+	}
+	return id, seq, err == nil, err
+}
+
+// NewPost is a post to append, with whom it goes to and which of them only a group mention reached.
+type NewPost struct {
+	Event      contract.Event
+	Deliveries []contract.Delivery
+	GroupOnly  map[contract.SessionID]bool
+}
+
+// PostAll appends posts together or not at all, each as PostOnce does, and returns the last one.
+func (s *Store) PostAll(ctx context.Context, posts []NewPost) (id contract.EventID, seq int64, err error) {
+	err = s.Write(ctx, func(tx *sql.Tx) error {
+		for _, post := range posts {
+			if id, seq, err = s.postIn(ctx, tx, post.Event, post.Deliveries, post.GroupOnly, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return id, seq, err
+}
+
 // PostOnce appends a post. When the same author already posted the same client ID in the room, it appends
 // nothing and returns that first post.
 func (s *Store) PostOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery, groupOnly map[contract.SessionID]bool) (contract.EventID, int64, error) {
@@ -131,137 +162,140 @@ func (s *Store) PostWorkflowInput(ctx context.Context, event contract.Event, del
 	return err
 }
 
-func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery, groupOnly map[contract.SessionID]bool, attempt contract.AgentID) (contract.EventID, int64, error) {
-	var seq int64
-	id := event.ID
-	err := s.Write(ctx, func(tx *sql.Tx) error {
-		var err error
-		if post, ok := event.Body.(contract.PostCreated); ok && post.ClientID != "" {
-			err = tx.QueryRowContext(ctx, postByClientID, event.Room, event.From.Kind, event.From.Session, post.ClientID).Scan(&seq, &id)
-			if err == nil {
-				return nil
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-		}
-		if attempt != "" {
-			var one int
-			if err := tx.QueryRowContext(ctx, `SELECT 1 FROM agents a JOIN wf_nodes n ON n.run=a.run AND n.key=a.node AND n.agent=a.id
-                WHERE a.id=? AND a.session=? AND a.state='running' AND n.state='running'`, attempt, event.From.Session).Scan(&one); err != nil {
-				return err
-			}
-		}
-		if err := refuseNewWork(ctx, tx, event.Room); err != nil {
-			return err
-		}
-		post, isPost := event.Body.(contract.PostCreated)
-		var crossRoom bool
-		var outgoing *contract.Event
-		if event.From.Kind == contract.PrincipalSession {
-			var sourceRoom contract.RoomID
-			if err := tx.QueryRowContext(ctx, "SELECT room FROM sessions WHERE id=?", event.From.Session).Scan(&sourceRoom); err != nil {
-				return err
-			}
-			crossRoom = sourceRoom != event.Room
-		}
-		if post, ok := event.Body.(contract.PostCreated); ok && crossRoom {
-			var sourceRoom contract.RoomID
-			var sourceName contract.RoomName
-			var sessionName string
-			var parent sql.NullString
-			err := tx.QueryRowContext(ctx, `SELECT s.room,r.name,s.name,s.parent FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=? AND s.closed_at IS NULL AND r.state='open'`, event.From.Session).Scan(&sourceRoom, &sourceName, &sessionName, &parent)
-			if err != nil {
-				return err
-			}
-			refused := &ChainError{Message: "only a room's root posts to another room: one plain-text post in that room's feed that mentions only its root, with no reply or attachment"}
-			if len(deliveries) != 1 {
-				return refused
-			}
-			var target contract.SessionID
-			if err := tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE room=? AND parent IS NULL AND closed_at IS NULL ORDER BY id=? DESC LIMIT 1`, event.Room, deliveries[0].To.Session).Scan(&target); err != nil {
-				return err
-			}
-			if event.From.Kind != contract.PrincipalSession || parent.Valid || sourceRoom == event.Room || deliveries[0].To.Session != target || deliveries[0].To.Kind != contract.PrincipalSession || deliveries[0].Surface != contract.SurfaceFeed || deliveries[0].Reply.Kind != contract.ReplyPost || len(post.Mentions) != 1 || post.Mentions[0] != deliveries[0].To || post.Home.Kind != contract.ConversationFeed || post.Home.Session != "" || post.ReplyTo != "" || len(post.Attachments) != 0 || strings.TrimSpace(post.Text) == "" {
-				return refused
-			}
-			var targetName contract.RoomName
-			if err := tx.QueryRowContext(ctx, "SELECT name FROM rooms WHERE id=? AND state='open'", event.Room).Scan(&targetName); err != nil {
-				return err
-			}
-			var id [16]byte
-			if _, err := rand.Read(id[:]); err != nil {
-				return err
-			}
-			outgoing = &contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(id[:])), Time: event.Time, Room: sourceRoom, From: event.From,
-				Body: contract.PostSent{Text: post.Text, Target: contract.PostSource{Room: event.Room, RoomName: targetName, SessionName: "root"}}}
-			post.Source = &contract.PostSource{Room: sourceRoom, RoomName: sourceName, SessionName: sessionName}
-			event.Body = post
-		} else {
-			if post, ok := event.Body.(contract.PostCreated); ok && post.Source != nil {
-				return &ChainError{Message: "invalid cross-room source"}
-			}
-			if err := routePost(ctx, tx, event.From, deliveries); err != nil {
-				return err
-			}
-		}
-		skipped := make(map[contract.Principal]bool)
-		for _, delivery := range deliveries {
-			if delivery.To.Kind != contract.PrincipalSession {
-				continue
-			}
-			var open bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.id=? AND s.closed_at IS NULL AND b.want NOT IN ('close','discard'))", delivery.To.Session).Scan(&open); err != nil {
-				return err
-			}
-			// An owner's @everyone requests final replies, but ended tasks
-			// still drop out unless also addressed individually.
-			admission := checkTaskAdmission(ctx, tx, delivery.To.Session)
-			if errors.Is(admission, ErrTaskEnded) && isPost && delivery.Surface == contract.SurfaceFeed && (delivery.Reply.Kind == contract.ReplyNone || groupOnly[delivery.To.Session]) {
-				skipped[delivery.To] = true
-				continue
-			}
-			if !open {
-				return ErrSessionClosing
-			}
-			if admission != nil {
-				return admission
-			}
-		}
-		if len(skipped) > 0 {
-			deliveries = slices.DeleteFunc(deliveries, func(d contract.Delivery) bool { return skipped[d.To] })
-			post.Mentions = slices.DeleteFunc(post.Mentions, func(p contract.Principal) bool { return skipped[p] })
-			event.Body = post
-		}
-		if post, ok := event.Body.(contract.PostCreated); ok && event.From.Kind == contract.PrincipalSession {
-			err := tx.QueryRowContext(ctx, "SELECT id FROM turns WHERE session=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1", event.From.Session).Scan(&post.Turn)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			event.Body = post
-		}
-		seq, err = s.AppendEvent(tx, event)
-		if err != nil {
-			return err
-		}
-		if outgoing != nil {
-			if _, err := s.AppendEvent(tx, *outgoing); err != nil {
-				return err
-			}
-		}
-		if post, ok := event.Body.(contract.PostCreated); ok {
-			for _, file := range post.Attachments {
-				if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO event_files(seq,sha256,media) VALUES(?,?,?)", seq, file.SHA256, file.Media); err != nil {
-					return err
-				}
-			}
-		}
-		for _, delivery := range deliveries {
-			if err := s.InsertDelivery(ctx, tx, seq, event.Body, delivery); err != nil {
-				return err
-			}
-		}
-		return nil
+func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery, groupOnly map[contract.SessionID]bool, attempt contract.AgentID) (id contract.EventID, seq int64, err error) {
+	err = s.Write(ctx, func(tx *sql.Tx) error {
+		id, seq, err = s.postIn(ctx, tx, event, deliveries, groupOnly, attempt)
+		return err
 	})
 	return id, seq, err
+}
+
+func (s *Store) postIn(ctx context.Context, tx *sql.Tx, event contract.Event, deliveries []contract.Delivery, groupOnly map[contract.SessionID]bool, attempt contract.AgentID) (id contract.EventID, seq int64, err error) {
+	id = event.ID
+	if post, ok := event.Body.(contract.PostCreated); ok && post.ClientID != "" {
+		err = tx.QueryRowContext(ctx, postByClientID, event.Room, event.From.Kind, event.From.Session, post.ClientID).Scan(&seq, &id)
+		if err == nil {
+			return id, seq, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return id, seq, err
+		}
+	}
+	if attempt != "" {
+		var one int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM agents a JOIN wf_nodes n ON n.run=a.run AND n.key=a.node AND n.agent=a.id
+                WHERE a.id=? AND a.session=? AND a.state='running' AND n.state='running'`, attempt, event.From.Session).Scan(&one); err != nil {
+			return id, seq, err
+		}
+	}
+	if err := refuseNewWork(ctx, tx, event.Room); err != nil {
+		return id, seq, err
+	}
+	post, isPost := event.Body.(contract.PostCreated)
+	var crossRoom bool
+	var outgoing *contract.Event
+	if event.From.Kind == contract.PrincipalSession {
+		var sourceRoom contract.RoomID
+		if err := tx.QueryRowContext(ctx, "SELECT room FROM sessions WHERE id=?", event.From.Session).Scan(&sourceRoom); err != nil {
+			return id, seq, err
+		}
+		crossRoom = sourceRoom != event.Room
+	}
+	if post, ok := event.Body.(contract.PostCreated); ok && crossRoom {
+		var sourceRoom contract.RoomID
+		var sourceName contract.RoomName
+		var sessionName string
+		var parent sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT s.room,r.name,s.name,s.parent FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=? AND s.closed_at IS NULL AND r.state='open'`, event.From.Session).Scan(&sourceRoom, &sourceName, &sessionName, &parent)
+		if err != nil {
+			return id, seq, err
+		}
+		refused := &ChainError{Message: "only a member of the council posts to another room, and only plain text, with no reply or attachment"}
+		if len(deliveries) != 1 {
+			return id, seq, refused
+		}
+		var target contract.SessionID
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM sessions WHERE room=? AND parent IS NULL AND closed_at IS NULL ORDER BY id=? DESC LIMIT 1`, event.Room, deliveries[0].To.Session).Scan(&target); err != nil {
+			return id, seq, err
+		}
+		if event.From.Kind != contract.PrincipalSession || parent.Valid || sourceRoom == event.Room || deliveries[0].To.Session != target || deliveries[0].To.Kind != contract.PrincipalSession || deliveries[0].Surface != contract.SurfaceFeed || deliveries[0].Reply.Kind != contract.ReplyPost || len(post.Mentions) != 1 || post.Mentions[0] != deliveries[0].To || post.Home.Kind != contract.ConversationFeed || post.Home.Session != "" || post.ReplyTo != "" || len(post.Attachments) != 0 || strings.TrimSpace(post.Text) == "" {
+			return id, seq, refused
+		}
+		var targetName contract.RoomName
+		if err := tx.QueryRowContext(ctx, "SELECT name FROM rooms WHERE id=? AND state='open'", event.Room).Scan(&targetName); err != nil {
+			return id, seq, err
+		}
+		var random [16]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return id, seq, err
+		}
+		outgoing = &contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(random[:])), Time: event.Time, Room: sourceRoom, From: event.From,
+			Body: contract.PostSent{Text: post.Text, Target: contract.PostSource{Room: event.Room, RoomName: targetName, SessionName: "root"}}}
+		post.Source = &contract.PostSource{Room: sourceRoom, RoomName: sourceName, SessionName: sessionName}
+		event.Body = post
+	} else {
+		if post, ok := event.Body.(contract.PostCreated); ok && post.Source != nil {
+			return id, seq, &ChainError{Message: "invalid cross-room source"}
+		}
+		if err := routePost(ctx, tx, event.From, deliveries); err != nil {
+			return id, seq, err
+		}
+	}
+	skipped := make(map[contract.Principal]bool)
+	for _, delivery := range deliveries {
+		if delivery.To.Kind != contract.PrincipalSession {
+			continue
+		}
+		var open bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.id=? AND s.closed_at IS NULL AND b.want NOT IN ('close','discard'))", delivery.To.Session).Scan(&open); err != nil {
+			return id, seq, err
+		}
+		// An owner's @everyone requests final replies, but ended tasks
+		// still drop out unless also addressed individually.
+		admission := checkTaskAdmission(ctx, tx, delivery.To.Session)
+		if errors.Is(admission, ErrTaskEnded) && isPost && delivery.Surface == contract.SurfaceFeed && (delivery.Reply.Kind == contract.ReplyNone || groupOnly[delivery.To.Session]) {
+			skipped[delivery.To] = true
+			continue
+		}
+		if !open {
+			return id, seq, ErrSessionClosing
+		}
+		if admission != nil {
+			return id, seq, admission
+		}
+	}
+	if len(skipped) > 0 {
+		deliveries = slices.DeleteFunc(deliveries, func(d contract.Delivery) bool { return skipped[d.To] })
+		post.Mentions = slices.DeleteFunc(post.Mentions, func(p contract.Principal) bool { return skipped[p] })
+		event.Body = post
+	}
+	if post, ok := event.Body.(contract.PostCreated); ok && event.From.Kind == contract.PrincipalSession {
+		err := tx.QueryRowContext(ctx, "SELECT id FROM turns WHERE session=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1", event.From.Session).Scan(&post.Turn)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return id, seq, err
+		}
+		event.Body = post
+	}
+	seq, err = s.AppendEvent(tx, event)
+	if err != nil {
+		return id, seq, err
+	}
+	if outgoing != nil {
+		if _, err := s.AppendEvent(tx, *outgoing); err != nil {
+			return id, seq, err
+		}
+	}
+	if post, ok := event.Body.(contract.PostCreated); ok {
+		for _, file := range post.Attachments {
+			if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO event_files(seq,sha256,media) VALUES(?,?,?)", seq, file.SHA256, file.Media); err != nil {
+				return id, seq, err
+			}
+		}
+	}
+	for _, delivery := range deliveries {
+		if err := s.InsertDelivery(ctx, tx, seq, event.Body, delivery); err != nil {
+			return id, seq, err
+		}
+	}
+	return id, seq, nil
 }
