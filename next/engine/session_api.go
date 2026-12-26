@@ -38,7 +38,22 @@ func (s *Service) startChild(ctx context.Context, caller contract.Principal, req
 			return contract.SessionStartResponse{}, e
 		}
 	}
+	// Only a task has a goal of its own. One from an older CLI is part of the brief.
+	if taskDuration == 0 {
+		brief := contract.SessionStarted{Goal: req.Goal, DoneWhen: req.DoneWhen, Brief: req.Brief}
+		req.Brief, req.Goal, req.DoneWhen = brief.Text(), "", ""
+	}
 	return s.startSession(ctx, caller, req, "", taskDuration, taskEvery)
+}
+
+// purpose is what an agent was started for, in one line: its task's goal, else the first line of its brief.
+func purpose(req contract.SessionStartRequest) string {
+	if req.Goal != "" {
+		return req.Goal
+	}
+	line, _, _ := strings.Cut(strings.TrimLeft(req.Brief, "# \t\r\n"), "\n")
+	line, _ = clipRunes(strings.TrimSpace(line), contract.SearchGoalChars)
+	return line
 }
 
 func checkSessionName(name string) *contract.Error {
@@ -247,7 +262,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 			return problem
 		}
 		var err error
-		response, err = s.store.StartSession(ctx, session, parent, sizeName, req.Goal, event, initial, "", req.SameHost, req.Host, req.ClientID, s.maxDepth)
+		response, err = s.store.StartSession(ctx, session, parent, sizeName, purpose(req), event, initial, "", req.SameHost, req.Host, req.ClientID, s.maxDepth)
 		if err != nil {
 			var treeErr *store.TreeError
 			if errors.As(err, &treeErr) {

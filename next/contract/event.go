@@ -2,6 +2,7 @@ package contract
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -168,7 +169,8 @@ type Attachment struct {
 	SHA256 string `json:"sha256"` // the file is stored by hash
 }
 
-// SessionStarted is a session starting, with its goal and brief. Workflow marks a historical v1 crew.
+// SessionStarted is a session starting, with its brief. Only a task's lead and older sessions have a goal. Workflow marks a
+// historical v1 crew.
 type SessionStarted struct {
 	Session  SessionID   `json:"session"`
 	Name     string      `json:"name"`
@@ -179,6 +181,21 @@ type SessionStarted struct {
 	Brief    string      `json:"brief,omitempty"`
 	Workflow bool        `json:"workflow,omitempty"`
 	Soul     string      `json:"soul,omitempty"`
+}
+
+// Text is what the agent reads first.
+func (s SessionStarted) Text() string {
+	var parts []string
+	if s.Goal != "" {
+		parts = append(parts, "Goal: "+s.Goal)
+	}
+	if s.DoneWhen != "" {
+		parts = append(parts, "Done when: "+s.DoneWhen)
+	}
+	if s.Brief != "" {
+		parts = append(parts, s.Brief)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // SessionRestarted is a session's box being replaced, updated or started again.

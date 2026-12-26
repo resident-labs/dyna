@@ -1,7 +1,6 @@
 package contract
 
-// GoalTextLimit is the most characters a goal and its done condition may have. An agent starts with them, and its goal is
-// its line in the app.
+// GoalTextLimit is the most characters a task's goal and its done condition may have.
 const GoalTextLimit = 300
 
 type GoalState string

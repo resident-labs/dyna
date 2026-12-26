@@ -640,8 +640,8 @@
       default: return reason ? waits[reason] : starting(id) ? store?.startLine(id) ?? "Starting" : store?.boxes.get(id) === "stopped" ? "Asleep" : "";
     }
   };
-  // A row's line: its status, else the step the session is on, else what it was started for.
-  const rowLine = (id: string) => status(id) || currentStep(store?.todos.get(id)) || store?.sessions.get(id)?.goal || "";
+  // A row's line: its status, else the step the session is on.
+  const rowLine = (id: string) => status(id) || currentStep(store?.todos.get(id)) || "";
   // A DM's header says the status word in every state, as the live line can be scrolled out of view; the live line and
   // About say what the session does. A failed session has no live line, so the header gives its reason.
   const stateWords = { waiting: "Needs you", failed: "Failed", working: "Working", background: "Waiting" };

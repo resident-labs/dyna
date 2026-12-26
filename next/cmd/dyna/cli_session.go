@@ -11,17 +11,15 @@ import (
 
 // sessionStartFlags is shared by session start and the dedicated lead of task start.
 type sessionStartFlags struct {
-	repo, profile, goal, doneWhen, brief string
-	size, host, compose                  string
-	sameHost                             bool
-	gpu                                  int
+	repo, profile, brief string
+	size, host, compose  string
+	sameHost             bool
+	gpu                  int
 }
 
 func (f *sessionStartFlags) bind(start *cobra.Command) {
 	start.Flags().StringVar(&f.profile, "profile", "", "Profile")
 	start.Flags().StringVar(&f.repo, "repo", "", "Session repository")
-	start.Flags().StringVar(&f.goal, "goal", "", "Goal")
-	start.Flags().StringVar(&f.doneWhen, "done-when", "", "When the goal is done")
 	start.Flags().StringVar(&f.brief, "brief", "", "Brief")
 	start.Flags().StringVar(&f.size, "size", "", "Box size for a lead: agent, small, medium or large")
 	start.Flags().BoolVar(&f.sameHost, "same-host", false, "Place the box on its parent’s host")
@@ -60,7 +58,7 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		r, err := getClient().SessionStart(cmd.Context(), contract.SessionStartRequest{
 			ClientID: clientID, Room: contract.RoomID(roomID), Parent: contract.SessionID(parent),
 			Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
-			Goal: f.goal, DoneWhen: f.doneWhen, Brief: brief, Size: contract.BoxSizeName(f.size),
+			Brief: brief, Size: contract.BoxSizeName(f.size),
 			SameHost: f.sameHost, Host: contract.HostName(f.host), GPU: contract.GPUGiB(f.gpu), Compose: f.compose, Soul: soul,
 		})
 		if err != nil {

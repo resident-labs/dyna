@@ -923,7 +923,7 @@ var eventDocs = map[EventType]string{"account.failed": "tells room roots that an
 	"session.restarted":       "a session's box being replaced, updated or started again",
 	"session.size_changed":    "records a session's box shrinking to Size: admission counts the new size at once, and the box's limits take it at its next start",
 	"session.soul_changed":    "records a session's new SOUL.md, which its next turn reads",
-	"session.started":         "a session starting, with its goal and brief",
+	"session.started":         "a session starting, with its brief",
 	"shell.job.ended":         "reports a background shell job that ended",
 	"shell.job.running":       "reports a background shell job still running",
 	"todo.changed":            "records a session's whole list, so the app follows it",
