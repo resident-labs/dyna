@@ -14,7 +14,7 @@
   import FailedTurnRow from "./FailedTurnRow.svelte";
   import WorkRow from "./WorkRow.svelte";
   import Icon from "./Icon.svelte";
-  import Markdown from "./Markdown.svelte";
+  import Markdown, { mentionLinks } from "./Markdown.svelte";
   import { mentionOf } from "../name-problem.ts";
   import QuestionCard from "./QuestionCard.svelte";
   import RequestCard from "./RequestCard.svelte";
@@ -28,9 +28,9 @@
   import type { Conversation, PostRequest, Principal, RoomID } from "../contract.gen.ts";
 
   // unsent holds the app's failed sends of this conversation; see EventWindow.onunsent.
-  let { store, hasRoom, home, navigate, admin, operate, intro, unsent, onunsent, onsettled, onforward, waiting, onclosed, onjobs, target, ontarget, depth, element = $bindable() }: {
+  let { store, hasRoom, roomName, home, navigate, admin, operate, intro, unsent, onunsent, onsettled, onforward, waiting, onclosed, onjobs, target, ontarget, depth, element = $bindable() }: {
     depth?: FeedDepthFilter;
-    store: RoomStore; hasRoom: (room: RoomID) => boolean; home: Conversation; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; admin: boolean; operate: boolean; intro: Snippet<[boolean]>; unsent: PostRequest[];
+    store: RoomStore; hasRoom: (room: RoomID) => boolean; roomName: (room: RoomID) => string | undefined; home: Conversation; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; admin: boolean; operate: boolean; intro: Snippet<[boolean]>; unsent: PostRequest[];
     onunsent: (request: PostRequest) => void; onsettled: (request: PostRequest) => void; onforward: (quote: Quote) => void; waiting?: Quote; onclosed: () => void; onjobs: (session: string) => void; target?: number; ontarget: () => void; element?: HTMLDivElement;
   } = $props();
 
@@ -53,8 +53,9 @@
       const session = [...store.sessions.values()].find(open => mentionOf(open.name) === name)?.session;
       return session ? [{ kind: "session" as const, session }] : [];
     });
+  const links = mentionLinks();
   let pending = $derived([...view.pendingPosts.values()].map(({ id, request, at, failed, seq }) => ({
-    id, at, failed, seq, text: request.text, data: request.data, attachments: request.attachments ?? [], to: mentioned(request.mentions ?? []),
+    id, at, failed, seq, text: request.text, data: request.data, attachments: request.attachments ?? [], to: mentioned(request.mentions ?? []), rooms: (request.mentions ?? []).flatMap(name => links().rooms.get(name) ?? []),
   })));
   // The owner's read position when the conversation opened, as in Discord: the New line marks what arrived while the
   // owner was away. It is taken once the room and the window load. Sending, Escape, or watching an event arrive at the
@@ -169,6 +170,10 @@
   // svelte-ignore state_referenced_locally
   const name = (session: string) => store.names.get(session) ?? closedSession;
   const author = (from: Principal) => from.kind === "owner" ? "you" : from.session ? name(from.session) : "Dyna";
+  // A post to another room goes to one member there, whom this room doesn't know, so it shows the room.
+  const recipients = ({ to, rooms = [] }: Extract<Row, { kind: "post" }>) => [
+    ...to.filter(target => !rooms.length || !target.session || store.names.has(target.session)).map(author),
+    ...rooms.map(id => roomName(id) ?? "another room")].join(", ");
   // The root session is the open session with no parent.
   const root = (session?: string) => { const open = session ? store.sessions.get(session) : undefined; return open !== undefined && !open.parent; };
   // Request expiry times refresh each half minute; this reads nothing from the engine.
@@ -268,7 +273,7 @@
   <VirtualList bind:this={list} {items} key={item => item.key} label="Feed" {estimate} follow={view.atPresent} bind:element
     onstart={() => void view.loadOlder(() => list?.scrollSettled() ?? Promise.resolve())} onend={() => void view.loadNewer()} onbottom={shown => { if (shown) markRead(); }}>
     {#snippet row(item: Item)}
-      {#if item.kind === "post"}<div class:ring={item.key === `p${ring}`}><PostRow receipts={receipts.get(Number(item.key.slice(1))) ?? []} linked={!item.source || hasRoom(item.source.room)} last={lastPosts.has(item.key)} room={store.room} {navigate} onmedia={position => openMedia(item.key, position)} row={item} belowNew={item.key === belowNew} author={item.discordAuthor ?? (item.source ? sourceLabel(item.source) : author(item.from))} to={home.kind === "dm" ? undefined : item.target ?? item.to.map(author).join(", ")} root={root(item.from.session)}
+      {#if item.kind === "post"}<div class:ring={item.key === `p${ring}`}><PostRow receipts={receipts.get(Number(item.key.slice(1))) ?? []} linked={!item.source || hasRoom(item.source.room)} last={lastPosts.has(item.key)} room={store.room} {navigate} onmedia={position => openMedia(item.key, position)} row={item} belowNew={item.key === belowNew} author={item.discordAuthor ?? (item.source ? sourceLabel(item.source) : author(item.from))} to={home.kind === "dm" ? undefined : item.target ?? recipients(item)} root={root(item.from.session)}
         onretry={id => void view.retry(id)} ondiscard={id => view.discard(id)} swipeDisabled={waiting?.at === item.at && waiting.author === author(item.from)} onforward={operate ? () => onforward({ author: item.source ? sourceLabel(item.source) : author(item.from), at: item.at, text: item.text, data: item.data, attachments: visibleAttachments(item.attachments, item.dataAttachment).map(({ file }) => file) }) : undefined} /></div>
       {:else if item.kind === "notice" && item.event.type === "hook.digest"}<details class="digest"><summary class="divider"><span>{notice(item.event, { name })?.line} · <time datetime={item.event.at}>{formatTime(item.event.at)}</time></span></summary>{#each item.event.body.events ?? [] as text}<pre>{text}</pre>{/each}{#if item.event.body.more}<pre>and {item.event.body.more} more</pre>{/if}</details>
       {:else if item.kind === "notice" && (item.event.type === "vote.asked" || item.event.type === "vote.closed")}<details class="digest"><summary class="divider vote"><span><b>{notice(item.event, { name })?.line}</b> · <time datetime={item.event.at}>{formatTime(item.event.at)}</time></span><span class="failure-chevron"><Icon name="chevron" size={12} /></span></summary>

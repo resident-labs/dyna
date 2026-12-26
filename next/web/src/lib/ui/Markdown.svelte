@@ -7,8 +7,8 @@
   import { highlight } from "../highlight.ts";
   import { hue } from "../identity.ts";
   import { paths } from "./Icon.svelte";
-  // The open room's sessions as id by name, and how a link to one opens: inside the app, like any session link.
-  export type MentionLinks = { room: string; sessions: ReadonlyMap<string, string>; open: (event: MouseEvent, href: string) => void };
+  // The open room's sessions and the other rooms, each as id by name, and how a link to one opens: inside the app, like any session link.
+  export type MentionLinks = { room: string; sessions: ReadonlyMap<string, string>; rooms: ReadonlyMap<string, string>; open: (event: MouseEvent, href: string) => void };
   import type { MessageSource } from "../shared.ts";
   export const [pathLinks, setPathLinks] = createContext<(path: string, source: MessageSource) => void>();
   export const [mentionLinks, setMentionLinks] = createContext<() => MentionLinks>();
@@ -60,7 +60,7 @@
   let blocks = $derived((references ? messageBlocks(text) : [{ markdown: text }]).map(block => {
     if (!("markdown" in block)) return block;
     const parts = render(block.markdown);
-    const mentioned = parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : undefined);
+    const mentioned = parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : undefined, links().rooms);
     return { prose: showTextLinks(mentioned, { room: source ? links().room : undefined, references }) };
   }));
   let container: HTMLDivElement;

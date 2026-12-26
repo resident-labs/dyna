@@ -7,7 +7,7 @@ import type { Request } from "./room.svelte.ts";
 import { causes, notice, subject, summaryOrder, wake, type Notice } from "./notices.ts";
 
 export type Row =
-  | { kind: "post"; discordAuthor?: string; key: string; from: Principal; at: string; text: string; data?: JSONData; dataAttachment?: number | null; attachments: Attachment[]; first: boolean; to: Principal[]; source?: PostSource | null; target?: string; pending?: Pending; via?: WorkflowVia }
+  | { kind: "post"; discordAuthor?: string; key: string; from: Principal; at: string; text: string; data?: JSONData; dataAttachment?: number | null; attachments: Attachment[]; first: boolean; to: Principal[]; rooms?: string[]; source?: PostSource | null; target?: string; pending?: Pending; via?: WorkflowVia }
   // A plain line for what the owner did to a session or the room; notice gives its words.
   | { kind: "notice"; key: string; event: Event; resumedAt?: string }
   | { kind: "failed"; key: string; seq: number; session: string; at: string; label: "Turn failed" | "Failed" | "Could not start" | "Could not close" | "Stopped unexpectedly"; cause: string; wrap?: true }
@@ -21,7 +21,7 @@ export type Row =
 
 // An owner's post the engine has not confirmed yet, with its mentions as sessions.
 // seq confirms server acceptance even while its live post event is still in flight.
-export type Pending = { id: number; at: string; text: string; data?: JSONData; attachments: Attachment[]; to: Principal[]; failed: boolean; seq?: number };
+export type Pending = { id: number; at: string; text: string; data?: JSONData; attachments: Attachment[]; to: Principal[]; rooms?: string[]; failed: boolean; seq?: number };
 
 type Name = (session: string) => string;
 // Rows hold events and word them when drawn, so building rows needs no session names.
@@ -115,7 +115,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     deferred = [];
   };
   // A post to other people, its mentions or a final reply's target, starts a new run with its own name line.
-  const post = (key: string, seq: number, from: Principal, at: string, text: string, attachments: Attachment[], to: Principal[] = [], pending?: Pending, source?: PostSource | null, target?: string, data?: JSONData, dataAttachment?: number | null, via?: WorkflowVia | null) => {
+  const post = (key: string, seq: number, from: Principal, at: string, text: string, attachments: Attachment[], to: Principal[] = [], pending?: Pending, source?: PostSource | null, target?: string, data?: JSONData, dataAttachment?: number | null, via?: WorkflowVia | null, rooms: string[] = []) => {
     // Filter only posts, before grouping and dividers. Activity and other non-post rows always remain.
     if (home.kind === "feed" && !showsPost(from, to, depth)) return;
     flush();
@@ -123,8 +123,8 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     fresh(seq, from);
     const previous = rows.at(-1);
     const first = previous?.kind !== "post" || !sameAuthor(previous.from, from) ||
-      previous.source?.room !== source?.room || previous.target !== target || previous.via?.run !== via?.run || previous.via?.node !== via?.node || previous.via?.label !== via?.label || previous.to.length !== to.length || previous.to.some((target, i) => !sameAuthor(target, to[i]));
-    rows.push({ kind: "post", key, from, at, text, data, dataAttachment, attachments, first, to, source, target, ...pending && { pending }, ...via && { via } });
+      previous.source?.room !== source?.room || previous.target !== target || previous.via?.run !== via?.run || previous.via?.node !== via?.node || previous.via?.label !== via?.label || previous.to.length !== to.length || (previous.rooms ?? []).join() !== rooms.join() || previous.to.some((target, i) => !sameAuthor(target, to[i]));
+    rows.push({ kind: "post", key, from, at, text, data, dataAttachment, attachments, first, to, source, target, ...pending && { pending }, ...via && { via }, ...rooms.length && { rooms } });
   };
   // A post that carried a final reply goes to that reply's target too. The engine records this at the turn's end, later
   // than the post, so the targets are gathered first.
@@ -174,7 +174,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       const replied = (carried.get(event.id) ?? []).filter(target => !mentions.some(mention => sameAuthor(mention, target)));
       if (sameHome(event.body.home, home)) {
         for (const turn of turns.values()) if (turn.session === event.from.session) turn.posted = true;
-        post(`p${event.seq}`, event.seq, event.from, event.at, event.body.text, event.body.attachments ?? [], [...mentions, ...replied], undefined, event.body.source, undefined, event.body.data, event.body.dataAttachment, event.body.via);
+        post(`p${event.seq}`, event.seq, event.from, event.at, event.body.text, event.body.attachments ?? [], [...mentions, ...replied], undefined, event.body.source, undefined, event.body.data, event.body.dataAttachment, event.body.via, event.body.rooms ?? []);
       }
       continue;
     }
@@ -253,7 +253,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     }
     work.push(event);
   }
-  for (const sent of pending) post(`n${sent.id}`, 0, { kind: "owner" }, sent.at, sent.text, sent.attachments, sent.to, sent, undefined, undefined, sent.data);
+  for (const sent of pending) post(`n${sent.id}`, 0, { kind: "owner" }, sent.at, sent.text, sent.attachments, sent.to, sent, undefined, undefined, sent.data, undefined, undefined, sent.rooms);
   flush();
   return rows;
 }
