@@ -3,11 +3,15 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
@@ -58,6 +62,64 @@ func runConversationTools(t *testing.T, model *pigtest.Model, tool http.HandlerF
 		t.Fatal(ctx.Err())
 	}
 	return got
+}
+
+func TestConversationReadsRetryAfterSiblingCreatesFile(t *testing.T) {
+	read := pigtest.Block{Tool: "read", Input: `{"path":"new.txt"}`}
+	missing := pigtest.Block{Tool: "read", Input: `{"path":"still-missing"}`}
+	model := pigtest.NewModel([]pigtest.Block{
+		read, read, missing,
+		{Tool: "write", Input: `{"path":"new.txt","content":"now available"}`},
+		{Tool: "edit", Input: `{"path":"new.txt"}`}, // refused before reaching compute
+	}, []pigtest.Block{missing, missing}, []pigtest.Block{{Text: "done"}})
+	workspace := compute.New(nil).Bind(contract.ToolScope{Dir: t.TempDir()})
+	misses := make(chan struct{}, 3)
+	var mu sync.Mutex
+	calls := map[string]int{}
+	got := runConversationTools(t, model, func(w http.ResponseWriter, r *http.Request) {
+		var req contract.ToolRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		mu.Lock()
+		calls[req.Root]++
+		attempt := calls[req.Root]
+		mu.Unlock()
+		if attempt > 1 && req.Call == req.Root {
+			t.Errorf("retry would replay cached miss for %s", req.Call)
+		}
+		if req.Tool == "write" {
+			// Don't let the writer create the file until all three reads missed.
+			for range 3 {
+				select {
+				case <-misses:
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
+		result := workspace.Call(r.Context(), req)
+		if req.Tool == "read" && attempt == 1 && strings.HasPrefix(req.Root, "toolu_1_") && result.IsError {
+			misses <- struct{}{}
+		}
+		json.NewEncoder(w).Encode(result)
+	})
+	requests := model.Requests()
+	if got.Outcome != contract.TurnCompleted || len(requests) != 3 {
+		t.Fatalf("got %d requests, %+v", len(requests), got)
+	}
+	first := requests[1].Messages
+	results := string(first[len(first)-1])
+	if strings.Count(results, "now available") != 2 || strings.Count(results, "ENOENT") != 1 || strings.Count(results, `"is_error":true`) != 2 {
+		t.Fatalf("want two recovered reads, a missing file and a refused edit: %s", results)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := map[string]int{"toolu_1_0": 2, "toolu_1_1": 2, "toolu_1_2": 2, "toolu_1_3": 1, "toolu_2_0": 1, "toolu_2_1": 1}
+	if !maps.Equal(calls, want) {
+		t.Fatalf("only reads with a writer should retry, under their original IDs: %v", calls)
+	}
 }
 
 func TestConversationTaskCompletion(t *testing.T) {

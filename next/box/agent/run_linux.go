@@ -289,6 +289,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		}
 
 		agentTools := sessionTools(tools.Bind(contract.ToolScope{Dir: workdir}), client, hello.Codemode)
+		reads := retryMissingReads(agentTools)
 		toolServer, err := servePigTools(ctx, agentTools, turn)
 		if err != nil {
 			return err
@@ -307,6 +308,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			Tools:             compute.Names(agentTools),
 			SkipBuiltinTools:  true,
 			TaskCompleted:     completed.Completed,
+			ReadBatch:         reads,
 			Extensions:        []extension.InlineExtension{dynaext.Images(nil)},
 			Servers:           []acp.MCPServer{sandboxServer(toolServer)},
 			Notice:            func(text string) { go notice(text) },
